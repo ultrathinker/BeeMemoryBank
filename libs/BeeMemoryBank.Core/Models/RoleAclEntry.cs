@@ -6,8 +6,11 @@ namespace BeeMemoryBank.Core.Models;
 /// own per-user rules and then runs the unchanged deny-wins matcher over the result.
 /// <para>Node-local, like every other ACL row: never propagated through the event stream.</para>
 /// </summary>
-public class RoleAclEntry
+public class RoleAclEntry : IFolderRule
 {
+    /// <inheritdoc/>
+    public string? KeptPath { get; set; }
+
     public string RoleName { get; set; } = "";
 
     public Guid FolderId { get; set; }

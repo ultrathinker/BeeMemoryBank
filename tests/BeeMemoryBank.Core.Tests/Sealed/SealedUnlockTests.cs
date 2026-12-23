@@ -84,6 +84,45 @@ public sealed class SealedUnlockTests : IAsyncDisposable
         await Gate.CloseAsync("refused");
     }
 
+    // ---- while another action has the database open for a moment ------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(true)]    // a password reset with a recovery key
+    [InlineData(false)]   // a node reset, a command line verb
+    public async Task A_password_unlock_during_another_actions_temporary_open_is_refused_as_busy(bool recovery)
+    {
+        await NodeAsync();
+        await using (var lease = (recovery
+            ? await Session.OpenForRecoveryAsync(_recoveryKey)
+            : await Session.OpenForPasswordAsync(SealedGateNode.Password))!)
+        {
+            var unlock = () => Session.UnlockAsync(SealedGateNode.Password);
+
+            await unlock.Should().ThrowAsync<VaultBusyException>("the database closes again when the other action gives it back");
+            Session.IsUnlocked.Should().BeFalse();
+        }
+
+        Gate.State.Should().Be(VaultState.Closed);
+        Session.IsUnlocked.Should().BeFalse();
+        (await Session.UnlockAsync(SealedGateNode.Password)).Should().BeTrue("the same password opens the node once it is free");
+        await FinishUnlockAsync();
+    }
+
+    [Fact]
+    public async Task A_key_unlock_during_a_temporary_open_takes_the_database_over()
+    {
+        await NodeAsync();
+        var door = await DoorAsync("user");
+        await using (var lease = (await Session.OpenForRecoveryAsync(_recoveryKey))!)
+        {
+            (await Session.TryUnlockWithDekAsync((byte[])_node.MasterDek.Clone(), door)).Should().BeTrue("it claims the open database");
+        }
+
+        await FinishUnlockAsync();
+        Gate.State.Should().Be(VaultState.Open, "giving the other action's open back does not close a session's database");
+        Session.IsUnlocked.Should().BeTrue();
+    }
+
     // ---- the password ----------------------------------------------------------------------------------------------------------------
 
     [Fact]

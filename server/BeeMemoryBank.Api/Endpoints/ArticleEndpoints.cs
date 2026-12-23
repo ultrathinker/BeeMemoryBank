@@ -41,9 +41,9 @@ public static class ArticleEndpoints
                 return Results.NotFound(new ErrorResponse($"Article {id} not found"));
 
             var conceptTags = await conceptTagRepo.GetByArticleIdAsync(id);
-            // ETag mirrors LamportTs so clients can send If-Match on the next PUT
-            // and get a 409 on concurrent edits (conflict-resolution).
-            ctx.Response.Headers["ETag"] = $"\"v{article.LamportTs}\"";
+            // The ETag is the article's version (ArticleVersionToken): a write that sends it back in If-Match is refused
+            // with 409 when somebody else has written since.
+            ctx.Response.Headers["ETag"] = ETagOf(article);
             return Results.Ok(ArticleResponse.From(article, conceptTags));
         });
 
@@ -126,14 +126,14 @@ public static class ArticleEndpoints
             }
         });
 
-        group.MapPut("/{id:guid}", async (Guid id, UpdateArticleRequest req, ArticleService svc, ConceptTagService conceptTagSvc, IConceptTagRepository conceptTagRepo, SessionService session, HttpContext ctx, FolderAccessService folderAccess, ProtectedUnlockCache unlockCache) =>
+        group.MapPut("/{id:guid}", async (Guid id, UpdateArticleRequest req, ArticleService svc, IConceptTagRepository conceptTagRepo, SessionService session, HttpContext ctx, FolderAccessService folderAccess, ProtectedUnlockCache unlockCache) =>
         {
             if (req.Content != null && !session.IsUnlocked)
                 return Results.Json(new ErrorResponse("Session is locked"), statusCode: 403);
-            // Validate before any write: a protected article's body is saved before its metadata,
-            // so a blank title rejected later would leave a half-applied edit.
             if (req.Title != null && string.IsNullOrWhiteSpace(req.Title))
                 return Results.BadRequest(new ErrorResponse("Title cannot be empty."));
+            if (!TryReadIfMatch(ctx, out var expectedVersion, out var badHeader))
+                return badHeader!;
 
             var existingMeta = await svc.GetMetadataAsync(id);
             if (existingMeta == null)
@@ -162,77 +162,54 @@ public static class ArticleEndpoints
                 }
             }
 
-            // Optimistic concurrency: If-Match header carries the LamportTs the
-            // client based its edit on. Mismatch → 409 with the current server state
-            // so the friend's UI can offer "force overwrite" or "save as draft".
-            var ifMatch = ctx.Request.Headers.IfMatch.FirstOrDefault();
-            if (!string.IsNullOrEmpty(ifMatch))
-            {
-                var expected = ifMatch.Trim('"', ' ');
-                if (expected.StartsWith("v", StringComparison.OrdinalIgnoreCase))
-                    expected = expected[1..];
-                // Fail-closed on malformed If-Match so a client can't bypass
-                // optimistic concurrency by sending garbage.
-                if (!long.TryParse(expected, out var expectedVersion))
-                    return Results.BadRequest(new ErrorResponse(
-                        "Invalid If-Match header (expected ETag like \"v12345\")."));
-                if (expectedVersion != existingMeta.LamportTs)
-                {
-                    string? currentContent = null;
-                    try { currentContent = await svc.GetContentAsync(id); } catch { /* maybe locked */ }
-                    return Results.Json(new
-                    {
-                        error = "VersionMismatch",
-                        currentVersion = existingMeta.LamportTs,
-                        currentTitle = existingMeta.Title,
-                        currentTreePath = existingMeta.TreePath,
-                        currentUpdatedAt = existingMeta.UpdatedAt,
-                        currentContent
-                    }, statusCode: 409);
-                }
-            }
-
+            // A protected article's text is sealed again under its passphrase: from the request OR, for a seamless
+            // read→edit handoff, from the server-side recent-unlock cache (so the browser never has to hold or resend it).
+            string? passphrase = null;
             if (req.Content != null && existingMeta.Protected)
             {
-                // Editing a protected article's body: re-wrap the new content under its passphrase.
-                // The passphrase comes from the request OR, for a seamless read→edit handoff, from the
-                // server-side recent-unlock cache (so the browser never has to hold or resend it).
-                var passphrase = !string.IsNullOrEmpty(req.Passphrase)
-                    ? req.Passphrase
-                    : unlockCache.TryGet(CallerKey(ctx), id);
-                if (string.IsNullOrEmpty(passphrase))
-                    return Results.Json(new ErrorResponse("This article is protected — a passphrase is required to edit its content.", "PassphraseRequired"), statusCode: 400);
-                // Body FIRST: UpdateProtectedContentAsync verifies the passphrase before writing, so a
-                // wrong passphrase aborts with nothing committed. Only then apply title/path — otherwise
-                // a bad passphrase would still have persisted the metadata change (non-atomic edit).
-                if (ThrottlePassphraseAttempt(ctx, id) is { } throttled) return throttled;
-                try
+                passphrase = !string.IsNullOrEmpty(req.Passphrase) ? req.Passphrase : unlockCache.TryGet(CallerKey(ctx), id);
+                if (!string.IsNullOrEmpty(passphrase) && ThrottlePassphraseAttempt(ctx, id) is { } throttled) return throttled;
+            }
+
+            // One save: text, title, folder and tags, against one version, as one change and one event.
+            try
+            {
+                await svc.SaveAsync(id, new ArticleSave
                 {
-                    await svc.UpdateProtectedContentAsync(id, req.Content, passphrase);
-                    PassphraseAttemptSucceeded(ctx, id);
-                }
-                catch (CryptographicException)
-                {
-                    return Results.Json(new ErrorResponse("Wrong passphrase."), statusCode: 401);
-                }
-                if (req.Title != null || req.TreePath != null || req.ConceptTags != null)
-                    await svc.UpdateAsync(id, req.Title, req.TreePath, req.ConceptTags, null);
+                    Title = req.Title,
+                    TreePath = req.TreePath,
+                    Tags = req.ConceptTags,
+                    Content = req.Content,
+                    Passphrase = passphrase,
+                    ExpectedVersion = expectedVersion
+                });
+            }
+            catch (VersionConflictException)
+            {
+                return await VersionMismatchAsync(id, ctx, svc, conceptTagRepo, session, folderAccess, passphrase);
+            }
+            catch (PassphraseRequiredException)
+            {
+                return Results.Json(new ErrorResponse("This article is protected — a passphrase is required to edit its content.", "PassphraseRequired"), statusCode: 400);
+            }
+            catch (CryptographicException) when (passphrase != null)
+            {
+                return Results.Json(new ErrorResponse("Wrong passphrase."), statusCode: 401);
+            }
+            if (passphrase != null)
+            {
+                PassphraseAttemptSucceeded(ctx, id);
                 // Refresh the cache window so consecutive saves keep working without re-prompting.
                 unlockCache.Remember(CallerKey(ctx), id, passphrase);
             }
-            else
-            {
-                await svc.UpdateAsync(id, req.Title, req.TreePath, req.ConceptTags, req.Content);
-            }
-            // Tags go through UpdateAsync (above), never a bare SetForArticleAsync afterwards:
-            // only the service path puts them in the article_update event, and only that reaches peers.
+
             var article = await svc.GetMetadataAsync(id);
             if (article == null)
                 return Results.NotFound(new ErrorResponse($"Article {id} not found"));
             var conceptTags = await conceptTagRepo.GetByArticleIdAsync(id);
 
-            // ETag echoes the new LamportTs so subsequent edits can match it.
-            ctx.Response.Headers["ETag"] = $"\"v{article.LamportTs}\"";
+            // ETag echoes the new version so subsequent edits can match it.
+            ctx.Response.Headers["ETag"] = ETagOf(article);
             return Results.Ok(ArticleResponse.From(article, conceptTags));
         });
 
@@ -257,8 +234,37 @@ public static class ArticleEndpoints
             return Results.NoContent();
         });
 
+        group.MapGet("/{id:guid}/move-access", async (Guid id, string newPath, ArticleService svc, IArticleVersionRepository versionRepo, HttpContext ctx, FolderAccessService folderAccess) =>
+        {
+            if (string.IsNullOrWhiteSpace(newPath))
+                return Results.BadRequest(new ErrorResponse("newPath is required"));
+            var canonicalNewPath = TreePathCanonicalizer.TryCanonicalize(newPath);
+            if (canonicalNewPath is null)
+                return Results.BadRequest(new ErrorResponse("Invalid target folder path."));
+
+            var existing = await svc.GetMetadataAsync(id);
+            if (existing == null)
+                return Results.NotFound(new ErrorResponse($"Article {id} not found"));
+
+            var (userId, _, isSuperadmin) = CallerIdentity.Extract(ctx);
+            if (!isSuperadmin)
+            {
+                var (folderPaths, policy, _) = await folderAccess.GetFullAccessInfoAsync(userId);
+                if (FolderAccessService.IsAccessDenied(folderPaths, policy, existing.TreePath))
+                    return Results.NotFound(new ErrorResponse($"Article {id} not found"));
+                if (FolderAccessService.IsAccessDenied(folderPaths, policy, canonicalNewPath))
+                    return Results.Json(new ErrorResponse("You don't have permission to access the target folder."), statusCode: 403);
+            }
+
+            var hasHistory = (await versionRepo.GetByArticleIdAsync(id)).Count > 0;
+            var widensAccess = hasHistory && await MoveAccessChecker.WidensAccessAsync(existing.TreePath, canonicalNewPath, ctx.RequestServices);
+            return Results.Ok(new { widensAccess, hasHistory });
+        });
+
         group.MapPost("/{id:guid}/move", async (Guid id, MoveArticleRequest req, ArticleService svc, HttpContext ctx, FolderAccessService folderAccess) =>
         {
+            if (!TryReadIfMatch(ctx, out var expectedVersion, out var badHeader))
+                return badHeader!;
 
             var (userId, agentId, isSuperadmin) = CallerIdentity.Extract(ctx);
             if (!isSuperadmin)
@@ -279,7 +285,7 @@ public static class ArticleEndpoints
                     return Results.Json(new ErrorResponse($"Target folder {PathHelper.Display(req.NewPath)} is read-only for your user."), statusCode: 403);
             }
 
-            await svc.MoveAsync(id, req.NewPath);
+            await svc.MoveAsync(id, req.NewPath, req.ClearHistory, expectedVersion);
             return Results.Ok(new MoveArticleResponse(id, req.NewPath));
         });
 
@@ -289,13 +295,14 @@ public static class ArticleEndpoints
         {
             var (_, error) = await WriteGateAsync(id, ctx, svc, session, folderAccess);
             if (error != null) return error;
+            if (!TryReadIfMatch(ctx, out var expectedVersion, out var badHeader)) return badHeader!;
             if (string.IsNullOrEmpty(req.Passphrase) || req.Passphrase.Length < 4)
                 return Results.Json(new ErrorResponse("Passphrase must be at least 4 characters."), statusCode: 400);
             try
             {
                 // Article protection and comment re-sealing are one composite authoring operation.
                 using var authoring = await svc.BeginAuthoringAsync();
-                await svc.ProtectAsync(id, req.Passphrase, string.IsNullOrWhiteSpace(req.Hint) ? null : req.Hint.Trim());
+                await svc.ProtectAsync(id, req.Passphrase, string.IsNullOrWhiteSpace(req.Hint) ? null : req.Hint.Trim(), expectedVersion);
                 // Comments go behind the passphrase too (BMB-36).
                 await ctx.RequestServices.GetRequiredService<CommentService>().ReprotectAsync(id, null, req.Passphrase);
                 // The caller just proved the passphrase — prime the cache so editing right after
@@ -313,12 +320,13 @@ public static class ArticleEndpoints
         {
             var (_, error) = await WriteGateAsync(id, ctx, svc, session, folderAccess);
             if (error != null) return error;
+            if (!TryReadIfMatch(ctx, out var expectedVersion, out var badHeader)) return badHeader!;
             if (ThrottlePassphraseAttempt(ctx, id) is { } throttled) return throttled;
             try
             {
                 // Article unprotection and comment re-sealing are one composite authoring operation.
                 using var authoring = await svc.BeginAuthoringAsync();
-                await svc.UnprotectAsync(id, req.Passphrase);
+                await svc.UnprotectAsync(id, req.Passphrase, expectedVersion);
                 PassphraseAttemptSucceeded(ctx, id);
                 await ctx.RequestServices.GetRequiredService<CommentService>().ReprotectAsync(id, req.Passphrase, null);
                 unlockCache.Forget(CallerKey(ctx), id); // no longer protected
@@ -338,6 +346,7 @@ public static class ArticleEndpoints
         {
             var (_, error) = await WriteGateAsync(id, ctx, svc, session, folderAccess);
             if (error != null) return error;
+            if (!TryReadIfMatch(ctx, out var expectedVersion, out var badHeader)) return badHeader!;
             if (string.IsNullOrEmpty(req.NewPassphrase) || req.NewPassphrase.Length < 4)
                 return Results.Json(new ErrorResponse("New passphrase must be at least 4 characters."), statusCode: 400);
             if (ThrottlePassphraseAttempt(ctx, id) is { } throttled) return throttled;
@@ -345,7 +354,7 @@ public static class ArticleEndpoints
             {
                 // Keep the article and comment passphrase changes behind one rotation barrier scope.
                 using var authoring = await svc.BeginAuthoringAsync();
-                await svc.ChangePassphraseAsync(id, req.OldPassphrase, req.NewPassphrase, string.IsNullOrWhiteSpace(req.Hint) ? null : req.Hint.Trim());
+                await svc.ChangePassphraseAsync(id, req.OldPassphrase, req.NewPassphrase, string.IsNullOrWhiteSpace(req.Hint) ? null : req.Hint.Trim(), expectedVersion);
                 PassphraseAttemptSucceeded(ctx, id);
                 await ctx.RequestServices.GetRequiredService<CommentService>().ReprotectAsync(id, req.OldPassphrase, req.NewPassphrase);
                 unlockCache.Remember(CallerKey(ctx), id, req.NewPassphrase); // cache the new passphrase
@@ -481,6 +490,67 @@ public static class ArticleEndpoints
         });
     }
 
+    private static string ETagOf(Article article) => $"\"{ArticleVersionToken.Of(article)}\"";
+
+    /// <summary>The version the request says its change is based on; false with the answer for a header that is not one.</summary>
+    internal static bool TryReadIfMatch(HttpContext ctx, out string? expectedVersion, out IResult? refusal)
+    {
+        refusal = null;
+        expectedVersion = ctx.Request.Headers.IfMatch.FirstOrDefault();
+        if (string.IsNullOrEmpty(expectedVersion))
+        {
+            expectedVersion = null;
+            return true;
+        }
+        // Fail-closed on a malformed If-Match so a client can't bypass the check by sending garbage.
+        if (ArticleVersionToken.TryParse(expectedVersion, out _, out _)) return true;
+        refusal = Results.BadRequest(new ErrorResponse("Invalid If-Match header (expected the article's ETag)."));
+        return false;
+    }
+
+    /// <summary>The 409 of a write based on an old version: what the article is now, for the caller to choose from.</summary>
+    private static async Task<IResult> VersionMismatchAsync(Guid id, HttpContext ctx, ArticleService svc,
+        IConceptTagRepository conceptTagRepo, SessionService session, FolderAccessService folderAccess, string? passphrase)
+    {
+        // Read again, and check the access again: the write that got in between may have moved the article.
+        var current = await svc.GetMetadataAsync(id);
+        if (current == null)
+            return Results.NotFound(new ErrorResponse($"Article {id} not found"));
+        var (userId, agentId, isSuperadmin) = CallerIdentity.Extract(ctx);
+        if (!isSuperadmin)
+        {
+            var (denyPaths, allowPaths) = await folderAccess.GetAccessInfoAsync(userId, agentId);
+            if (FolderAccessService.IsAccessDenied(denyPaths, allowPaths, current.TreePath))
+                return Results.Json(new ErrorResponse("You don't have permission to read this article."), statusCode: 403);
+        }
+
+        string? content = null;
+        if (session.IsUnlocked)
+        {
+            try
+            {
+                content = await svc.GetContentAsync(id);
+                if (current.Protected)
+                    content = passphrase == null ? null : BeeMemoryBank.Crypto.ProtectedContentCodec.Unwrap(content, passphrase);
+            }
+            catch (CryptographicException)
+            {
+                content = null;
+            }
+        }
+        return Results.Json(new
+        {
+            error = "VersionMismatch",
+            code = "VersionMismatch",
+            currentVersion = ArticleVersionToken.Of(current),
+            currentTitle = current.Title,
+            currentTreePath = current.TreePath,
+            currentTags = await conceptTagRepo.GetByArticleIdAsync(id),
+            currentUpdatedAt = current.UpdatedAt,
+            currentContent = content
+        }, statusCode: 409);
+    }
+
     // Stable per-caller key for the unlock cache so one caller's unlock can't be reused by another.
     // A browser caller (Web proxy, internal key) is further scoped to its own login session: the Web
     // app mints a random id per sign-in and forwards it as X-Web-Session (see InternalKeyHandler).
@@ -500,13 +570,13 @@ public static class ArticleEndpoints
         return $"u{userId}:a{agentId}:{id:N}";
     }
 
-    private static IResult? ThrottlePassphraseAttempt(HttpContext ctx, Guid id) =>
+    internal static IResult? ThrottlePassphraseAttempt(HttpContext ctx, Guid id) =>
         PassphraseAttempts.TryAcquire(PassphraseAttemptKey(ctx, id))
             ? null
             : Results.Json(new ErrorResponse("Too many passphrase attempts for this article. Try again in a few minutes."),
                 statusCode: StatusCodes.Status429TooManyRequests);
 
-    private static void PassphraseAttemptSucceeded(HttpContext ctx, Guid id) =>
+    internal static void PassphraseAttemptSucceeded(HttpContext ctx, Guid id) =>
         PassphraseAttempts.Reset(PassphraseAttemptKey(ctx, id));
 
     private static async Task ResealLegacyCommentsAsync(HttpContext ctx, Guid id, string passphrase,
@@ -553,7 +623,7 @@ public static class ArticleEndpoints
 
     // Shared gate for protected-article WRITE operations: internal key + unlocked session + write ACL.
     // Returns the metadata on success, or the IResult to return on failure.
-    private static async Task<(Article? meta, IResult? error)> WriteGateAsync(
+    internal static async Task<(Article? meta, IResult? error)> WriteGateAsync(
         Guid id, HttpContext ctx, ArticleService svc, SessionService session, FolderAccessService folderAccess)
     {
         if (!session.IsUnlocked)

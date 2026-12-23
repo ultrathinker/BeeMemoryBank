@@ -116,6 +116,8 @@ public class ChatTitleAndKeyPrefixSealingTests : IAsyncLifetime
             await conn.ExecuteAsync(
                 "INSERT INTO chat_conversation (id, user_id, title, created_at, updated_at) VALUES (@id, @UserId, @Sentinel, @now, @now)",
                 new { id, UserId, Sentinel, now = DateTime.UtcNow.ToString("o") });
+        // A row of an older version is there when the node starts, and the start gives it its person.
+        await BeeMemoryBank.Api.Startup.ApiStartWork.InitializeChatAsync(_factory.Services);
 
         await CreateProcessor().DrainAllPendingAsync(CancellationToken.None);
 

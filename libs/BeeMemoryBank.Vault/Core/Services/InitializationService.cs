@@ -137,6 +137,7 @@ public class InitializationService(
                 PasswordHash = HashPassword(password),
                 PasswordHint = passwordHint == null ? null : PasswordHintPolicy.NormalizeAndValidate(passwordHint, password, adminUsername),
                 Role = UserRoles.Superadmin,
+                AccessMode = AccessModes.Listed,
                 KeySlotId = slotId,
                 IsActive = true,
                 CreatedAt = now

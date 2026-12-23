@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Security.Cryptography;
 using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
@@ -221,8 +222,8 @@ public sealed class ChatDataProtector : IDisposable
             // the new DEK and the check below sees that). Requested explicitly rather than relied
             // on as the provider default.
             using var tx = conn is Microsoft.Data.Sqlite.SqliteConnection sqlite
-                ? sqlite.BeginTransaction(deferred: false)
-                : conn.BeginTransaction();
+                ? sqlite.BeginWriteTransaction()
+                : conn.BeginWriteTransaction();
             row = conn.QuerySingleOrDefault<KeyRow>(SelectSql, transaction: tx);
             var sentinel = conn.ExecuteScalar<byte[]?>(
                 "SELECT sentinel_value FROM tbl_node_identity LIMIT 1", transaction: tx);

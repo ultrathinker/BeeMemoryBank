@@ -139,12 +139,14 @@ public static class OffboardingCommand
     }
 
     /// <summary>
-    /// <c>bmb offboarding continue PROCESS-ID [--as ADMIN] [--accept-review] [--password-stdin]</c>: takes the review's pre-selected choices when asked
-    /// to, gives the password when the master-key change waits for it, and runs every step that can run now.
+    /// <c>bmb offboarding continue PROCESS-ID [--as ADMIN] [--accept-review] [--server-clean NODE=FINGERPRINT]... [--password-stdin]</c>: takes the
+    /// review's pre-selected choices when asked to, records the check of a shared server (its identity fingerprint, read on that server), gives the
+    /// password when the master-key change waits for it, and runs every step that can run now.
     /// </summary>
     public static async Task<int> ContinueAsync(
         string dataPath, string processId, string? actingUser, bool acceptReview, bool passwordStdin,
-        TextReader? input = null, bool? inputRedirected = null, TextWriter? output = null, TextWriter? error = null, IReadOnlyList<string>? keep = null)
+        TextReader? input = null, bool? inputRedirected = null, TextWriter? output = null, TextWriter? error = null, IReadOnlyList<string>? keep = null,
+        IReadOnlyList<string>? serverClean = null)
     {
         output ??= Console.Out;
         error ??= Console.Error;
@@ -182,6 +184,20 @@ public static class OffboardingCommand
                     new { acceptDefaults = acceptReview, actingUser = actingUser.Trim(), decisions });
                 if (!decided.IsSuccessStatusCode) return await RefusedAsync(decided, error);
                 view = await decided.Content.ReadFromJsonAsync<JsonElement>();
+            }
+
+            foreach (var check in serverClean ?? [])
+            {
+                var parts = check.Split('=', 2);
+                if (parts.Length != 2 || !Guid.TryParse(parts[0], out var serverId) || string.IsNullOrWhiteSpace(actingUser))
+                {
+                    await error.WriteLineAsync("--server-clean takes <node id>=<fingerprint shown on that server>, with --as <your user name>.");
+                    return 1;
+                }
+                using var confirmed = await http.PostAsJsonAsync($"/api/offboarding/{id:D}/servers/{serverId:D}/clean",
+                    new { fingerprint = parts[1], actingUser = actingUser.Trim() });
+                if (!confirmed.IsSuccessStatusCode) return await RefusedAsync(confirmed, error);
+                view = await confirmed.Content.ReadFromJsonAsync<JsonElement>();
             }
 
             object body = new { };
@@ -238,20 +254,31 @@ public static class OffboardingCommand
         {
             var open = review.EnumerateArray().Count(i => i.TryGetProperty("decision", out var d) && d.ValueKind != JsonValueKind.String);
             await output.WriteLineAsync($"  Review: {review.GetArrayLength()} item(s), {open} undecided." +
-                (open > 0 ? " Decide them on the People being removed page, or take the pre-selected choices with --accept-review." : ""));
+                (open > 0 ? " Decide them on the People being removed page, or take the pre-selected choices with --accept-review (your own password and " +
+                             "every superadmin and changed folder access stay for you to decide)." : ""));
             // What --accept-review leaves open: every superadmin (and an accounts node pre-selected for a look) needs its own decision.
             foreach (var item in review.EnumerateArray())
             {
                 if (item.TryGetProperty("decision", out var d) && d.ValueKind == JsonValueKind.String) continue;
                 var kind = item.TryGetProperty("kind", out var k) ? k.GetString() : null;
                 var preselected = item.TryGetProperty("defaultRemove", out var dr) && dr.ValueKind == JsonValueKind.True;
-                if (kind != "superadmin" && !(kind == "accounts-home" && preselected)) continue;
+                if (kind != "superadmin" && kind != "access" && !(kind == "accounts-home" && preselected)) continue;
                 var itemId = item.TryGetProperty("id", out var i) ? i.GetString() : null;
                 var label = item.TryGetProperty("label", out var l) ? l.GetString() : itemId;
                 await output.WriteLineAsync($"    {label}: decide it yourself - keep it with --keep {itemId}" +
-                    (kind == "superadmin" ? ", or remove it on the People being removed page." : " (with a reason on the page), or make another node the accounts node."));
+                    (kind == "superadmin" ? ", or remove it on the People being removed page."
+                        : kind == "access" ? " after looking at it on the Users page."
+                        : " (with a reason on the page), or make another node the accounts node."));
             }
         }
+        if (view.TryGetProperty("servers", out var servers))
+            foreach (var server in servers.EnumerateArray())
+            {
+                await output.WriteLineAsync($"  Server {server.GetProperty("nodeName").GetString()}: {server.GetProperty("state").GetString()} - " +
+                    server.GetProperty("why").GetString());
+                if (server.GetProperty("canConfirm").GetBoolean())
+                    await output.WriteLineAsync($"    After checking it: --server-clean {server.GetProperty("nodeId").GetString()}=<fingerprint shown there>");
+            }
         foreach (var bridge in view.GetProperty("bridges").EnumerateArray())
             await output.WriteLineAsync($"  ! {bridge.GetString()}");
         foreach (var reminder in view.GetProperty("reminders").EnumerateArray())

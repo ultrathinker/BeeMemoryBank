@@ -41,19 +41,38 @@ public partial class SnapshotService
 
     /// <summary>
     /// Run after a restore replaced the database and before it is reported (release 2.12.0): the host closes the accounts the tombstones of removed
-    /// people name (plan R1). Best effort: a failure is logged and the next open runs it again.
+    /// people name (plan R1) and brings what lives beside the database in line (<see cref="DatabaseReplaced"/>). Best effort: a failure is logged,
+    /// reported as a warning of the restore and run again at the next start.
     /// </summary>
     public Func<Task>? AfterRestoreAsync { get; init; }
 
-    private async Task RunAfterRestoreAsync()
+    /// <summary>Tests only: runs right after a restore has replaced the content, so that a test can make what follows fail.</summary>
+    internal Action? AfterCommit { get; set; }
+
+    /// <summary>Tests only: runs right before a network restore commits.</summary>
+    internal Action? BeforeCommit { get; set; }
+
+    /// <summary>False when the work after the restore failed (the restore itself stands).</summary>
+    private async Task<bool> RunAfterRestoreAsync()
     {
-        if (AfterRestoreAsync is null) return;
-        try { await AfterRestoreAsync(); }
+        if (AfterRestoreAsync is null) return true;
+        try
+        {
+            await AfterRestoreAsync();
+            return true;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger?.LogError("The tombstones of removed people could not be applied after the restore ({Failure}); the next start tries again.", ex.GetType().Name);
+            _logger?.LogError("The work that follows a restore did not finish ({Failure}); the next start tries again.", ex.GetType().Name);
+            return false;
         }
     }
+
+    /// <summary>What a restore says when a step after the content was replaced failed: the restore stands.</summary>
+    internal const string AfterSwapWarning = "A step after the content was replaced did not work. Restart the node; see its log if something looks wrong.";
+
+    /// <summary>What a restore that replaced the database says when its follow-up work did not finish.</summary>
+    internal const string AfterRestoreWarning = "Some of the clean-up after the restore did not finish. The node tries it again at the next start.";
 
     public SnapshotService(string dataPath, DbConnectionFactory connFactory,
         INodeIdentityRepository? nodeRepo = null, ILamportClock? clock = null,

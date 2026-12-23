@@ -407,6 +407,42 @@ public class RecoveryEventApplierTests : IAsyncLifetime
     // --- recovery_box_retire ----------------------------------------------------------------
 
     [Fact]
+    public async Task Retire_WithoutTheProofOfTheSamePassword_KeepsTheTarget()
+    {
+        var strong = Guid.NewGuid();
+        var device = Guid.NewGuid();
+        await Apply(_pc.BoxSet(strong, "strong", "s1024t4", FpA, lamport: 10));
+        await Apply(_pc.BoxSet(device, "device", "d64t3", FpA, lamport: 11));
+
+        // A release before this one retired any device box with the same key, whoever's password it was.
+        await Apply(_pc.Retire([device], strong, lamport: 12, sameDoor: false));
+
+        (await Box(device))!.Status.Should().Be("A", "the box may be the only one that opens with its owner's password");
+        using var conn = _node.Factory.CreateConnection();
+        (await conn.ExecuteScalarAsync<long>("SELECT length(wrapped) FROM tbl_recovery_box WHERE box_id = @B COLLATE NOCASE", new { B = device.ToString("D") }))
+            .Should().BeGreaterThan(0);
+    }
+
+    /// <summary>A retirement an earlier release put in the waiting list carries no proof; the box it named stays when the covering box arrives.</summary>
+    [Fact]
+    public async Task Retire_QueuedWithoutTheProof_IsNotObeyedWhenItsCoveringBoxArrives()
+    {
+        var strong = Guid.NewGuid();
+        var device = Guid.NewGuid();
+        await Apply(_pc.BoxSet(device, "device", "d64t3", FpA, lamport: 10));
+        using (var conn = _node.Factory.CreateConnection())
+            await conn.ExecuteAsync(
+                @"INSERT INTO tbl_recovery_box_pending_retire (event_id, box_id, covering_box_id, lamport_ts, source_node_id, received_at)
+                  VALUES (@e, @b, @c, 11, @s, '2026-12-01T00:00:00Z')",
+                new { e = Guid.NewGuid().ToString("D"), b = device.ToString("D"), c = strong.ToString("D"), s = Guid.NewGuid().ToString("D") });
+
+        await Apply(_pc.BoxSet(strong, "strong", "s1024t4", FpA, lamport: 12));
+
+        (await Box(device))!.Status.Should().Be("A");
+        (await PendingRetires()).Should().Be(0, "it is dropped, not kept for ever");
+    }
+
+    [Fact]
     public async Task Retire_WithActiveCoveringBox_RetiresTarget()
     {
         var strong = Guid.NewGuid();
@@ -760,9 +796,10 @@ public class RecoveryEventApplierTests : IAsyncLifetime
                 box.ToString(), "device", Id.ToString(), fp, 1, seal.KdfPreset,
                 Convert.ToBase64String(seal.Salt), Convert.ToBase64String(seal.Wrapped), Convert.ToBase64String(seal.Iv)));
 
-        public SyncEvent Retire(IReadOnlyList<Guid> boxes, Guid covering, long lamport) =>
+        /// <param name="sameDoor">False: a retire as a release without the proof writes it.</param>
+        public SyncEvent Retire(IReadOnlyList<Guid> boxes, Guid covering, long lamport, bool sameDoor = true) =>
             Sign(EventTypes.RecoveryBoxRetire, lamport, new RecoveryBoxRetirePayload(
-                boxes.Select(b => b.ToString()).ToList(), covering.ToString()));
+                boxes.Select(b => b.ToString()).ToList(), covering.ToString(), sameDoor ? true : null));
 
         public SyncEvent Link(Guid commit, string oldFp, string newFp, long lamport, byte fill) =>
             Sign(EventTypes.RetiredLinkSet, lamport, new RetiredLinkSetPayload(

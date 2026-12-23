@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using BeeMemoryBank.Core.Models;
+using BeeMemoryBank.Web.Middleware;
 using BeeMemoryBank.Web.Models;
 using BeeMemoryBank.Web.Services;
 using Microsoft.AspNetCore.Authentication;
@@ -7,7 +9,7 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace BeeMemoryBank.Web.Pages;
 
-public class LoginModel(ApiClient api) : PageModel
+public class LoginModel(ApiClient api, SignInPatience? patience = null) : PageModel
 {
     [BindProperty]
     public string Username { get; set; } = "";
@@ -49,6 +51,30 @@ public class LoginModel(ApiClient api) : PageModel
     /// <summary>The identity the node has now; shown beside the notice. Null when the API did not answer.</summary>
     public NodeIdentityDto? RestoredIdentity { get; private set; }
 
+    /// <summary>What a restore that did happen could not finish; empty when there is nothing to say.</summary>
+    public string? RestoreWarnings =>
+        WarningsToShow(RestoreProgress, RestoredAsNewNode, RestoredAsNewNode ? TempData.Peek("RestoreWarnings") as string : null);
+
+    /// <summary>
+    /// After a restore of this node alone the page speaks of that restore only: the progress the node holds is that of an earlier network restore.
+    /// </summary>
+    public static string? WarningsToShow(RestoreProgressDto? progress, bool restoredAsNewNode, string? ofThisRestore) =>
+        restoredAsNewNode ? ofThisRestore
+        : progress is { CurrentStep: "Completed", Warnings: { Count: > 0 } warnings } ? string.Join(" ", warnings)
+        : null;
+
+    /// <summary>A network restore waits for an answer only a superadmin can give: "continue without backup" is refused to anybody else.</summary>
+    public bool RestoreWaitsForSuperadmin => RestoreProgress is { CurrentStep: "NeedsAdminDecision" } && !User.IsInRole(UserRoles.Superadmin);
+
+    /// <summary>The restore card reloads itself, except while it asks for the master password: a reload would take away what is being typed.</summary>
+    public bool RestoreCardReloads => RestoreProgress is not { CurrentStep: "NeedsAdminDecision", RequiresMasterPassword: true };
+
+    /// <summary>True when a network restore ended with Failed or Cancelled: the sign-in form stays visible with the notice beside it.</summary>
+    public bool RestoreEndedWithNotice => RestoreProgress is { CurrentStep: "Failed" or "Cancelled" };
+
+    /// <summary>True while the progress of a network restore stands where the sign-in form is.</summary>
+    public bool ShowsRestore => RestoreProgress is { CurrentStep: not ("Idle" or "Completed" or "Failed" or "Cancelled") } && !RestoreWaitsForSuperadmin;
+
     public async Task<IActionResult> OnGetAsync(bool restore = false, string? returnUrl = null, bool recovered = false, string? restored = null)
     {
         ReturnUrl = returnUrl ?? "/Tree";
@@ -71,10 +97,10 @@ public class LoginModel(ApiClient api) : PageModel
 
     public async Task<IActionResult> OnPostContinueWithoutBackupAsync(Guid eventId, string masterPassword)
     {
-        var ok = await api.ContinueRestoreWithoutBackupAsync(eventId, masterPassword);
+        var (ok, wrongPassword) = await api.ContinueRestoreWithoutBackupAsync(eventId, masterPassword);
         if (!ok)
         {
-            ErrorMessage = "Invalid master password";
+            ErrorMessage = wrongPassword ? "Invalid master password" : "The restore could not be continued. See the server log.";
             RestoreProgress = await api.GetRestoreProgressAsync();
             DekRotationProgress = await api.GetDekRotationProgressAsync();
             return Page();
@@ -136,10 +162,11 @@ public class LoginModel(ApiClient api) : PageModel
             return Page();
         }
 
-        var result = await api.LoginAsync(Username, Password);
+        var result = await api.LoginAsync(Username, Password, patience?.Wait);
 
         if (!result.Success)
         {
+            if (result.IsBusy) HttpContext.Items[PublicRateLimitMiddleware.NotAnAttempt] = true;
             if (result.IsLocked)
                 ErrorMessage = "Server is locked. Contact administrator.";
             else
@@ -165,12 +192,16 @@ public class LoginModel(ApiClient api) : PageModel
         // After a recovery-key reset the old recovery keys are not touched, but the person has just
         // shown that the card is in someone's hands: nudge toward a fresh key. The role check is the
         // page's own gate for the link (Issue new recovery key is a superadmin action).
-        if (Recovered && result.Role == BeeMemoryBank.Core.Models.UserRoles.Superadmin)
+        if (Recovered && result.Role == UserRoles.Superadmin)
         {
             TempData["RecoveryKeyReminder"] =
                 "You signed in after resetting the password with a recovery key. If the card with that " +
                 "key was lost or seen by someone else, issue a new one: Admin \u2192 Recovery keys \u2192 Issue new recovery key.";
         }
+
+        // A superadmin who signs in while a restore waits for a decision lands on the question.
+        if (result.Role == UserRoles.Superadmin && (await api.GetRestoreProgressAsync())?.CurrentStep == "NeedsAdminDecision")
+            return LocalRedirect("/Login?restore=true");
 
         if (!string.IsNullOrEmpty(ReturnUrl) && !Url.IsLocalUrl(ReturnUrl))
             ReturnUrl = "/Tree";

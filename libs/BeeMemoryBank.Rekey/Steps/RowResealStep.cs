@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Security.Cryptography;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
@@ -48,7 +49,7 @@ public sealed class RowResealStep : IRekeyStep
     public async Task<RekeyStepResult> RunAsync(RekeyContext ctx)
     {
         var run = new Run(ctx, Name);
-        using (var tx = ctx.Main.BeginTransaction())
+        using (var tx = ctx.Main.BeginWriteTransaction())
         {
             await run.BodiesAsync(tx);
             await run.RowsAsync(tx, Version);
@@ -64,7 +65,7 @@ public sealed class RowResealStep : IRekeyStep
         return new RekeyStepResult(Name, run.Counts, run.Notes);
     }
 
-    private const string ReferencedBlobs =
+    internal const string ReferencedBlobs =
         @"SELECT ciphertext_hash FROM tbl_article_body WHERE ciphertext_hash IS NOT NULL
           UNION SELECT ciphertext_hash FROM tbl_article_version WHERE ciphertext_hash IS NOT NULL
           UNION SELECT ciphertext_sha256 FROM tbl_media WHERE ciphertext_sha256 IS NOT NULL";

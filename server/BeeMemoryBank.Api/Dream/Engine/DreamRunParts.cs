@@ -17,8 +17,11 @@ public sealed class DreamEngineOptions
     public TimeProvider Clock { get; init; } = TimeProvider.System;
     public DreamThresholds Thresholds { get; init; } = DreamThresholds.Default;
 
-    /// <summary>A pause after each advice of the detector phase, so a test can watch them arrive one at a time. Zero in production.</summary>
-    public TimeSpan EmitPause { get; init; } = TimeSpan.Zero;
+    /// <summary>
+    /// Awaited after each advice the detector phase writes, with the run's token, so a test can let them through one at a time and watch each arrive
+    /// (a gate, not a pause: a pause only works while every poll is quicker than it). Null in production.
+    /// </summary>
+    public Func<CancellationToken, Task>? AfterAdvice { get; init; }
 }
 
 /// <summary>The fixed inputs of one run, captured when it starts.</summary>

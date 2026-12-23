@@ -35,6 +35,29 @@ public class RecoveryBoxQueries(IDbConnectionFactory connFactory)
             new { Node = nodeId, Fp = fingerprint });
     }
 
+    /// <summary>This node's newest device box, whatever became of it.</summary>
+    public async Task<RecoveryBoxRow?> NewestOwnDeviceBoxAsync(Guid nodeId)
+    {
+        using var conn = connFactory.CreateConnection();
+        return await conn.QueryFirstOrDefaultAsync<RecoveryBoxRow>(
+            $@"SELECT {BoxColumns} FROM tbl_recovery_box WHERE kind = 'device' AND author_node_id = @Node COLLATE NOCASE
+               ORDER BY lamport_ts DESC, created_at DESC LIMIT 1",
+            new { Node = nodeId });
+    }
+
+    /// <summary>
+    /// Was this box retired with the proof that one password opens both it and the box that covers it, and is that covering box still active?
+    /// </summary>
+    public async Task<bool> IsCoveredAsync(string boxId)
+    {
+        using var conn = connFactory.CreateConnection();
+        return await conn.ExecuteScalarAsync<long>(
+            @"SELECT COUNT(*) FROM tbl_recovery_box t
+                JOIN tbl_recovery_box_covered c ON c.box_id = t.box_id COLLATE NOCASE
+                JOIN tbl_recovery_box s ON s.box_id = t.retired_by_box_id COLLATE NOCASE AND s.status = 'A'
+               WHERE t.box_id = @B COLLATE NOCASE AND t.status = 'R'", new { B = boxId }) > 0;
+    }
+
     /// <summary>Remembered answer of "does this slot's password open that box" (migration 030).</summary>
     public async Task<(bool Opens, string? Fingerprint)?> CheckedAsync(string boxId, int slotId)
     {

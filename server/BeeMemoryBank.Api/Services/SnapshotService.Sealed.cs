@@ -183,7 +183,18 @@ public partial class SnapshotService
             // The finished sealed copy takes the container's name in one rename: a cancellation or a failure before it leaves the container as it was, and a half-copied
             // staging file (the old copy-over-in-place, which ignored the token) can no longer be left under that name.
             ct.ThrowIfCancellationRequested();
-            await OwnerOnlyFile.MoveReplaceAsync(sealing, containerPath, ct);
+            // Clear pooled SQLite handles and retry like SwapDbFileWithRetryAsync: on a busy Windows host
+            // renaming the sealed copy over the container can transiently fail with Access Denied.
+            await SwapDbFileWithRetryAsync(
+                () =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    OwnerOnlyFile.MoveReplaceAsync(sealing, containerPath, ct).GetAwaiter().GetResult();
+                },
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools,
+                _logger,
+                maxAttempts: 5,
+                delay: attempt => Task.Delay(50 * attempt, ct));
         }
         finally
         {

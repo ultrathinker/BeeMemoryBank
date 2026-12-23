@@ -85,7 +85,10 @@
     }
     var NOT_A_JOIN_CODE = 'This does not look like a join code. Copy all of it from Connect a device on the other computer (Admin, Devices); it starts with bmb-join:';
     function setValidity(el, message) {
-        if (el && typeof el.setCustomValidity === 'function') el.setCustomValidity(message || '');
+        if (!el || typeof el.setCustomValidity !== 'function') return;
+        // Shoelace's sl-input delegates setCustomValidity to its shadow <input>, which is null until updateComplete resolves.
+        if (el.tagName === 'SL-INPUT' && (!el.shadowRoot || !el.shadowRoot.querySelector('input'))) return;
+        el.setCustomValidity(message || '');
     }
     function onJoinCodeChanged() {
         if (!joinCodeInput || !joinAddressInput) return;
@@ -152,6 +155,7 @@
         // Before Shoelace's own submit check (a capture listener on the form runs first), so what it checks is up to date.
         form.addEventListener('submit', check, true);
         check();
+        return check;
     }
     if (joinCodeInput) {
         joinCodeInput.addEventListener('sl-input', onJoinCodeChanged);
@@ -194,15 +198,26 @@
         });
     }
 
-    // Once the Shoelace inputs are defined (their value and setCustomValidity exist only then): the checks of both forms, and a join form that
-    // came back from the node with an error opens on the way that was chosen, its code read again.
+    // Once the Shoelace inputs are defined (their value and setCustomValidity exist only then): wire both forms immediately, and run the
+    // initial checks again once every sl-input's updateComplete resolves so the shadow <input> exists when setCustomValidity is called.
     function initSetupForms() {
-        document.querySelectorAll('form[data-setup-form]').forEach(wireSetupFormChecks);
+        var checks = [];
+        document.querySelectorAll('form[data-setup-form]').forEach(function (form) {
+            checks.push(wireSetupFormChecks(form));
+        });
         var card = document.getElementById('setup-card');
         var view = card ? card.getAttribute('data-view') : '';
         if (view === 'join-code' || view === 'join-url') {
             requireJoinWay(view === 'join-code' ? 'code' : 'url');
             if (view === 'join-code') onJoinCodeChanged();
+        }
+        var inputs = Array.prototype.slice.call(document.querySelectorAll('form[data-setup-form] sl-input'));
+        var ready = inputs.map(function (el) { return el.updateComplete || Promise.resolve(); });
+        if (window.Promise && ready.length) {
+            Promise.all(ready).then(function () {
+                checks.forEach(function (check) { check(); });
+                if (view === 'join-code') onJoinCodeChanged();
+            });
         }
     }
     if (window.customElements && customElements.whenDefined) {

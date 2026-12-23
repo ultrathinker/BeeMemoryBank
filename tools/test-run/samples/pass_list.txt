@@ -1,0 +1,5 @@
+Test run for /work/Sample.Tests/bin/Debug/net10.0/Sample.Tests.dll (.NETCoreApp,Version=v10.0)
+The following Tests are available:
+    Sample.Tests.AlphaTests.CaseOne
+    Sample.Tests.AlphaTests.CaseTwo(value: 1)
+    Sample.Tests.BetaTests.CaseOne

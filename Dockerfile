@@ -71,10 +71,21 @@ RUN chmod +x docker-entrypoint.sh
 # MIT): their licences ask for them to travel with the binaries.
 COPY THIRD-PARTY-NOTICES.txt ./
 
+# The node runs as the unprivileged user of the base image ("app", $APP_UID = 1654); the entrypoint starts as root only to hand the
+# data folder over to it (a volume written by an older image belongs to root) and then drops the privileges. No USER line on purpose.
+# A new volume takes the ownership of this folder.
+RUN mkdir -p /app/data && chown "$APP_UID:$APP_UID" /app/data
+# The two lock files that sit beside the data folder. They hold nothing; a container started with its own `user:` could not create them
+# in this folder, so every user may open them.
+RUN touch /app/data.vault.lease /app/data.seal-intent.lease && chown "$APP_UID:$APP_UID" /app/data.*.lease && chmod 0666 /app/data.*.lease
+
 # The data folder of every process in the container, `docker exec ... bmb` included. The compose files set it too; without it a bare
 # `docker run` split the node in two: the Api works in /app/data (the entrypoint runs it from /app) and the Web front in /app/web/data
 # (it runs from /app/web), so the web login keys went to a folder that is not the volume and were lost with the container.
 ENV BMB_DATA_PATH=/app/data
+# `docker exec` enters as root: without the entrypoint's word on whom the node runs as (a container with its own `user:`), the command
+# line goes on as the owner of the data folder.
+ENV BMB_CLI_AS_DATA_OWNER=1
 
 # Only the Web port. The Api port 5300 (/mcp, sync, an endpoint that checks the master password) is deliberately not
 # EXPOSEd, so `docker run -P` and the port dialogs of NAS and container GUIs do not offer it. Publish it on purpose, on the

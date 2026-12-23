@@ -61,4 +61,52 @@ public sealed class DefaultStemmer : IStemmer
 
         return current;
     }
+
+    /// <summary>
+    /// Expands a normalized token whose stem is too short for prefix matching into the bounded list
+    /// of inflectional word forms sharing the same <see cref="Stem"/>, reusing the language
+    /// stemmer's own rule table (no second suffix list).
+    /// </summary>
+    internal IReadOnlyList<string> ExpandInflections(string normalizedToken)
+    {
+        if (string.IsNullOrEmpty(normalizedToken))
+        {
+            return [];
+        }
+
+        string targetStem = Stem(normalizedToken);
+        var forms = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        switch (LanguageDetector.Detect(normalizedToken))
+        {
+            case DetectedLanguage.Russian:
+                SuffixStripper.ExpandInflections(
+                    normalizedToken,
+                    _russian.InflectionalBase(normalizedToken),
+                    targetStem,
+                    _russian.SuffixRules,
+                    this,
+                    forms,
+                    seen);
+                break;
+
+            case DetectedLanguage.English:
+                SuffixStripper.ExpandInflections(
+                    normalizedToken,
+                    _english.InflectionalBase(normalizedToken),
+                    targetStem,
+                    _english.SuffixRules,
+                    this,
+                    forms,
+                    seen);
+                break;
+
+            default:
+                forms.Add(normalizedToken);
+                break;
+        }
+
+        return forms;
+    }
 }

@@ -44,11 +44,13 @@ internal sealed class OffboardingStand : IAsyncDisposable
     public StandSharedDoorsStep SharedDoors { get; } = new();
 
     private readonly List<BmbWebApplicationFactory> _nodes = [];
+    private readonly Dictionary<Guid, BmbWebApplicationFactory> _byId = [];
+    private bool _realSteps;
 
     public static async Task<OffboardingStand> CreateAsync(bool shared = false, bool personal = false, bool othersDevice = false, bool sealedAccounts = false,
         bool realSteps = false, Action<IServiceCollection>? othersDeviceServices = null, bool serverAccounts = false, BlindNodeFactory? blind = null)
     {
-        var stand = new OffboardingStand();
+        var stand = new OffboardingStand { _realSteps = realSteps };
         stand.Accounts = stand.NewNode(realSteps);
         // A blind copy of the organisation the accounts node reaches it in-process; it is paired by PairBlindAsync.
         if (blind is not null) stand.Accounts.RouteOutboundHttpThrough(blind.Server.CreateHandler());
@@ -148,6 +150,7 @@ internal sealed class OffboardingStand : IAsyncDisposable
         using var scope = node.Services.CreateScope();
         var id = (await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync())!.NodeId;
         Rekey.Keys[id] = "fp-" + id.ToString("N")[..8] + "-1";
+        _byId[id] = node;
         return (node, id);
     }
 
@@ -172,7 +175,15 @@ internal sealed class OffboardingStand : IAsyncDisposable
     }
 
     /// <summary>One sync round of the accounts node with its blind copy (what its sync loop does; the accounts node learns what the copy can do).</summary>
+    /// <remarks>The copy drops a peer's tokens when it applies that peer's new identity key; a session that is in flight then (beside the host's own
+    /// scheduler) is refused with a 401, and the next one signs in with the new key - which is what the scheduler does.</remarks>
     public async Task SyncBlindAsync(Guid blindId)
+    {
+        try { await SyncBlindOnceAsync(blindId); }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized) { await SyncBlindOnceAsync(blindId); }
+    }
+
+    private async Task SyncBlindOnceAsync(Guid blindId)
     {
         using var http = Accounts.Services.GetRequiredService<IHttpClientFactory>().CreateClient("SyncScheduler");
         var row = (await Accounts.Services.GetRequiredService<IWhitelistRepository>().GetByNodeIdAsync(blindId))!;
@@ -319,6 +330,21 @@ internal sealed class OffboardingStand : IAsyncDisposable
         if (open.Count > 0) await Service(node).ResolveReviewAsync(processId, open, acceptDefaults: false, actor ?? AdminId);
     }
 
+    /// <summary>The identity fingerprint an administrator reads on that server (Admin, Identity key).</summary>
+    public async Task<string> FingerprintOnServerAsync(Guid nodeId) =>
+        _realSteps ? await RemovalWiringTests.FingerprintAsync(_byId[nodeId]) : Rekey.Keys[nodeId];
+
+    /// <summary>
+    /// The administrator checks every shared server that waits for it and types its fingerprint where the removal runs (by
+    /// <paramref name="service"/> when the test restarted the service of that node).
+    /// </summary>
+    public async Task ConfirmServersAsync(Guid processId, BmbWebApplicationFactory? node = null, int? actor = null, OffboardingService? service = null)
+    {
+        service ??= Service(node);
+        foreach (var server in (await service.GetAsync(processId))!.Servers.Where(s => s.CanConfirm))
+            await service.ConfirmServerAsync(processId, server.NodeId, await FingerprintOnServerAsync(server.NodeId), actor ?? AdminId);
+    }
+
     /// <summary>Re-keys a node in the eyes of the stand's S1 step (what the re-key reports).</summary>
     public void RekeyNode(Guid nodeId) => Rekey.Keys[nodeId] = Rekey.Keys.TryGetValue(nodeId, out var old) ? old + "-next" : "fp-new";
 
@@ -340,7 +366,7 @@ internal sealed class StandRekeyStep : IIdentityRekeyStep
     public const string Reason = "This version cannot give a node a new identity key yet.";
     public string? UnavailableReason => Available ? null : Reason;
 
-    public Task StartAsync(Guid processId, IReadOnlyList<Guid> sharedNodes, DateTime notBeforeUtc, CancellationToken ct = default)
+    public Task StartAsync(Guid processId, IReadOnlyList<Guid> sharedNodes, CancellationToken ct = default)
     {
         Started.Add((processId, sharedNodes));
         return Task.CompletedTask;

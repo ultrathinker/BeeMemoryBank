@@ -96,7 +96,7 @@ public class ChatMcpToolPolicyUnificationTests : IAsyncLifetime
         _chatDataDir = Path.Combine(Path.GetTempPath(), "bmb_chat_parity_" + Guid.NewGuid().ToString("N"));
         _chatFactory = new ChatDbConnectionFactory(_chatDataDir);
         var attachRepo = new ChatAttachmentRepository(_chatFactory,
-            new ChatDataProtector(_factory, _session, NullLogger<ChatDataProtector>.Instance));
+            new ChatDataProtector(_factory, _session, NullLogger<ChatDataProtector>.Instance), userRepo);
 
         var mcpRegistry = new McpToolRegistry(new[]
         {
@@ -110,8 +110,8 @@ public class ChatMcpToolPolicyUnificationTests : IAsyncLifetime
         });
 
         _dispatcher = new ChatToolDispatcher(
-            _articleService, searchService, hybridSearchService, folderRepo, conceptTagService,
-            folderAccessService, _session, attachRepo, mediaService, mcpRegistry);
+            _articleService, searchService, hybridSearchService, new TreeService(articleRepo, folderRepo), conceptTagRepo,
+            folderAccessService, _session, attachRepo, mediaService, mcpRegistry, versionRepo);
     }
 
     public Task DisposeAsync()
@@ -174,6 +174,7 @@ public class ChatMcpToolPolicyUnificationTests : IAsyncLifetime
             var obj = JsonDocument.Parse(dispatch.Json).RootElement;
             obj.GetProperty("isLocked").GetBoolean().Should().BeTrue();
             obj.GetProperty("title").GetString().Should().Be("Chat Locked Get Test");
+            obj.GetProperty("version").GetString().Should().Be(BeeMemoryBank.Core.Models.ArticleVersionToken.Of(article));
         }
         finally
         {
@@ -251,6 +252,30 @@ public class ChatMcpToolPolicyUnificationTests : IAsyncLifetime
         {
             await _session.UnlockAsync(Password);
         }
+    }
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("12")]
+    [InlineData("true")]
+    public async Task ChatWrite_WithAnExpectedVersionThatIsNotOne_WritesNothing(string given)
+    {
+        var article = await _articleService.CreateAsync("Versioned", "/Version", [], "old body");
+        var calls = new (string Tool, string Change)[]
+        {
+            ("bee_update_article", "\"content\": \"new body\""),
+            ("bee_append_to_article", "\"text\": \"more\""),
+            ("bee_replace_in_article", "\"search\": \"old\", \"replace\": \"new\"")
+        };
+
+        foreach (var (tool, change) in calls)
+        {
+            var args = JsonDocument.Parse($"{{\"id\": \"{article.Id}\", {change}, \"expectedVersion\": {given}}}").RootElement;
+            var dispatch = await _dispatcher.InvokeAsync(tool, args, ConfirmedWriteCtx());
+            dispatch.Json.Should().Contain("not an article version", tool);
+        }
+
+        (await _articleService.GetContentAsync(article.Id)).Should().Be("old body");
     }
 
     [Fact]

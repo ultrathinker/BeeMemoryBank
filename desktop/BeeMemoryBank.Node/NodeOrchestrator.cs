@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using BeeMemoryBank.Hosting;
 
 namespace BeeMemoryBank.Node;
@@ -13,7 +14,8 @@ public class NodeOrchestrator : IDisposable
     private readonly string _dataDirectory;
     private readonly IReadOnlyList<ChildProcessConfig> _configs;
     private readonly List<MonitoredChild> _children = new();
-    private readonly NodeStatusManager _statusManager;
+    private NodeStatusManager _statusManager;
+    private string? _frontUrl;
     private readonly Func<int, TimeSpan> _backoffPolicy;
     private readonly object _lock = new();
 
@@ -75,6 +77,7 @@ public class NodeOrchestrator : IDisposable
             _isStopping = false;
             _hasFailed = false;
             AllReady = false;
+            _statusManager.DeleteFailure();
 
             if (OperatingSystem.IsWindows())
             {
@@ -210,9 +213,13 @@ public class NodeOrchestrator : IDisposable
         }
         catch (Exception ex)
         {
-            TriggerCriticalFailure($"Child '{child.Config.ApplicationName}' lifecycle task failed unexpectedly: {ex.Message}");
+            Console.Error.WriteLine($"[Orchestrator] [{child.Config.ApplicationName}] Lifecycle task failed unexpectedly: {ex}");
+            TriggerCriticalFailure(FormatUnexpectedLifecycleFailure(child.Config.ApplicationName, ex));
         }
     }
+
+    public static string FormatUnexpectedLifecycleFailure(string applicationName, Exception ex) =>
+        $"Child '{applicationName}' lifecycle task failed unexpectedly: {ex.GetType().Name}";
 
     private async Task RunChildLifecycleAsync(MonitoredChild child, CancellationToken stoppingToken)
     {
@@ -220,6 +227,8 @@ public class NodeOrchestrator : IDisposable
         {
             // Delete existing ready file to avoid reading stale data from previous run
             DeleteReadyFileSilently(child.Config.ReadyFilePath);
+            DeleteReadyFileSilently(StartupHeartbeat.PathOf(child.Config.ReadyFilePath));
+            DeleteReadyFileSilently(StartupHeartbeat.MovedPathOf(child.Config.ReadyFilePath));
 
             Console.WriteLine($"[Orchestrator] [{child.Config.ApplicationName}] Starting: {child.Config.ExecutablePath} {child.Config.Arguments}");
             var psi = new ProcessStartInfo
@@ -271,7 +280,29 @@ public class NodeOrchestrator : IDisposable
 
             if (completedTask == readyTask && readyTask.Result != null)
             {
-                child.ReadyInfo = readyTask.Result;
+                var readyInfo = readyTask.Result;
+                if (child.PinnedUrls != null && !UrlsMatch(child.PinnedUrls, readyInfo.Urls))
+                {
+                    var msg = $"[{child.Config.ApplicationName}] Restarted on unexpected URL(s) " +
+                              $"[{string.Join(", ", readyInfo.Urls)}] instead of pinned " +
+                              $"[{string.Join(", ", child.PinnedUrls)}]. Stopping node.";
+                    Console.Error.WriteLine($"[Orchestrator] {msg}");
+                    // Clear references before triggering StopAsync or disposing the handle so a
+                    // concurrent StopAsync cannot touch the Process while ReapProcessAsync disposes it.
+                    child.CurrentProcess = null;
+                    child.ReadyInfo = null;
+                    TriggerCriticalFailure(msg);
+                    await ReapProcessAsync(process, stoppingToken);
+                    break;
+                }
+
+                if (child.PinnedUrls == null && readyInfo.Urls.Count > 0)
+                {
+                    child.PinnedUrls = readyInfo.Urls.ToList();
+                    child.Config = PinUrls(child.Config, child.PinnedUrls);
+                }
+
+                child.ReadyInfo = readyInfo;
                 Console.WriteLine($"[Orchestrator] [{child.Config.ApplicationName}] Process ready (PID {child.ReadyInfo.Pid}). URLs: {string.Join(", ", child.ReadyInfo.Urls)}");
                 
                 CheckAndPublishOverallStatus();
@@ -348,7 +379,9 @@ public class NodeOrchestrator : IDisposable
         var timeout = TimeSpan.FromSeconds(30);
         var startTime = DateTime.UtcNow;
 
-        while (DateTime.UtcNow - startTime < timeout && !stoppingToken.IsCancellationRequested)
+        // Past the timeout only a child that says it is still starting is waited for, and not one that has stood still too long (StartupHeartbeat).
+        while (!stoppingToken.IsCancellationRequested
+               && (DateTime.UtcNow - startTime < timeout || StartupHeartbeat.StillWaitedFor(child.Config.ReadyFilePath, startTime)))
         {
             if (child.CurrentProcess?.HasExited == true)
             {
@@ -370,6 +403,11 @@ public class NodeOrchestrator : IDisposable
                 break;
             }
         }
+
+        // It may have become ready between the last look at the file and the last look at the sign of life.
+        if (!stoppingToken.IsCancellationRequested
+            && ReadyFileManager.Read(child.Config.ReadyFilePath) is { Success: true, Info: { } late })
+            return late;
 
         if (!stoppingToken.IsCancellationRequested && child.CurrentProcess?.HasExited == false)
         {
@@ -395,7 +433,9 @@ public class NodeOrchestrator : IDisposable
         child.ConsecutiveFailures++;
         if (child.ConsecutiveFailures > 5)
         {
-            var msg = $"[{child.Config.ApplicationName}] Failed 5 consecutive times to start or stay running. Transitioning to Failed state.";
+            var msg = child.PinnedUrls is { Count: > 0 }
+                ? $"[{child.Config.ApplicationName}] Failed 5 consecutive times to start or stay running on pinned URL(s) {string.Join(", ", child.PinnedUrls)} (the port may be in use). Transitioning to Failed state."
+                : $"[{child.Config.ApplicationName}] Failed 5 consecutive times to start or stay running. Transitioning to Failed state.";
             Console.Error.WriteLine($"[Orchestrator] {msg}");
             TriggerCriticalFailure(msg);
             throw new OperationCanceledException(msg);
@@ -462,6 +502,8 @@ public class NodeOrchestrator : IDisposable
             _hasFailed = true;
         }
 
+        _statusManager.WriteFailure(reason);
+
         try
         {
             OnCriticalFailure?.Invoke(reason);
@@ -494,11 +536,12 @@ public class NodeOrchestrator : IDisposable
             // under it.
             if (_isStopping) return;
 
-            var tempManager = new NodeStatusManager(_dataDirectory, frontUrl);
+            _frontUrl = frontUrl;
+            _statusManager = new NodeStatusManager(_dataDirectory, _frontUrl);
             var readyDict = _children
                 .Where(c => c.ReadyInfo != null)
                 .ToDictionary(c => c.Config.ApplicationName, c => c.ReadyInfo!);
-            tempManager.WriteStatus(readyDict);
+            _statusManager.WriteStatus(readyDict);
         }
     }
 
@@ -528,39 +571,59 @@ public class NodeOrchestrator : IDisposable
         var stopTasks = childrenSnapshot.Select(async child =>
         {
             var proc = child.CurrentProcess;
-            if (proc == null || proc.HasExited) return;
+            child.CurrentProcess = null;
+            if (proc == null) return;
 
-            Console.WriteLine($"[Orchestrator] [{child.Config.ApplicationName}] Closing standard input...");
             try
             {
-                proc.StandardInput.Close();
-            }
-            catch { }
+                if (proc.HasExited) return;
 
-            var waitTask = proc.WaitForExitAsync();
-            var timeoutTask = Task.Delay(TimeSpan.FromSeconds(5));
-
-            if (await Task.WhenAny(waitTask, timeoutTask) == timeoutTask)
-            {
-                Console.WriteLine($"[Orchestrator] [{child.Config.ApplicationName}] Did not exit within 5s. Killing process tree...");
+                Console.WriteLine($"[Orchestrator] [{child.Config.ApplicationName}] Closing standard input...");
                 try
                 {
-                    proc.Kill(entireProcessTree: true);
-                    // Kill() signals but doesn't wait for it to take effect - see the matching
-                    // comment in BeeMemoryBank.Desktop's NodeLifecycleService.StopCoreAsync for
-                    // why this matters on Unix (async SIGKILL delivery/reaping) even though it's
-                    // a no-op window on Windows.
-                    await proc.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token)
-                        .ConfigureAwait(false);
+                    proc.StandardInput.Close();
+                }
+                catch { }
+
+                var waitTask = proc.WaitForExitAsync();
+                var timeoutTask = Task.Delay(TimeSpan.FromSeconds(5));
+
+                if (await Task.WhenAny(waitTask, timeoutTask) == timeoutTask)
+                {
+                    Console.WriteLine($"[Orchestrator] [{child.Config.ApplicationName}] Did not exit within 5s. Killing process tree...");
+                    try
+                    {
+                        proc.Kill(entireProcessTree: true);
+                        // Kill() signals but doesn't wait for it to take effect - see the matching
+                        // comment in BeeMemoryBank.Desktop's NodeLifecycleService.StopCoreAsync for
+                        // why this matters on Unix (async SIGKILL delivery/reaping) even though it's
+                        // a no-op window on Windows.
+                        await proc.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch { }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // Already reaped and disposed by the child lifecycle loop.
+            }
+            catch (InvalidOperationException)
+            {
+                // Process already exited or has no associated handle.
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[Orchestrator] [{child.Config.ApplicationName}] Error stopping child process: {ex.GetType().Name}");
+            }
+            finally
+            {
+                try
+                {
+                    proc.Dispose();
                 }
                 catch { }
             }
-
-            try
-            {
-                proc.Dispose();
-            }
-            catch { }
         }).ToList();
 
         await Task.WhenAll(stopTasks);
@@ -592,6 +655,10 @@ public class NodeOrchestrator : IDisposable
 
         // Clean files
         _statusManager.DeleteStatus();
+        if (!_hasFailed)
+        {
+            _statusManager.DeleteFailure();
+        }
 
         if (_directoryLock != null)
         {
@@ -637,9 +704,64 @@ public class NodeOrchestrator : IDisposable
         }
     }
 
+    private static readonly Regex UrlsArgRegex = new(
+        @"(?<prefix>(?:^|\s)--urls(?:\s+|=))(?<val>""[^""]*""|'[^']*'|[^\s]+)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public static string? PinUrlsInArguments(string? arguments, IReadOnlyList<string> urls)
+    {
+        if (string.IsNullOrEmpty(arguments) || urls.Count == 0)
+            return arguments;
+
+        var joined = string.Join(";", urls);
+        var formatted = joined.Contains(';') || joined.Contains(' ') ? $"\"{joined}\"" : joined;
+        return UrlsArgRegex.Replace(arguments, match => $"{match.Groups["prefix"].Value}{formatted}");
+    }
+
+    private static ChildProcessConfig PinUrls(ChildProcessConfig config, IReadOnlyList<string> urls)
+    {
+        var env = config.EnvironmentVariables != null
+            ? new Dictionary<string, string>(config.EnvironmentVariables, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
+        env["ASPNETCORE_URLS"] = string.Join(";", urls);
+        var args = PinUrlsInArguments(config.Arguments, urls);
+        return config with { EnvironmentVariables = env, Arguments = args };
+    }
+
+    private static bool UrlsMatch(IReadOnlyList<string> expected, IReadOnlyList<string> actual)
+    {
+        var e = expected.Select(NormalizeUrl).OrderBy(u => u, StringComparer.OrdinalIgnoreCase).ToList();
+        var a = actual.Select(NormalizeUrl).OrderBy(u => u, StringComparer.OrdinalIgnoreCase).ToList();
+        return e.SequenceEqual(a, StringComparer.OrdinalIgnoreCase);
+
+        static string NormalizeUrl(string url) => url.Trim().TrimEnd('/');
+    }
+
+    private static async Task ReapProcessAsync(Process process, CancellationToken stoppingToken)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                if (!stoppingToken.IsCancellationRequested)
+                {
+                    using var reapCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await process.WaitForExitAsync(reapCts.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            process.Dispose();
+        }
+    }
+
     private class MonitoredChild
     {
-        public ChildProcessConfig Config { get; }
+        public ChildProcessConfig Config { get; set; }
+        public IReadOnlyList<string>? PinnedUrls { get; set; }
         public Process? CurrentProcess { get; set; }
         public int ConsecutiveFailures { get; set; }
         public ReadyFileInfo? ReadyInfo { get; set; }

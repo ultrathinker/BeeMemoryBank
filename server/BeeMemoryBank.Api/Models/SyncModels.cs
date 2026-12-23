@@ -38,11 +38,15 @@ public record SyncIdentityResponse(Guid NodeId, string DisplayName, string Ed255
     IReadOnlyList<NodeKeyLinkDto>? KeyChain = null);
 
 /// <summary>Result of applying events.</summary>
+/// <param name="Outcomes">What became of each event, by event id (<see cref="BeeMemoryBank.Sync.PushOutcomes"/>). Additive: a
+/// sender of an older version reads the counts and <paramref name="LastAppliedSequence"/>, which say the same less finely.</param>
 /// <param name="Applied">Count of events successfully persisted via ApplyAsync.</param>
-/// <param name="Skipped">Count of events rejected (signature, schema, replay shield, etc.).</param>
+/// <param name="Skipped">Count of events that failed and are to be sent again ("later").</param>
+/// <param name="Dropped">Count of events that are not to be sent again: deliberately ignored, or given up on after their retry
+/// budget ("rejected").</param>
 /// <param name="LastAppliedSequence">
 /// Sequence_num of the last event in the contiguous batch prefix that was successfully applied or
-/// deliberately dropped. It never advances past a skipped event, even if later events in the same
+/// dropped. It never advances past a skipped event, even if later events in the same
 /// request are accepted.
 /// The pusher MUST use this — not batch[^1].SequenceNum — when advancing its push cursor.
 /// Otherwise events that the remote skipped get permanently lost: the cursor steps over
@@ -51,7 +55,9 @@ public record SyncIdentityResponse(Guid NodeId, string DisplayName, string Ed255
 /// </param>
 /// <param name="Held">Step A (docs/design/step-a-spec.md 6.2), informative: how many of <paramref name="Applied"/> were stored
 /// held (a locked node, a key not here yet). They count as applied, so a pusher of any version advances over them.</param>
-public record SyncApplyResult(int Applied, int Skipped, long? LastAppliedSequence = null, int Dropped = 0, int Held = 0);
+public record SyncApplyResult(int Applied, int Skipped, long? LastAppliedSequence = null, int Dropped = 0, int Held = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<BeeMemoryBank.Sync.SyncEventOutcome>? Outcomes = null);
 
 // ─── Blob transport (protocol 2) ───────────────────────────────────────────────
 // Wire shapes for /api/sync/blobs/*. The client side (BlobTransport in BeeMemoryBank.Sync) keeps

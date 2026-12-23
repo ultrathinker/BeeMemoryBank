@@ -36,6 +36,7 @@ public class EndpointAuthGuardrailTests : IAsyncLifetime
     private static readonly HashSet<string> SyncTokenRoutes =
     [
         "/api/sync/events",
+        "/api/sync/events/{eventId}",
         "/api/sync/report-position",
         // A fresh rotation envelope for a peer that re-keyed (release 2.12, plan WS-D D4): a peer's sync session, never a user.
         "/api/sync/dek-envelope/{commitEventId:guid}",
@@ -207,6 +208,8 @@ public class EndpointAuthGuardrailTests : IAsyncLifetime
         "POST /api/articles/{id:guid}/relock",
         "POST /api/articles/{id:guid}/unlock-duration",
         "PUT /api/articles/{id:guid}/concept-tags",
+        // Puts an earlier text back: an ordinary write of the article, through the same folder gate.
+        "POST /api/articles/{id:guid}/versions/{versionNumber:int}/restore",
         "POST /api/folders/",
         "PATCH /api/folders/",
         "POST /api/folders/move",
@@ -439,6 +442,7 @@ public class EndpointAuthGuardrailTests : IAsyncLifetime
         "GET /api/articles/{id:guid}",
         "GET /api/articles/{id:guid}/content",
         "GET /api/articles/{id:guid}/edit-content",
+        "GET /api/articles/{id:guid}/move-access",
         "GET /api/articles/{id:guid}/versions",
         "GET /api/articles/{id:guid}/versions/{versionNumber:int}",
         "GET /api/articles/{id:guid}/concept-tags",
@@ -530,6 +534,7 @@ public class EndpointAuthGuardrailTests : IAsyncLifetime
         "GET /api/sync/identity",
         "GET /api/sync/sentinel",
         "GET /api/sync/events",
+        "GET /api/sync/events/{eventId}",
         "GET /api/sync/snapshot/for-join",
         "GET /api/snapshots/restore/{eventId}/file",
         // How this node sees the calling peer (plan 4.2), and the blind package for an Android

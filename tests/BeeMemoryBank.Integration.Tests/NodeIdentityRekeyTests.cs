@@ -123,7 +123,7 @@ public class NodeIdentityRekeyTests : IAsyncLifetime
             row.Counter.Should().Be(1);
             row.PublicKey.Should().Equal(before.Ed25519PublicKey);
             row.NewPublicKey.Should().Equal(after.Ed25519PublicKey);
-            var rotation = await scope.ServiceProvider.GetRequiredService<IEventLogRepository>().GetByIdAsync(row.RotationEventId.ToString("D"));
+            var rotation = await scope.ServiceProvider.GetRequiredService<IEventLogRepository>().GetByIdAsync(row.RotationEventId);
             rotation!.EventType.Should().Be(EventTypes.NodeKeyRotated);
             Ed25519Signer.Verify(before.Ed25519PublicKey, EventSignature.BuildPayload(rotation), rotation.Signature)
                 .Should().BeTrue("the rotation is the node's last event under its old key");
@@ -612,7 +612,7 @@ public class NodeIdentityRekeyTests : IAsyncLifetime
                 .Should().Equal(entryB.NewPublicKey, "the confirmed key is the peer's key now");
             (await scope.ServiceProvider.GetRequiredService<NodeKeyHistoryStore>().GetConflictAsync(peer))!.IsOpen.Should().BeFalse();
             var confirm = (await scope.ServiceProvider.GetRequiredService<IEventLogRepository>().GetByIdAsync(
-                (await ok.Content.ReadFromJsonAsync<JsonElement>(Json)).GetProperty("confirmEventId").GetGuid().ToString("D")))!;
+                (await ok.Content.ReadFromJsonAsync<JsonElement>(Json)).GetProperty("confirmEventId").GetGuid()))!;
             confirm.EventType.Should().Be(EventTypes.NodeKeyConfirm, "the confirm goes to the network");
             Ed25519Signer.Verify(self.Ed25519PublicKey, EventSignature.BuildPayload(confirm), confirm.Signature).Should().BeTrue();
         }
@@ -786,6 +786,9 @@ public class NodeIdentityRekeyTests : IAsyncLifetime
         var me = await IdentityAsync();
         var current = Guid.NewGuid();
         var stale = Guid.NewGuid();
+        var peer = Guid.NewGuid();
+        // The rotation sealed its new key to this peer (and to nobody else).
+        var envelopes = new DekEnvelopesPayload("ephemeral", new() { [peer.ToString().ToUpperInvariant()] = new DekEnvelopeBox("box", "nonce") });
         using (var c = _factory.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
             foreach (var (id, epoch) in new[] { (current, me.DekEpoch), (stale, me.DekEpoch - 1) })
                 await c.ExecuteAsync(
@@ -794,11 +797,11 @@ public class NodeIdentityRekeyTests : IAsyncLifetime
                     new
                     {
                         now = DateTime.UtcNow.ToString("O"), id = id.ToString("D"), node = me.NodeId.ToString("D"), type = EventTypes.DekRotationCommit,
-                        payload = JsonSerializer.Serialize(new DekRotationCommitPayload(Guid.NewGuid().ToString("D"), epoch, "now", me.NodeId.ToString("D"))),
+                        payload = JsonSerializer.Serialize(new DekRotationCommitPayload(Guid.NewGuid().ToString("D"), epoch, "now", me.NodeId.ToString("D"),
+                            DekEnvelopes: envelopes)),
                     });
 
         // A peer that re-keyed: this node holds its new key; it authenticates with that key.
-        var peer = Guid.NewGuid();
         var (oldKey, oldSeed) = Ed25519Signer.GenerateKeyPair();
         var (newKey, newSeed) = Ed25519Signer.GenerateKeyPair();
         await AddPeerAsync(peer, newKey, rekeyCapable: true);
@@ -821,6 +824,13 @@ public class NodeIdentityRekeyTests : IAsyncLifetime
         var staleAnswer = await Ask(stale, token);
         staleAnswer.StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await staleAnswer.Content.ReadAsStringAsync()).Should().Contain("no longer this node's current key");
+
+        // An active peer the rotation did not seal its key to (it joined later, or was removed and is back) is not handed it now.
+        var other = Guid.NewGuid();
+        var (otherKey, otherSeed) = Ed25519Signer.GenerateKeyPair();
+        await AddPeerAsync(other, otherKey, rekeyCapable: true, name: "Later");
+        var otherToken = (await (await AuthenticateAsync(other, otherSeed)).Content.ReadFromJsonAsync<JsonElement>(Json)).GetProperty("token").GetString()!;
+        (await Ask(current, otherToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         // A blind caller, even whitelisted and authenticated.
         var blind = BlindNodeId.NewId();

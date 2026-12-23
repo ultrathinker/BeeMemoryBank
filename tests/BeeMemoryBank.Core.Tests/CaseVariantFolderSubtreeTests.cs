@@ -63,10 +63,11 @@ public class CaseVariantFolderSubtreeTests : TestFixture
             Factory, new NullEventLogger(), new LamportClock(), new NodeIdentityRepository(Factory),
             new MediaStorageOptions(Path.Combine(Path.GetTempPath(), "bmb_media_" + Guid.NewGuid().ToString("N"))));
 
-        var preview = await hardDelete.PreviewFolderAsync("/Work", CancellationToken.None);
+        var work = (await FolderRepo.GetByPathAsync("/Work"))!.Id;
+        var preview = (await hardDelete.PreviewFolderAsync(work, CancellationToken.None))!;
         preview.ArticlesCount.Should().Be(1);
 
-        var result = await hardDelete.DeleteFolderAsync("/Work", 1, null, CancellationToken.None);
+        var result = await hardDelete.DeleteFolderAsync(work, preview.Status, preview.Token, 1, null, CancellationToken.None);
         result.DeletedArticles.Should().Be(1);
 
         using var conn = Factory.CreateConnection();

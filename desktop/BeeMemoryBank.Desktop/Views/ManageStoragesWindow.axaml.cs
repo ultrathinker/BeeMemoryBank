@@ -298,6 +298,10 @@ public partial class ManageStoragesWindow : Window
             {
                 failure = $"{ex.Message}\n\n{oldPath}";
             }
+            finally
+            {
+                DatabaseFileReader.ReleaseUnlinked();
+            }
         }, new BusyOptions
         {
             Long = true,

@@ -67,6 +67,8 @@ public static class PublicSurface
         new("POST", "/api/sync/authenticate"),
         // GET pulls a page of events, POST receives a push. Same path, both peer-facing.
         new(null, "/api/sync/events"),
+        // One event of the log by its id (a change a peer gave up on): the same sync token as the page.
+        new("GET", "/api/sync/events/{eventId}"),
         new("GET", "/api/sync/snapshot/for-join"),
         new("POST", "/api/sync/report-position"),
         new("POST", "/api/sync/blobs"),

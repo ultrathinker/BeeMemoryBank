@@ -74,6 +74,28 @@ public class HeldEventDrainTests : IAsyncLifetime
             .Should().HaveCount(events.Count).And.OnlyContain(s => s == EventApplyStates.Applied);
     }
 
+    /// <summary>A locked node can receive the link before the attachment it names (two peers, or an older node's order).</summary>
+    [Fact]
+    public async Task AHeldLinkThatCameBeforeItsAttachment_IsMadeWhenTheAttachmentDrains()
+    {
+        var (article, _) = await HoldAnArticleAsync("With a file", "With a file");
+        var mediaId = Guid.NewGuid();
+        // Authored after the create, as the link of an upload is; received before it.
+        var create = _author.Sealed(EventTypes.MediaCreate, null, JsonSerializer.Serialize(new MediaEventPayload(
+            mediaId, null, "a.bin", "application/octet-stream", 80, null, Convert.ToBase64String(new byte[12]),
+            Convert.ToBase64String(new byte[32]), Convert.ToBase64String(new byte[12]), DateTime.UtcNow, "attachment",
+            CiphertextSha256: _blob)));
+        var link = _author.Sealed(EventTypes.MediaLink, null, JsonSerializer.Serialize(new MediaLinkEventPayload(mediaId, article)));
+        foreach (var e in new[] { link, create }) (await _node.EventApplier.ApplyAsync(e)).Should().Be(EventApplyResult.Held);
+
+        _node.Session.UnlockWithDek((byte[])_dek.Clone());
+        await DrainFor(_node).DrainAsync();
+
+        using var conn = _node.Factory.CreateConnection();
+        (await conn.ExecuteScalarAsync<string?>("SELECT article_id FROM tbl_media WHERE id = @mediaId", new { mediaId }))
+            .Should().BeEquivalentTo(article.ToString());
+    }
+
     [Fact]
     public async Task HeldRows_SurviveARestart_AndDrainAfterIt()
     {

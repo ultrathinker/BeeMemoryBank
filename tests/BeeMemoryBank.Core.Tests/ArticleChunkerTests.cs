@@ -59,6 +59,21 @@ public class ArticleChunkerTests
     }
 
     [Fact]
+    public void Chunk_EveryChunk_WithTheModelsPassagePrefix_IsEncodedWhole()
+    {
+        var tokenizer = XlmRobertaTokenizer.LoadDefault();
+        var text = string.Join(' ', Enumerable.Range(0, 2000).Select(i => $"word{i}"));
+
+        tokenizer.CountTokens("passage:").Should().Be(ArticleChunker.PassagePrefixTokens);
+        foreach (var chunk in Chunker.Chunk(text))
+        {
+            tokenizer.Encode("passage: " + chunk, 10_000).InputIds.Length.Should()
+                .BeLessThanOrEqualTo(OnnxEmbeddingGenerator.MaxSequenceLength,
+                    "what the generator embeds is the prefix and the chunk; anything past the limit is cut off");
+        }
+    }
+
+    [Fact]
     public void Chunk_EveryChunk_FitsWithinTokenBudget()
     {
         var words = Enumerable.Range(0, 2000).Select(i => $"word{i}");

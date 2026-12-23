@@ -26,10 +26,18 @@ public delegate Task JoinCompletedNotice();
 public static class SyncEndpoints
 {
     /// <summary>
-    /// Named <see cref="IHttpClientFactory"/> client with redirects disabled, registered in
-    /// Program.cs. Used by /api/sync/probe-relay, whose target URL comes from a peer.
+    /// Named <see cref="IHttpClientFactory"/> client with redirects disabled, no system proxy, and
+    /// <see cref="PeerNetworkRules.IsAllowed"/> at connect time. Used by a join by a typed address
+    /// (which may target a peer on a home LAN or Tailscale network).
     /// </summary>
     public const string NoRedirectClientName = "no-redirect";
+
+    /// <summary>
+    /// Named <see cref="IHttpClientFactory"/> client with redirects disabled, no system proxy, and
+    /// <see cref="HostAddressPolicy.IsPublic"/> at connect time. Used by /api/sync/probe-relay,
+    /// whose target URL comes from a peer and must resolve to a public address at connect time too.
+    /// </summary>
+    public const string ProbeRelayClientName = "probe-relay";
 
 
     // JSON options for deserializing peer-to-peer relay responses. Matches the API's global
@@ -306,14 +314,8 @@ public static class SyncEndpoints
             long? endOfLog = null;
             // The same filling for a requester that does not advertise peer-endpoints-v1 (a 2.7.5 node): it is never served a node_endpoints event,
             // which a locked, encrypted 2.7.5 node would refuse and so stall on (docs/design/lan-peer-sync.md 8, 12).
-            var bearer = ctx.Request.Headers.Authorization.ToString();
-            var capabilities = store.CapabilitiesOf(bearer.StartsWith("Bearer ", StringComparison.Ordinal) ? bearer["Bearer ".Length..] : "");
-            var withholdClearContent = policy.SealsMetadata && BlindNodeId.IsBlind(nodeId);
-            var withholdEndpoints = !MetadataCapabilities.HasPeerEndpointsV1(capabilities);
-            if (withholdClearContent || withholdEndpoints)
-                (events, endOfLog) = await FillPageAsync(eventLogRepo, events, limit, e =>
-                    !(withholdClearContent && EventClasses.IsClearContent(e.ProtocolVersion, e.EventType))
-                    && !MetadataCapabilities.IsWithheldFrom(e.EventType, capabilities));
+            if (ServedTo(ctx, store, nodeId, policy, await RefusedOwnAsync(ctx, nodeId)) is { } mayHave)
+                (events, endOfLog) = await FillPageAsync(eventLogRepo, events, limit, mayHave);
             var offeredAll = events.Count;
 
             // Even at the count-based `limit` (1000 by default), events aren't uniformly
@@ -350,6 +352,32 @@ public static class SyncEndpoints
             // viaAgentName, entity_id — unsigned and overwritten or re-derived on every apply)
             // never leave the node. See SyncWire.
             return Results.Json(SyncWire.Strip(events), SyncWire.Options);
+        }).WithMetadata(BlindMeteredEndpoint.Instance).WithTags("Sync");
+
+        // ─── One event by id ────────────────────────────────────────────────────
+        // For a change a node gave up on (its quarantine). The same checks as the pull page, so a requester gets by id nothing the
+        // page would not give it. Its blobs are asked for through /api/sync/blobs/get, like those of a page.
+        // No constraint on the id: the token is checked first, whatever stands in its place.
+        app.MapGet("/api/sync/events/{eventId}", async (
+            HttpContext ctx,
+            string eventId,
+            SyncTokenStore store,
+            IEventLogRepository eventLogRepo,
+            BeeMemoryBank.Core.Services.InvisibleModeService invisibleMode,
+            ISyncProtocolPolicy policy) =>
+        {
+            if (await AuthenticatePeerAsync(ctx, store) is not { } nodeId) return Results.Unauthorized();
+            if (ctx.ReserveForPeer() is { } admissionPause) return new BlindPauseResult(admissionPause);
+            if (invisibleMode.IsInvisible) return Results.StatusCode(503);
+
+            var evt = Guid.TryParse(eventId, out var id) ? await eventLogRepo.GetByIdAsync(id) : null;
+            if (evt is null || ServedTo(ctx, store, nodeId, policy, await RefusedOwnAsync(ctx, nodeId)) is { } mayHave && !mayHave(evt))
+                return Results.Json(new
+                {
+                    error = "EVENT_NOT_HERE",
+                    message = "This node's log does not hold that event: it never had it, or has compacted it away."
+                }, statusCode: 404);
+            return Results.Json(SyncWire.Strip([evt])[0], SyncWire.Options);
         }).WithMetadata(BlindMeteredEndpoint.Instance).WithTags("Sync");
 
         // ─── Snapshot for join ──────────────────────────────────────────────────
@@ -447,7 +475,8 @@ public static class SyncEndpoints
                     // Before activation the joining node has no master DEK yet — plaintext over authenticated TLS, as always. After
                     // activation the database is sealed under the DEK the joiner has just been handed (BMBCH1, purpose "join").
                     encryptDb: false,
-                    sealForJoin: sealForJoin);
+                    sealForJoin: sealForJoin,
+                    forJoin: true);
 
                 filePath = snapshotService.GetSnapshotPath(snapInfo.FileName);
                 sigPath = $"{filePath}.sig";
@@ -659,6 +688,7 @@ public static class SyncEndpoints
             int applied = 0, skipped = 0, dropped = 0, held = 0;
             long? lastAppliedSeq = null;
             var acceptedPrefixEnded = false;
+            var outcomes = new List<SyncEventOutcome>(events.Length);
             await scopeHolder.RunAsSystemAsync(async () =>
             {
                 foreach (var evt in events)
@@ -668,6 +698,7 @@ public static class SyncEndpoints
                         // The pusher and the event's place in its log are stored with the row (step-a-spec 6.1).
                         var result = await applier.ApplyAsync(evt,
                             new BeeMemoryBank.Sync.Metadata.ApplyContext(ReceivedFrom: pusherId, ReceivedSeq: evt.SequenceNum));
+                        outcomes.Add(new SyncEventOutcome(evt.EventId, result == EventApplyResult.Held ? PushOutcomes.Held : PushOutcomes.Applied));
                         if (result == EventApplyResult.SilentlyDropped)
                         {
                             dropped++;
@@ -706,9 +737,9 @@ public static class SyncEndpoints
                         // signature, an unmet dependency that never arrives, ...) would otherwise be invisible to the
                         // operator and silently re-pushed every cycle. Record the failure through the
                         // SAME quarantine the pull path uses, so it surfaces in GET /api/sync/quarantine
-                        // once it exhausts its retry budget. This does NOT change what the receiver does
-                        // with the event — it is always skipped-and-continue here — only that the
-                        // failure is now tracked and visible.
+                        // once it exhausts its retry budget. The receiver goes on with the next event either way; the
+                        // answer tells the sender which failed events to send again ("later") and which it has
+                        // given up on ("rejected"), so one event that can never apply does not hold the queue.
                         //
                         // The quarantine write is itself wrapped: recording is best-effort observability
                         // and must not abort the whole batch (the pre-quarantine behaviour was a bare
@@ -725,18 +756,26 @@ public static class SyncEndpoints
                             logger.LogError(recordEx,
                                 "Failed to record quarantine for failed event {EventId}", evt.EventId);
                         }
+                        outcomes.Add(new SyncEventOutcome(evt.EventId, quarantined ? PushOutcomes.Rejected : PushOutcomes.Later));
                         if (quarantined)
+                        {
                             logger.LogError(ex,
                                 "QUARANTINED pushed event {EventId} of type {EventType} — exhausted its " +
                                 "retry budget. See GET /api/sync/quarantine.", evt.EventId, evt.EventType);
+                            // Counted as dropped, inside the accepted prefix: a sender of any version moves past it.
+                            dropped++;
+                            if (!acceptedPrefixEnded) lastAppliedSeq = evt.SequenceNum;
+                        }
                         else
+                        {
                             logger.LogWarning(ex, "Skipped event {EventId} of type {EventType}", evt.EventId, evt.EventType);
-                        skipped++;
-                        acceptedPrefixEnded = true;
+                            skipped++;
+                            acceptedPrefixEnded = true;
+                        }
                     }
                 }
             });
-            return Results.Ok(new SyncApplyResult(applied, skipped, lastAppliedSeq, dropped, held));
+            return Results.Ok(new SyncApplyResult(applied, skipped, lastAppliedSeq, dropped, held, outcomes));
         }).WithMetadata(BlindMeteredEndpoint.Instance).WithTags("Sync");
 
         // ─── Blob transport (protocol 2) ─────────────────────────────────────────
@@ -877,7 +916,7 @@ public static class SyncEndpoints
                     displayName = node.DisplayName,
                     apiAddress = node.ApiAddress,
                     lastSyncedSequence = pos?.LastSequenceNum ?? 0,
-                    lastSyncedAt = pos?.UpdatedAt,
+                    lastSyncedAt = pos?.PulledAt,
                 });
             }
 
@@ -971,7 +1010,7 @@ public static class SyncEndpoints
             // worse — behind nodes as "Up to date" once their seq exceeds the shrunken count.
             var headSeq = await eventLogRepo.GetMaxSequenceAsync();
             var pushPositions = await pushPositionRepo.GetAllAsync();
-            var pullPositions = (await pullPositionRepo.GetAllAsync()).ToDictionary(p => p.RemoteNodeId, p => (DateTime?)p.UpdatedAt);
+            var pullPositions = (await pullPositionRepo.GetAllAsync()).ToDictionary(p => p.RemoteNodeId, p => p.PulledAt);
             var whitelist = await whitelistRepo.GetAllActiveAsync();
 
             var statuses = new List<DeliveryNodeStatus>();
@@ -1021,7 +1060,7 @@ public static class SyncEndpoints
             if (identity is null) return Results.Problem("Node is not initialized.", statusCode: 503);
             var headSeq = await eventLogRepo.GetMaxSequenceAsync();
             var pushPositions = await pushPositionRepo.GetAllAsync();
-            var pullPositions = (await pullPositionRepo.GetAllAsync()).ToDictionary(p => p.RemoteNodeId, p => (DateTime?)p.UpdatedAt);
+            var pullPositions = (await pullPositionRepo.GetAllAsync()).ToDictionary(p => p.RemoteNodeId, p => p.PulledAt);
             var whitelist = await whitelistRepo.GetAllActiveAsync();
             var now = DateTime.UtcNow;
 
@@ -1072,7 +1111,7 @@ public static class SyncEndpoints
             async Task<DeliveryNodeStatus> StatusAsync()
             {
                 var push = (await pushPositionRepo.GetAllAsync()).FirstOrDefault(p => p.RemoteNodeId == nodeId);
-                var pulled = (await pullPositionRepo.GetAllAsync()).FirstOrDefault(p => p.RemoteNodeId == nodeId)?.UpdatedAt;
+                var pulled = (await pullPositionRepo.GetAllAsync()).FirstOrDefault(p => p.RemoteNodeId == nodeId)?.PulledAt;
                 var contact = contacts.Get(nodeId, node.ApiAddress);
                 var now = DateTime.UtcNow;
                 return PeerContactView.Build(node, contact, pulled, push, await eventLogRepo.GetMaxSequenceAsync(),
@@ -1307,12 +1346,12 @@ public static class SyncEndpoints
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
             cts.CancelAfter(TimeSpan.FromSeconds(15));
 
-            // Redirects disabled: IsPublicHostAsync validated the host we were GIVEN, and the
-            // default handler would happily follow a 302 from that host onto loopback, a private
-            // address, or a cloud metadata endpoint — turning a reachability probe into a blind
-            // SSRF whose result (the status code) comes back to the peer that asked. A 3xx is
-            // reported as-is instead, which is also the honest answer to "is this URL reachable".
-            var http = httpClientFactory.CreateClient(NoRedirectClientName);
+            // Redirects disabled, no system proxy, and HostAddressPolicy.IsPublic checked again at
+            // connect time: IsPublicHostAsync validated the host we were GIVEN, so without the
+            // public-only connector a DNS rebind between the pre-check and connect (or a 302) could
+            // steer the probe onto loopback, a private address, Tailscale/CGNAT, or cloud metadata.
+            // A 3xx is reported as-is instead, which is also the honest answer to "is this URL reachable".
+            var http = httpClientFactory.CreateClient(ProbeRelayClientName);
             try
             {
                 using var resp = await http.GetAsync(target, cts.Token);
@@ -1321,6 +1360,12 @@ public static class SyncEndpoints
                     HttpStatusCode: (int)resp.StatusCode,
                     ErrorCategory: SyncProbeErrorCategory.None,
                     ErrorDetail: null));
+            }
+            catch (HttpRequestException ex) when (PeerSocketConnector.IsRefusal(ex))
+            {
+                logger.LogInformation("Probe-relay: target {Url} refused at connect (non-public address)", target);
+                return Results.BadRequest(new ErrorResponse(
+                    "Target host must resolve to a public address (not loopback/private/link-local)."));
             }
             catch (OperationCanceledException)
             {
@@ -1388,6 +1433,31 @@ public static class SyncEndpoints
             return false;
         }
         return true;
+    }
+
+    /// <summary>This node's id when the requester does not see it as a superadmin (<see cref="OwnAdminRights"/>), else null.</summary>
+    private static async Task<Guid?> RefusedOwnAsync(HttpContext ctx, Guid requester)
+    {
+        var db = ctx.RequestServices.GetRequiredService<IDbConnectionFactory>();
+        if (!await OwnAdminRights.IsRefusedByAsync(db, requester)) return null;
+        return (await ctx.RequestServices.GetRequiredService<INodeIdentityRepository>().GetAsync())?.NodeId;
+    }
+
+    /// <summary>
+    /// Which rows of the log this requester may be given, or null for all of them: a blind node gets no clear content after the
+    /// metadata activation, a node without peer-endpoints-v1 (2.7.5) no node_endpoints event, which a locked one would refuse,
+    /// and a node that does not see this one as a superadmin none of its whitelist changes, which it would refuse too.
+    /// </summary>
+    private static Func<SyncEvent, bool>? ServedTo(HttpContext ctx, SyncTokenStore store, Guid requester, ISyncProtocolPolicy policy,
+        Guid? refusedSelf = null)
+    {
+        var bearer = ctx.Request.Headers.Authorization.ToString();
+        var capabilities = store.CapabilitiesOf(bearer.StartsWith("Bearer ", StringComparison.Ordinal) ? bearer["Bearer ".Length..] : "");
+        var withholdClearContent = policy.SealsMetadata && BlindNodeId.IsBlind(requester);
+        if (!withholdClearContent && refusedSelf is null && MetadataCapabilities.HasPeerEndpointsV1(capabilities)) return null;
+        return e => !(withholdClearContent && EventClasses.IsClearContent(e.ProtocolVersion, e.EventType))
+                    && !MetadataCapabilities.IsWithheldFrom(e.EventType, capabilities)
+                    && !(e.NodeId == refusedSelf && OwnAdminRights.IsWhitelistChange(e.EventType));
     }
 
     /// <summary>

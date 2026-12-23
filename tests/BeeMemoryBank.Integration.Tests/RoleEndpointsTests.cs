@@ -53,7 +53,10 @@ public class RoleEndpointsTests : IAsyncLifetime
             username,
             password = "UserPass123",
             displayName = username,
-            role
+            role,
+            // A person who sees the whole vault until a rule takes something away, so that a
+            // refusal asserted below comes from the rule or role under test.
+            accessMode = AccessModes.All
         });
         resp.EnsureSuccessStatusCode();
         return (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
@@ -252,6 +255,7 @@ public class RoleEndpointsTests : IAsyncLifetime
         var access = scope.ServiceProvider.GetRequiredService<FolderAccessService>();
         var (deny, allow, _) = await access.GetFullAccessInfoAsync(bobId);
         FolderAccessService.IsAccessDenied(deny, allow, "/HR").Should().BeTrue();
+        FolderAccessService.IsAccessDenied(deny, allow, "/Elsewhere").Should().BeFalse("the rule hides one folder, not the vault");
     }
 
     [Fact]
@@ -359,8 +363,15 @@ public class RoleEndpointsTests : IAsyncLifetime
         // Deleting a role in use is refused, so this state should be unreachable — but if the row
         // is ever lost, the resolver must fail closed rather than treat "no rules found" as
         // "no restrictions".
-        (await CreateRoleAsync("user-developer")).EnsureSuccessStatusCode();
+        (await CreateRoleAsync("user-developer", policy: "open")).EnsureSuccessStatusCode();
         var bobId = await CreateUserAsync("bob", "user-developer");
+
+        using (var before = _factory.Services.CreateScope())
+        {
+            var (deniedBefore, allowedBefore, _) = await before.ServiceProvider.GetRequiredService<FolderAccessService>()
+                .GetFullAccessInfoAsync(bobId);
+            FolderAccessService.IsAccessDenied(deniedBefore, allowedBefore, "/Anything").Should().BeFalse();
+        }
 
         using (var scope = _factory.Services.CreateScope())
         {

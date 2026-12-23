@@ -201,7 +201,7 @@ public static class DekRotationEndpoints
             if (!session.IsUnlocked)
                 return Results.Json(new ErrorResponse("Session is locked"), statusCode: 403);
 
-            var raw = await eventLogRepo.GetByIdAsync(commitEventId);
+            var raw = Guid.TryParse(commitEventId, out var commitId) ? await eventLogRepo.GetByIdAsync(commitId) : null;
 
             if (raw == null)
                 return Results.Json(new ErrorResponse($"Commit event {commitEventId} not found"), statusCode: 404);
@@ -270,19 +270,20 @@ public static class DekRotationEndpoints
             var localNodeId = identity.NodeId.ToString();
 
             using var conn = connFactory.CreateConnection();
-            var committingRows = await conn.QueryAsync<dynamic>(
-                @"SELECT drs.event_id AS EventId, drs.rotation_ts AS RotationTs
+            // A failed rotation is listed too: applying it again is the only way this node gets back onto the network's key.
+            var openRows = await conn.QueryAsync<dynamic>(
+                @"SELECT drs.event_id AS EventId, drs.rotation_ts AS RotationTs, drs.state AS State
                   FROM tbl_dek_rotation_state drs
-                  WHERE drs.state = 'COMMITTING'");
+                  WHERE drs.state IN ('COMMITTING', 'FAILED')");
 
             var result = new List<PeerPendingDekRotationDto>();
 
-            foreach (var row in committingRows)
+            foreach (var row in openRows)
             {
                 var eventId = (string)row.EventId;
                 var rotationTs = (string)row.RotationTs;
 
-                var evt = await eventLogRepo.GetByIdAsync(eventId);
+                var evt = Guid.TryParse(eventId, out var parsedEventId) ? await eventLogRepo.GetByIdAsync(parsedEventId) : null;
 
                 if (evt == null || evt.EventType != EventTypes.DekRotationCommit)
                     continue;
@@ -303,10 +304,15 @@ public static class DekRotationEndpoints
 
                 if (!Guid.TryParse(payload.OriginatorNodeId, out var originatorGuid))
                     continue;
+
+                var failed = (string)row.State == "FAILED";
+                // A later rotation has passed it by: there is nothing left to apply.
+                if (failed && payload.NewDekEpoch <= identity.DekEpoch)
+                    continue;
                 var originator = await whitelistRepo.GetByNodeIdAsync(originatorGuid);
                 var displayName = originator?.DisplayName ?? payload.OriginatorNodeId;
 
-                result.Add(new PeerPendingDekRotationDto(eventId, payload.OriginatorNodeId, displayName, rotationTs));
+                result.Add(new PeerPendingDekRotationDto(eventId, payload.OriginatorNodeId, displayName, rotationTs, failed));
             }
 
             return Results.Ok(result);
@@ -318,5 +324,6 @@ public record PeerPendingDekRotationDto(
     string EventId,
     string OriginatorNodeId,
     string OriginatorDisplayName,
-    string RotationTs);
+    string RotationTs,
+    bool Failed = false);
 

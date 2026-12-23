@@ -14,7 +14,17 @@ public record ArticleDto(
     int RelatedCount = 0,
     int RelatedStrength = 0,
     bool Protected = false,
-    string? ProtectionHint = null);
+    string? ProtectionHint = null,
+    string? Version = null);
+
+// What the article is now, when a save was based on an older version (HTTP 409, code VersionMismatch).
+public record ArticleConflictDto(
+    string CurrentVersion,
+    string CurrentTitle,
+    string CurrentTreePath,
+    DateTime CurrentUpdatedAt,
+    string? CurrentContent,
+    List<string>? CurrentTags = null);
 
 public record ArticleContentDto(Guid Id, string Content);
 
@@ -152,7 +162,9 @@ public record LoginResult(
     string? Role,
     string? UserId,
     string? MigratedSyntheticUsername,
-    string? SecurityStamp);
+    string? SecurityStamp,
+    // The node could not take the sign-in now (another operation holds it): nothing is wrong with what was typed.
+    bool IsBusy = false);
 
 /// <summary>How the node answered the forgot-password request. <see cref="Refused"/> covers every "no" alike.</summary>
 public enum RecoverAccessOutcome { Changed, Refused, TooManyAttempts, Invalid, Unavailable }
@@ -179,7 +191,18 @@ public record UserDto(int Id, string Username, string DisplayName, string Role, 
 public record OffboardingDto(
     Guid ProcessId, Guid PersonId, string Person, string Target, string? TargetRole, int Step, int StepCount, bool Open, bool DrivenHere, bool CanTakeOver,
     string? Outcome, DateTime StartedAt, DateTime? ClosedAt, string StartedBy, bool NeedsPassword, string Status,
-    List<OffboardingStepDto> Steps, List<OffboardingReviewItemDto> Review, List<string> Bridges, List<string> Reminders);
+    List<OffboardingStepDto> Steps, List<OffboardingReviewItemDto> Review, List<string> Bridges, List<string> Reminders,
+    List<OffboardingServerDto>? Servers = null);
+
+/// <summary>The administrator's check of one shared server: <c>later</c>, <c>waiting</c>, <c>changed</c> or <c>clean</c>.</summary>
+public record OffboardingServerDto(Guid NodeId, string NodeName, string State, string Why, string? CheckedBy, DateTime? CheckedAt, bool CanConfirm);
+
+/// <summary>This server's own list of what an administrator looks through before telling the accounts node it is clean.</summary>
+public record ServerCheckDto(string Fingerprint, List<ServerCheckSectionDto> Sections);
+
+public record ServerCheckSectionDto(string Key, string Title, string Empty, List<ServerCheckItemDto> Items);
+
+public record ServerCheckItemDto(string Label, string Note, bool Attention);
 
 public record OffboardingStepDto(int Number, string Title, string State, string? Sentence, List<OffboardingWaitDto> Waits);
 
@@ -222,7 +245,8 @@ public record ArticleVersionDto(
     string Title,
     string TreePath,
     string? UpdatedBy,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    string? ReplacedKind = null);
 
 public record ArticleVersionContentDto(
     Guid Id,
@@ -255,7 +279,8 @@ public record PeerPendingDekRotationDto(
     string EventId,
     string OriginatorNodeId,
     string OriginatorDisplayName,
-    string RotationTs);
+    string RotationTs,
+    bool Failed = false);
 
 // ─── Favorites / branding ────────────────────────────────────────────────────
 

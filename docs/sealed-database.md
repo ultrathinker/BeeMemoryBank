@@ -124,9 +124,11 @@ from `--password-stdin` or a prompt). Either way the node goes into maintenance 
 1. the preflight again, the sync loop off, no event write in flight, the databases folded into their main files;
 2. a journal (`seal-journal.json`) is written;
 3. new keys are made, and both databases are copied into encrypted files next to the live ones (`*.seal-new`);
-4. the copies are **verified**: integrity, every table's row count, the event log's highest number and sequence, the
-   sentinel, sample bodies, the folder tree, a scan of the copies for any readable title, and the boot store opens
-   the copy with the key it holds. Only a copy that passes is swapped in;
+4. the copies are **verified**: integrity, every table's row count (except shadow tables of an FTS5 index that was rebuilt on
+   the copy, tracked separately per database), the event log's highest number and sequence, the sentinel, sample bodies, the
+   folder tree, search results (against an in-memory FTS5 reference index built from the copy's articles when `fts_article`
+   was rebuilt), a scan of the copies for any readable title, and the boot store opens the copy with the key it holds. Only a
+   copy that passes is swapped in;
 5. the journal says `verified`, then `swapping`; the old plain files are renamed aside, the new ones renamed into
    place, and the plain files are **overwritten with random bytes and deleted**;
 6. the journal is deleted, and a last scan of the whole data folder looks for any plain copy (the replaced files
@@ -202,6 +204,9 @@ restored, whatever it is called. If you may want an unencrypted copy of your not
 node encrypts itself (at its next unlock) and keep it outside the data folder; it stays yours, and the node will not
 restore it.
 
+The copy a node took before an update (`pre-update/`) does not stand in the way of encrypting, and encrypting erases it if
+it is a plain one: it holds the whole vault. A copy taken on an encrypted node is encrypted.
+
 A folder an older version left (`pre-encryption/`, with a snapshot in it) is not read by the product; it is yours to
 keep or to remove. A journal of an interrupted migration that names such a snapshot is still read, and resolved as
 before.
@@ -225,6 +230,11 @@ Every other route answers `503 vault_sealed`. The doors that open it:
   closes again);
 - on a desktop, OS auto-unlock; on a server, "Start unlocked after a restart" (both below);
 - the update hand-off, which opens the new version after an update without a password.
+
+While another action has the database open for a moment (the recovery page above, a node reset) a sign-in installs no key: the
+database closes again when that action is done. The sign-in is answered `503 vault_busy` ("This node is busy with another
+operation"), not as a wrong password, and uses up none of the sign-in attempts. A superadmin's agent key, or another door that
+opens the database itself, takes the open database over instead.
 
 Since 2.12 every door is a sealed box ([ADR 0012](adr/0012-sealed-doors.md)); a door written by an earlier release keeps working
 and is sealed again the first time its secret is used. Each door names the master key it yields, and the boot store keeps the
@@ -313,8 +323,9 @@ restic backup /path/to/data --exclude 'server-auto-unlock.*' --exclude os-auto-u
 docker compose start bmb
 ```
 
-The product's own pre-update copy is taken under a hold (the node is locked and nothing can write any of the three
-files), and the "Back up now" snapshot is a snapshot of the running node and needs no stop.
+The copy a node takes before an update is written by the database engine from the open database, with the boot store
+beside it ([deployment.md](deployment.md#the-copy-before-an-update-and-going-back)), and the "Back up now" snapshot is a
+snapshot of the running node; neither needs a stop.
 
 ### Restoring a file set
 
@@ -348,6 +359,29 @@ a file set, and they end in an encrypted node.
 A blind node is never encrypted. Its backups keep their own contract (the `VACUUM INTO` staging copy of its database
 plus `baselines/current/` through restic, no note count anywhere); Step B changes nothing there.
 
+## Reading a database file past SQLite
+
+A command line and a node may work on one data folder at the same time, and SQLite keeps them apart with file locks. On
+Linux and macOS those locks are POSIX locks, and **closing any descriptor of a file drops every POSIX lock the process
+holds on it** ([How to corrupt an SQLite database, 2.2](https://www.sqlite.org/howtocorrupt.html)). A plain open and
+close of the database and its `-shm` in the process that has connections to them therefore lets another process believe
+it is the last one: it moves and removes the write-ahead log, and what either of them wrote afterwards is lost, silently.
+.NET also takes an advisory lock on every file it opens, which macOS treats like SQLite's own, so a busy database
+refused to be opened and looked encrypted.
+
+So every look at a database file goes through `DatabaseFileReader` (one source, compiled into `AppPaths` and `Storage`):
+
+- On Linux and macOS a live file (`beememorybank.db`, `chat.db`, `beememorybank.boot.db`, their `-shm` files, and any
+  file with a second name) is opened with the C library's `open`, without a lock, and the descriptor is kept for as long as
+  the file has a name. Windows locks belong to a handle, so there the file is opened the ordinary way. A database in a
+  copy taken before an update (`pre-update/<copy>/`) has such a name and is not live: it is opened the ordinary way too.
+- A header has three answers: a plain SQLite file, not one, or **unavailable**. Unavailable is waited for a short time
+  and then refused by name (`database_unavailable`); it is never read as "encrypted" or as "plain".
+- A test (`DatabaseFileOpensGuardTests`) fails on a new direct open in a source file that handles databases, unless it
+  is listed with the reason why it can never open a live one.
+
+A platform that cannot say which file a name is (a 32-bit process) opens the ordinary way.
+
 ## When a node will not start
 
 A node that cannot start names the reason, the files, and the ways back, in the start message, the log, `bmb status`,
@@ -358,6 +392,7 @@ nothing**. The reasons:
 |---|---|---|
 | `plain_companion` | The folder is encrypted, but `chat.db` (a plain SQLite file), or a `-wal` or `-journal` of either database holds unencrypted data of this node: a set assembled from a plain backup and an encrypted one, or a half-done restore. | Move the named file out of the data folder (keep it elsewhere if you need its content), or restore the folder from one backup set. Then start again. |
 | `companion_unreadable` | One of those files exists but cannot be read (a lock, a permission). | Close the program that holds it and start again. |
+| `database_unavailable` | A database file is there and cannot be read, after a short wait: another program holds it, or access is denied. Nothing is guessed about whether it is encrypted. | Close the program that holds it, or fix the permission, and start again. |
 | `db_without_boot` | An encrypted database without its boot store. Nothing can open it. | Restore `beememorybank.boot.db` from the **same backup** as the database, or restore the vault from a snapshot, a peer or a blind copy. |
 | `boot_beside_plain_db` | A boot store lies beside a database that is not encrypted: the two do not belong together. | Restore the folder from one backup set. |
 | `boot_not_ours` | The boot store is not a boot store of this program. | Restore the boot store from the same backup as the database. |
@@ -391,6 +426,16 @@ kept: the boot store keeps a wrapper for every key it may hold (the pruning rule
 *bridge* (the rotation's chain, NEW under OLD) that takes it to the current key at its first use. When the node's last v1 door is gone,
 the chain goes with it and the old wrappers are pruned. The Master key page shows a bridge that is still there and can remove it. A v1
 auto-unlock door or agent is deleted, as before 2.12.
+
+Switching *Start unlocked after a restart* (or the phone's quick unlock, or the desktop's OS auto-unlock) on is refused while a
+rotation or another key operation is running: the new door would be sealed to the key that is leaving.
+
+**No rebuild of an encrypted database in place.** A running node does not `VACUUM` it: the file is ciphertext, a removed row is zeroed
+(`secure_delete`) and the WAL is folded into the file and truncated, and a `VACUUM` would hold the whole database in memory (see
+[sqlite-engine.md](sqlite-engine.md)). A snapshot's working copy, which must carry no free page, is written with `VACUUM INTO`
+into a second file under the same key that then takes its place. A plain database is still rebuilt after a removal, from the
+running node, at most once a day and only when there is memory and disk space for it. Two explicit operations still run `VACUUM`
+on an encrypted database: the offline re-key (`bmb`, on the copy it makes) and a reset of the node, after it has emptied it.
 
 ## Edges and pairings in a mixed mesh
 

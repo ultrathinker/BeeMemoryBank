@@ -169,7 +169,7 @@ public sealed class NodeIdentityRekeyService(
             {
                 // The old wrapped seed is overwritten in place, not left in a free page (plan D4: "erased when the event is committed").
                 await conn.ExecuteAsync("PRAGMA secure_delete = ON");
-                using var tx = conn.BeginTransaction();
+                using var tx = conn.BeginWriteTransaction();
                 identity = await nodeRepo.GetAsync() ?? identity;
 
                 // The node's own events above its checkpoint (plan D3): everything of this node still in its log. What compaction removed is below
@@ -204,6 +204,7 @@ public sealed class NodeIdentityRekeyService(
                              ed25519_private_key_v = 1 WHERE node_id = @id COLLATE NOCASE",
                     new { pk = newPublicKey, key = wrapped, iv, id = identity.NodeId.ToString("D") }, tx);
                 await NodeKeyHistoryStore.InsertIfAbsentAsync(conn, tx, entry);
+                await NodeKeyHistoryStore.SetReasonAsync(conn, tx, entry.NodeId, entry.Counter, reason);
                 followUp = new FollowUp(counter, NodeKeyTransition.Fingerprint(newPublicKey), reason, actor);
                 await conn.ExecuteAsync("INSERT OR REPLACE INTO tbl_migration_marker (key, value, set_at) VALUES (@key, @value, @now)", new
                 {

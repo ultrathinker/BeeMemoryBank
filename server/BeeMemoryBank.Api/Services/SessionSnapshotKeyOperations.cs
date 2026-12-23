@@ -16,7 +16,10 @@ namespace BeeMemoryBank.Api.Services;
 /// </summary>
 /// <param name="session">The session holding the master DEK. Null = no encryption capability at all (test scaffolding).</param>
 /// <param name="externalKey">The key a v=2 identity signs with; registered only in the blind role of the full Api.</param>
-public sealed class SessionSnapshotKeyOperations(SessionService? session, IExternalNodeKey? externalKey = null) : ISnapshotKeyOperations
+public sealed class SessionSnapshotKeyOperations(
+    SessionService? session,
+    IExternalNodeKey? externalKey = null,
+    Func<NodeIdentity?>? reloadIdentity = null) : ISnapshotKeyOperations
 {
     /// <summary>
     /// Sign payload with the node's Ed25519 private key. For legacy v=0 rows (plaintext seed)
@@ -44,17 +47,8 @@ public sealed class SessionSnapshotKeyOperations(SessionService? session, IExter
 
         if (session is not { IsUnlocked: true })
             throw new InvalidOperationException("Session must be unlocked to sign with v=1 (encrypted) node identity.");
-        var masterDek = session.GetMasterDek();
-        try
-        {
-            return NodeIdentityVault.SignWithIdentity(
-                nodeIdentity.Ed25519PrivateKey, nodeIdentity.Ed25519PrivateKeyIV, nodeIdentity.Ed25519PrivateKeyV,
-                nodeIdentity.NodeId, masterDek, payload);
-        }
-        finally
-        {
-            Array.Clear(masterDek);
-        }
+        return NodeIdentityVault.SignWithIdentityOrGetDekRetry(
+            nodeIdentity, reloadIdentity, session.GetMasterDek, getExternalSeed: null, payload);
     }
 
     public async Task<bool> EncryptDatabaseAsync(string dbPath, CancellationToken ct = default)

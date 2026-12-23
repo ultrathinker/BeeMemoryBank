@@ -475,6 +475,7 @@ public class AnonymousInternetCallerTests : IAsyncLifetime
         ("POST", "/api/sync/challenge",                    HttpStatusCode.OK),
         ("POST", "/api/sync/authenticate",                 HttpStatusCode.BadRequest),
         ("ANY",  "/api/sync/events",                       HttpStatusCode.Unauthorized),
+        ("GET",  "/api/sync/events/{eventId}",             HttpStatusCode.Unauthorized),
         ("GET",  "/api/sync/snapshot/for-join",            HttpStatusCode.Unauthorized),
         ("POST", "/api/sync/report-position",              HttpStatusCode.BadRequest),
         ("POST", "/api/sync/blobs",                        HttpStatusCode.Unauthorized),

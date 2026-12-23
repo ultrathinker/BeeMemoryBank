@@ -125,13 +125,13 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
             // statements (even on one connection) each takes and releases SQLite's lock on its
             // own, so a concurrent ArticleRepository.UpdateAsync could move the article into a
             // denied folder in between and the media row would be created under a stale
-            // authorization decision. BeginTransaction() issues BEGIN IMMEDIATE, which takes the
+            // authorization decision. BeginWriteTransaction() issues BEGIN IMMEDIATE, which takes the
             // write lock the instant the transaction opens (see DbConnectionFactory.CreateConnection),
             // so running the guard AND the insert inside the SAME transaction closes that window.
             // Do not split them back into separate autocommit statements "to simplify". Keep
-            // everything between BeginTransaction() and Commit() cheap.
+            // everything between BeginWriteTransaction() and Commit() cheap.
             using var conn = OpenConnection();
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
 
             await EnsureWriteAllowedAsync(conn, media.ArticleId, tx);
             await conn.ExecuteAsync(insertSql, media, tx);
@@ -159,7 +159,7 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
             // connection) so a concurrent move of the owning article can't slip into the gap
             // between them.
             using var conn = OpenConnection();
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
 
             await EnsureWriteAllowedAsync(conn, articleId, tx);
             var now = UtcNow();
@@ -171,11 +171,22 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
         }
     }
 
+    // What the clean-up may remove: asked when it picks its rows, and again by the statement that removes one.
+    // Use julianday() so both legacy space-separated timestamps and ISO-8601 ('T'...Z) rows compare consistently against @cutoff.
+    private static string Expired(string media) => $"{media}.status = 'D' AND julianday({media}.deleted_at) < julianday(@cutoff)";
+
+    // Counted from the arrival on this node (received_at), so a file made long ago elsewhere keeps its day for the link to come.
+    private static string Orphaned(string media) =>
+        $"{media}.status = 'A' AND {media}.article_id IS NULL AND julianday(COALESCE({media}.received_at, {media}.created_at)) < julianday(@cutoff) AND NOT {WaitingAttachments.ArticleIsHere(media)} " +
+        // A refused link names a live article: somebody is waiting for this file (tbl_media_waiting_link).
+        $"AND NOT EXISTS (SELECT 1 FROM tbl_media_waiting_link l JOIN tbl_article a ON l.article_id = a.id " +
+        $"WHERE l.media_id = {media}.id AND l.refused = 1 AND a.status = 'A')";
+
     public async Task<List<Media>> GetDeletedOlderThanAsync(DateTime cutoff)
     {
         using var conn = OpenConnection();
         return (await conn.QueryAsync<Media>(
-            $"SELECT {SelectCols} FROM tbl_media m WHERE m.status = 'D' AND m.deleted_at < @cutoff",
+            $"SELECT {SelectCols} FROM tbl_media m WHERE {Expired("m")}",
             new { cutoff })).ToList();
     }
 
@@ -183,15 +194,26 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
     {
         using var conn = OpenConnection();
         return (await conn.QueryAsync<Media>(
-            $@"SELECT {SelectCols} FROM tbl_media m
-               WHERE m.status = 'A' AND m.article_id IS NULL AND m.created_at < @cutoff",
+            $"SELECT {SelectCols} FROM tbl_media m WHERE {Orphaned("m")}",
             new { cutoff })).ToList();
     }
 
-    public async Task DeleteByIdAsync(Guid id)
+    public Task<bool> DeleteOrphanAsync(Guid id, DateTime cutoff, Action removeFile) =>
+        DeleteIfStillAsync(id, Orphaned("tbl_media"), cutoff, removeFile);
+
+    public Task<bool> DeleteExpiredAsync(Guid id, DateTime cutoff, Action removeFile) =>
+        DeleteIfStillAsync(id, Expired("tbl_media"), cutoff, removeFile);
+
+    private async Task<bool> DeleteIfStillAsync(Guid id, string condition, DateTime cutoff, Action removeFile)
     {
         using var conn = OpenConnection();
-        await conn.ExecuteAsync("DELETE FROM tbl_media WHERE id = @id", new { id });
+        // Takes the write lock here (BEGIN IMMEDIATE) and keeps it until the file is gone.
+        using var tx = conn.BeginWriteTransaction();
+        if (await conn.ExecuteAsync($"DELETE FROM tbl_media WHERE id = @id AND {condition}", new { id, cutoff }, tx) == 0)
+            return false;
+        removeFile();
+        tx.Commit();
+        return true;
     }
 
     public async Task SoftDeleteAsync(Guid id, System.Data.IDbTransaction? transaction = null)
@@ -210,7 +232,7 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
         }
 
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         await SoftDeleteAsync(id, conn, tx);
         tx.Commit();
     }
@@ -236,6 +258,36 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
         await conn.ExecuteAsync(
             "UPDATE tbl_media SET lamport_ts = @lamportTs, source_node_id = @sourceNodeId WHERE id = @id",
             new { id, lamportTs, sourceNodeId });
+    }
+
+    public async Task AwaitArticleAsync(Guid mediaId, Guid articleId, long lamportTs, Guid? sourceNodeId, bool takeLocalUpload)
+    {
+        using var conn = OpenConnection();
+        // The wait restarts here: received_at is what the orphan cleanup counts from.
+        await conn.ExecuteAsync(
+            @"UPDATE tbl_media
+              SET uploaded_by = @marker, lamport_ts = @lamportTs, source_node_id = @sourceNodeId, created_at = @now, received_at = @now
+              WHERE id = @mediaId AND article_id IS NULL AND status = 'A'
+                AND (@takeLocalUpload = 1 OR uploaded_by IS NULL OR uploaded_by LIKE 'awaiting-%')",
+            new
+            {
+                mediaId, marker = Media.AwaitingByLink(articleId), lamportTs, sourceNodeId, now = DateTime.UtcNow,
+                takeLocalUpload = takeLocalUpload ? 1 : 0,
+            });
+    }
+
+    public async Task AttachAwaitingAsync(Guid articleId)
+    {
+        using var conn = OpenConnection();
+        await conn.ExecuteAsync(
+            WaitingAttachments.AttachSql + " AND tbl_media.uploaded_by IN (@byCreate, @byLink)",
+            new { byCreate = Media.AwaitingByCreate(articleId), byLink = Media.AwaitingByLink(articleId) });
+    }
+
+    public async Task AttachAllAwaitingAsync()
+    {
+        using var conn = OpenConnection();
+        await conn.ExecuteAsync(WaitingAttachments.AttachSql);
     }
 
     public async Task<List<Guid>> LinkOrphansToArticleAsync(IEnumerable<Guid> mediaIds, Guid articleId, long lamportTs, Guid? sourceNodeId)

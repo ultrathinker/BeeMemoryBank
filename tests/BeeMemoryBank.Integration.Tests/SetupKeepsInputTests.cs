@@ -170,6 +170,15 @@ public sealed class SetupKeepsInputTests : IAsyncLifetime
         SetupScript.Should().Contain("form.addEventListener('submit', check, true)", "checked again right before Shoelace's own submit check");
     }
 
+    [Fact]
+    public void ThePageScript_WaitsForSlInputShadowInput_BeforeCallingSetCustomValidity()
+    {
+        SetupScript.Should().Contain("el.shadowRoot.querySelector('input')",
+            "Shoelace delegates setCustomValidity to its shadow <input>, which is null until updateComplete resolves");
+        SetupScript.Should().Contain("el.updateComplete",
+            "initial validity checks must run again once every sl-input finishes rendering");
+    }
+
     // ─── Helpers ────────────────────────────────────────────────────────────
 
     private const string SetupSuggestedUsername = "admin";

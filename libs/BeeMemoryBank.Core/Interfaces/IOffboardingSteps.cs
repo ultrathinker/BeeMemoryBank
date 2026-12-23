@@ -39,16 +39,23 @@ public interface IIdentityRekeyStep
     /// <summary>
     /// Starts a re-key of THIS node (reason <c>offboarding:&lt;process id&gt;</c>) and asks it of <paramref name="sharedNodes"/>. The removal calls it
     /// on every pass while S1 waits, with the CURRENT shared full nodes (a node that appeared is included).
-    /// <para><b>Idempotent per process, not per time</b>: a node that has already re-keyed FOR THIS PROCESS - a re-key whose reason is
-    /// <c>offboarding:&lt;<paramref name="processId"/>&gt;</c> - is not re-keyed again. A re-key for any other reason, or for another process, does not
-    /// count, even one after <paramref name="notBeforeUtc"/> (the start of S0, given for the record and for logs only). Keyed on time instead, a
-    /// re-key that landed between S0 and the moment S1 takes a node's baseline fingerprint would satisfy this call while the baseline already shows
-    /// the new key: the fingerprint would never change again and S1 would wait for ever, with no skip and no cancel.</para>
+    /// <para><b>Idempotent by the reason of the key change, not by time</b>: <c>IdentityRekeyStep</c> marks a node done when its trusted identity key
+    /// differs from the one recorded when S1 began and this node holds the reason <c>offboarding:&lt;<paramref name="processId"/>&gt;</c> for that change
+    /// (kept with the key history, so it outlives the event). A node that changed its key after it was asked and whose change nothing explains is
+    /// asked once more.</para>
     /// </summary>
-    Task StartAsync(Guid processId, IReadOnlyList<Guid> sharedNodes, DateTime notBeforeUtc, CancellationToken ct = default);
+    Task StartAsync(Guid processId, IReadOnlyList<Guid> sharedNodes, CancellationToken ct = default);
 
     /// <summary>The identity key fingerprint node <paramref name="nodeId"/> has now, as this node knows it (its own key, or the peer's stored key).</summary>
     Task<string?> CurrentKeyFingerprintAsync(Guid nodeId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Whether node <paramref name="nodeId"/> has a new identity key made FOR removal <paramref name="processId"/>: a key change whose reason names
+    /// it. <paramref name="baseline"/> is the fingerprint the node had when the step began. The default (a build without reasons) only asks whether
+    /// the key moved.
+    /// </summary>
+    async Task<bool> HasKeyForAsync(Guid processId, Guid nodeId, string? baseline, CancellationToken ct = default) =>
+        baseline is not null && await CurrentKeyFingerprintAsync(nodeId, ct) is { } now && !string.Equals(now, baseline, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Why node <paramref name="nodeId"/> has not re-keyed for this process, when the step knows better than "not yet": its key is kept outside its

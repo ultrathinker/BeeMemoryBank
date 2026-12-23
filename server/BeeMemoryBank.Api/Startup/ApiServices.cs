@@ -44,9 +44,16 @@ public static partial class ApiServices
 var role = new EnvironmentNodeRole(builder.Configuration["BMB_ROLE"]);
 builder.Services.AddSingleton<INodeRole>(role);
 
+// A background service letting an exception escape logs and stops only that loop rather than
+// bringing down the whole API process (GenericWebHostService is an IHostedService, not a
+// BackgroundService, so Kestrel startup/bind failures still stop the host).
+builder.Services.Configure<HostOptions>(options =>
+    options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
+
 builder.Services.AddStorage(dataPath);
 builder.Services.AddCore();
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<ScopedMemoryCache>();
 // Order matters: AddOnnxEmbeddings must run BEFORE AddSync (AddSync calls AddEmbeddingServices
 // internally, which registers HybridSearchService / EmbeddingProjectionService that depend on
 // IEmbeddingGenerator being present). AddImageTranscoder must run before any scope resolves
@@ -184,14 +191,16 @@ builder.Services.AddHttpClient();
 builder.Services.AddTransient<HttpClient>(sp =>
     sp.GetRequiredService<IHttpClientFactory>().CreateClient());
 
-// Named client for outbound requests to a caller-supplied URL, where the ONLY thing standing
-// between us and an internal address is a check on the host we were given. The default handler
-// follows redirects, so a host that passes that check can 302 the request onto loopback or a
-// metadata endpoint and the check is bypassed. Used by /api/sync/probe-relay and by a join by a typed address; mirrors the same
-// hardening on the model providers' clients (ProviderEgress, below) and ChatEndpoints' ImageFetchClient. It also opens its sockets through the checked connect (a NAME that
-// resolves to a link-local or cloud-metadata address is never dialled) and uses no proxy: PeerHttp.NoRedirectHandler.
+// Named client for a join by a typed address: no redirects, no system proxy, and the checked connect
+// (a NAME that resolves to a link-local or cloud-metadata address is never dialled; LAN and Tailscale
+// remain allowed for peer joins).
 builder.Services.AddHttpClient(BeeMemoryBank.Api.Endpoints.SyncEndpoints.NoRedirectClientName)
     .ConfigurePrimaryHttpMessageHandler(() => BeeMemoryBank.Crypto.PeerHttp.NoRedirectHandler());
+// Named client for /api/sync/probe-relay, whose target URL comes from a peer: same connector with
+// HostAddressPolicy.IsPublic so a DNS rebind between the pre-check and connect cannot hit loopback,
+// a private network, 100.64.0.0/10, or cloud metadata.
+builder.Services.AddHttpClient(BeeMemoryBank.Api.Endpoints.SyncEndpoints.ProbeRelayClientName)
+    .ConfigurePrimaryHttpMessageHandler(() => BeeMemoryBank.Crypto.PeerHttp.NoRedirectHandler(BeeMemoryBank.Api.Services.HostAddressPolicy.PublicNetwork));
 builder.Services.AddHttpContextAccessor();
 
 // Route CallerScope through HttpContext.Items so it survives child DI scopes.
@@ -208,7 +217,12 @@ BlindRoleServices.AddSnapshotService(builder.Services, dataPath, sp =>
     // reachable by silently resolving null at the composition root.
     new SessionSnapshotKeyOperations(sp.GetRequiredService<BeeMemoryBank.Core.Services.SessionService>(),
         // Only in the blind role: the key a blind node signs its packages with.
-        sp.GetService<IExternalNodeKey>()));
+        sp.GetService<IExternalNodeKey>(),
+        reloadIdentity: () =>
+        {
+            using var scope = sp.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            return scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync().GetAwaiter().GetResult();
+        }));
 // Singleton: RestoreInitiatorService holds in-memory progress state for /restore/progress polling.
 // Task.Run flows in EventApplier and SnapshotEndpoints fire-and-forget, so the service must outlive
 // the request scope. Scoped dependencies (repositories) are resolved via IServiceScopeFactory per
@@ -231,10 +245,8 @@ if (!role.IsBlind)
     builder.Services.AddSingleton<BeeMemoryBank.Api.Services.Offboarding.OffboardingDriver>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<BeeMemoryBank.Api.Services.Offboarding.OffboardingDriver>());
 }
-// Singleton: UpdateService holds in-memory state-machine state for /node/update/status polling.
-// All collaborators (Snapshot/Maintenance/DekRotation/SnapshotRestore/Session services) are
-// singletons resolved from the container; dataPath is the explicit ActivatorUtilities arg.
-builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<UpdateService>(sp, dataPath));
+// The copy of the database before a newer version migrates it (ApiStartWork); a blind node takes none.
+builder.Services.AddSingleton<BeeMemoryBank.Vault.Upgrade.PreUpdateCopy>();
 // LazySlotRewrapService is registered by AddSync() in Sync DI now (so CLI/mobile get it too).
 if (!role.IsBlind)
 {
@@ -261,7 +273,8 @@ if (platformSecretStore.IsSupported && !role.IsBlind)
             sp.GetRequiredService<BeeMemoryBank.Core.Services.SessionService>(),
             dataPath,
             sp.GetRequiredService<IUserSecretStore>(),
-            sp.GetService<ILogger<BeeMemoryBank.Infrastructure.OsAutoUnlock.OsAutoUnlockService>>()));
+            sp.GetService<ILogger<BeeMemoryBank.Infrastructure.OsAutoUnlock.OsAutoUnlockService>>(),
+            sp.GetRequiredService<BeeMemoryBank.Core.Interfaces.IDbConnectionFactory>()));
     // ADR 0012: a v1 OS auto-unlock slot is sealed again as a v2 door after an unlock.
     builder.Services.AddSingleton<BeeMemoryBank.Core.Interfaces.IUnlockedDoorUpgrade>(sp =>
         sp.GetRequiredService<BeeMemoryBank.Infrastructure.OsAutoUnlock.OsAutoUnlockService>());
@@ -290,7 +303,7 @@ if (!role.IsBlind)
 // Same migration, run to completion right before every DEK rotation (initiator and peer), so no
 // chat row is left sealed under a DEK the node is about to retire. See IDekRotationHook.
 builder.Services.AddScoped<BeeMemoryBank.Core.Services.IDekRotationHook, ChatDekRotationHook>();
-builder.Services.AddScoped<ZipExportService>();
+builder.Services.AddScoped(sp => ActivatorUtilities.CreateInstance<ZipExportService>(sp, dataPath));
 builder.Services.AddScoped<CompactionService>();
 // Blind node (BMB-54): /api/blind/status base fields, backups, jobs/CPU modes, console login, wipe.
 builder.Services.AddBlindNodeServices(dataPath);
@@ -316,6 +329,10 @@ builder.Services.AddSingleton(_ => new ChatDbConnectionFactory(dataPath));
 // the vault is unlocked and wipes it on SessionService.Locked.
 builder.Services.AddSingleton<ChatDataProtector>();
 builder.Services.AddScoped<ChatDbInitializer>();
+// Whose a row of chat.db is, and what a restored vault database means for it.
+builder.Services.AddScoped<ChatOwnership>();
+builder.Services.AddScoped<BeeMemoryBank.Core.Interfaces.IDatabaseReplacedHook>(sp => sp.GetRequiredService<ChatOwnership>());
+builder.Services.AddScoped<BeeMemoryBank.Core.Interfaces.IPersonRemovedHook>(sp => sp.GetRequiredService<ChatOwnership>());
 builder.Services.AddScoped<ChatConversationRepository>();
 builder.Services.AddScoped<ChatMessageRepository>();
 builder.Services.AddScoped<ChatSettingsRepository>();
@@ -438,6 +455,7 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     {
 services.AddMcpServer()
     .WithHttpTransport()
+    .WithRequestFilters(filters => filters.AddCallToolFilter(McpErrorFilter.Mark))
     .WithTools<BeeSearchTools>()
     .WithTools<BeeReadTools>()
     .WithTools<BeeWriteTools>()

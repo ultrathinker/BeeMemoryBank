@@ -230,7 +230,30 @@ NodeB → NodeA: POST /api/sync/events
 
 **Push position tracking:** After a successful push, `tbl_sync_push_position` is updated with the last pushed sequence number. This enables the delivery status UI to show per-node sync progress.
 
+**What became of each event.** The answer counts `applied`, `dropped` and `skipped` as before and adds an optional `outcomes` list,
+one `{ eventId, outcome }` per pushed event: `applied` (taken: applied, already here or deliberately ignored), `held` (stored, applied
+once the receiver can), `later` (not taken yet, send it again) and `rejected` (the receiver has used up its retries, keeps it in its
+quarantine and will not take it from a push). The sender moves its position over everything but `later` and stops at the first `later`,
+so one event that can never be applied does not hold the ones behind it, and one that only has to wait is not passed over. Without the
+list (an older receiver) the sender keeps the old rule: it stops at the first batch with a `skipped` event. An older sender ignores the
+list; for it a rejected event is counted as `dropped` inside the accepted part of the batch.
+
 **What is owed to a peer (2.6.4).** A push carries everything but the events the peer wrote itself, so the delivery status counts the same rows (`unsyncedCount`, `IEventLogRepository.CountEventsToRelayAfterAsync`), not every event after the peer's position. When the push finds nothing left to send, the log after the peer's position can only be its own events; the position then moves to the head of the log that was read before the push (`ISyncPushPositionRepository.AdvanceCursorAsync`, only for a peer that already has a row, never after a stalled send) and `pushed_at`, which is "last delivery", is left as it was. Before this, such a peer showed "N changes not delivered" for ever and the stuck position looked like a gap to the compaction of the log.
+
+### When an event cannot be applied
+
+A failure is one of two kinds (`SyncFailureClassifier`). **Now** (quarantined after five attempts): the event is the same at the next
+try - a bad signature, a payload that cannot be read, a UNIQUE or FOREIGN KEY failure. **Later** (retried for six hours before it is
+given up on): the reason passes by itself - the database is busy or locked, the disk is full or fails (SQLite's busy, locked, full and
+I/O error codes and an `IOException`, anywhere in the chain of causes), or the author of a superadmin-only event is not yet marked
+as one here.
+
+**Asking for one event again.** `GET /api/sync/events/{eventId}` gives one event of the log to an authenticated peer, with the same
+filtering as the page of the log (a blind node gets no clear content after the metadata switch); `404 EVENT_NOT_HERE` means the peer
+does not have it any more, or may not give it to this requester. The owner reaches it through **Try again** on the Devices page
+(`POST /api/sync/quarantine/{eventId}/retry`, superadmin, not an agent): the node asks the device that wrote the event, then the other
+peers, applies what it gets and takes it off the list; otherwise it says why (no device has it any more, none could be reached, it
+failed again) and keeps it listed. Phones have no such page.
 
 ## Direct Sync on the LAN (channels)
 
@@ -465,7 +488,7 @@ A full node can give itself a new identity key in place: Admin > Node identity k
 | `concept_tag_rename` | oldName, newName | Yes |
 | `concept_tag_merge` | source, target | Yes |
 | `concept_tag_delete` | name | Yes |
-| `hard_delete` | entityType ("article"/"folder"), entityIdentifier (articleId or folder path), occurredAt | Yes |
+| `hard_delete` | entity_type ("article"/"folder"), entity_identifier (article id; folder path for a live folder; folder id for a deleted one), deleted_at; folder only, optional: folder_path, folder_status ("A"/"D"), folder_ids, article_ids, dead_folders (id, path, lamport_ts, node_id of each deleted folder row) | Yes |
 | `snapshot_checkpoint` | cp_seq, events_removed, snapshot_file_name, snapshot_sha256, prev_checkpoint_sha256, produced_at | Yes |
 | `restore_network` | snapshot_hash, restore_point_ts, file_size_bytes, expires_at, source_url, filter_secrets | Yes |
 | `dek_rotation_proposed` | peer_envelopes, encrypted_new_dek + iv (nullable legacy fallback), new_dek_epoch, rotation_ts, expires_at, originator_node_id, reason (2.12, optional) | Yes |
@@ -510,7 +533,40 @@ the episodes of nodes that are no longer on it, and "this refusal opens the epis
 
 **Media Linking:** When an article is saved (created or updated), the system automatically scans its content for image references. For each newly found image that was previously "orphaned" (uploaded but not linked), a `media_link` event is generated. This ensures that images are properly associated with articles for ACL enforcement and sync consistency across the network.
 
-**Hard Delete:** Unlike `article_delete` (soft delete, recoverable from trash), `hard_delete` permanently purges an article or folder and its media from the local database and disk. On receiving a `hard_delete` event, subscribers purge the corresponding rows immediately and suppress any later `article_update` events for the same entity (via the `tbl_event(event_type, entity_id)` gate index). Only a Superadmin can initiate it through the Admin UI.
+An attachment (`media_create` with an article id, or `media_link`) can reach a node before its article: the article is not here yet, or was purged and a newer edit is about to bring it back. The attachment is then stored unlinked and linked when the article arrives, so the event never fails and never holds back the peer's later events. Whatever has both halves links them: the arrival, the same event sent again, a snapshot import, every opening of the database and the orphan clean-up before it removes anything. An upload a local user has not yet saved waits this way only for the link of a superadmin's node. If the article does not come, the orphan clean-up removes the attachment 24 hours after it arrived. The wait survives a snapshot and a restore, and starts again on the node that imports it. A blind node does not remove a waiting attachment: it stores a sealed article without applying it. A `media_link` waiting this way is not attached to an article that arrives protected.
+
+A `media_link` can also arrive before the attachment itself: in a page of a log, in a row held while the vault was locked, or
+from a node of an earlier release, whose log may have the link first. It is applied like any event, kept in
+`tbl_media_waiting_link` (migration 058, travels with a join snapshot) and made when the attachment arrives, so nothing waits for
+it and nothing behind it is held back; a link whose attachment does not come in 30 days is dropped. A link left waiting beside
+its attachment is made by the hourly clean-up.
+
+A link publishes a file to everyone who can read the article, so a node that is not a superadmin here links only a file it
+uploaded itself; a superadmin's node links any. Who uploaded a file never changes: another node's copy of its `media_create`
+changes neither that nor the row's version. A refused link is kept, and while the article it names lives the orphan clean-up
+leaves the file on the nodes that refused it, where it stays unattached and unseen. To publish it, save the article on a node
+that has the right (an administrator device), or upload the file on the device where the article is saved.
+
+The 24 hours of the orphan clean-up count from the arrival of the attachment on this node (`tbl_media.received_at`, local,
+migration 058), not from when its author uploaded it, and start again whenever a wait starts again.
+
+**Hard Delete:** Unlike `article_delete` (soft delete, recoverable from trash), `hard_delete` permanently purges an article or a folder and its media from the database and disk. Only a Superadmin can start it, through the Admin UI. The purge, its rows in `tbl_hard_delete_audit` and the event are one transaction. The rows that record the purge carry the event's Lamport number; a `folder_trace` row, which stands for the path of a purged deleted folder, carries the version of that folder's deletion, so that it turns away nothing newer than the deletion.
+
+*What a folder purge takes.* The administrator picks one folder row. The page shows a preview (live or deleted, live articles, the folder rules on it) and the deletion is refused when the folder no longer matches that preview.
+
+- A **live** folder: its live subfolders, its articles (trashed ones too) and the deleted subfolders of its own lifetime.
+- A **deleted** folder: that row and the deleted subfolders of its lifetime. A live folder that has the same path now, its articles and rules are not touched, nor is another deleted folder of that path.
+- Folder rules: a deny moves to the live folder of the same path, a read-only mark onto the allow that live folder already has. Where there is no such place the rule is kept by the path (`tbl_folder_acl_path`, `tbl_role_folder_acl_path`), where it forbids and grants nothing, and the folder row goes. Allow rules are removed and are not carried over; the person or role stays limited to its listed folders, so removing its last allow shows it nothing. Each node applies this to its own rules, which are never sent. A node of an older release keeps counting rows: there, a person whose only allow rule is purged sees what their role otherwise allows, so update every node that has accounts.
+
+*What a receiving node does.*
+
+- An article whose version (Lamport time, node id) is newer than the event is kept, with the folders above it. A tie goes to the purge. If the purge named that article, its attachments and saved losing versions that are not newer than the purge still go.
+- A purged article id is recorded even when the article has not arrived yet, so a late create does not bring it back. An attachment of a purged article that is not newer than the purge is dropped; a newer one waits unlinked for a newer write of the article (see Media Linking).
+- A write older than the purge of a live folder into that folder (or below it) is dropped on every node, also when the purging node had never heard of the article. It only drops the write: nothing is erased except by a `hard_delete` event, which only a superadmin's node may send. A copy such a node holds elsewhere stays.
+- A folder id is never reused: a create of a purged folder row is dropped, and so is a late rename or deletion of it that is older than the purge or would reach a live folder that has its path now.
+- A purge that was applied but whose event was not recorded is not applied a second time.
+
+*Mixed versions.* The fields after `deleted_at` are optional. A node up to 2.12 reads only `entity_type` and `entity_identifier`: for a live folder that is the path, and it purges by path (all of it, with no version comparison); for a deleted folder it is a folder id, which is no path, so it purges nothing and keeps the deleted row. An event of such a node names only a path: a newer node purges what is under that path and older than the event.
 
 ## Event Actor Tracking
 
@@ -564,7 +620,33 @@ if (incoming.LamportTs == existing.LamportTs)
 
 **Determinism:** Any node, given the same two events, will choose the same winner. This guarantees eventual consistency without coordination.
 
-**The losing version** is saved to `tbl_conflict_version` (TTL 7 days) — it can be restored manually.
+**The losing version** of an article is kept: see [Texts replaced by another node](#texts-replaced-by-another-node).
+
+### Texts replaced by another node
+
+When an incoming `article_update` changes the text of an article, the text it replaces becomes a row of the article's
+history (`tbl_article_version`, `replaced_kind`), and when the incoming edit loses, its own text does. The web history
+page shows and restores these rows like any other (at most 50 per article together with the local ones). A copy of the
+replaced or losing text is also written to `tbl_conflict_version` for 7 days, in the same transaction.
+
+| `replaced_kind` | Meaning |
+|---|---|
+| `replaced` | the sender edited exactly this text: an ordinary later edit |
+| `conflict` | the two edits were made without seeing each other; this text was on the article and was replaced |
+| `conflict-not-shown` | the same, for the edit that lost here: the article never showed its text on this node |
+| `unknown`, `unknown-not-shown` | the sender (release 2.12 or older) does not say what it edited, so parallel or not is not claimed |
+
+Two optional members of the article event payload carry what this needs. A node of an older release ignores both.
+
+- `base_version` — the version the author edited. Absent from older senders.
+- `protection_reset` — password protection was switched on, or the password changed. The receiver deletes every earlier
+  text of the article (history rows and conflict copies) in the transaction of the update; it does the same when the
+  `protected` flag turns on. An ordinary edit of a protected article keeps its history (sealed texts). A readable
+  losing text is never stored for an article that is protected here. A password change made by an older release is not
+  announced, so receivers keep the sealed texts under the old password; readable ones left beside a protected article
+  are removed by a check that runs after an unlock, once per article (a restored or joined database is checked again).
+  No route gives out an earlier text of a protected article; restoring one takes the password, and the text is sealed
+  again. A version saved under an earlier password takes that one as well (`versionPassphrase`).
 
 ## Sentinel Value — DEK Compatibility Check
 
@@ -602,7 +684,7 @@ public static byte[] BuildPayload(SyncEvent e)
 
 Three defensive gates run before per-type handlers:
 
-1. **Hard-delete gate.** If `tbl_hard_delete_audit` records that the entity (article id or folder path) was hard-deleted at this or a later lamport_ts, the event is `SilentlyDropped`. Survives event-log compaction (the audit table is independent).
+1. **Hard-delete gate.** If `tbl_hard_delete_audit` names the entity (article id or folder path) at a version this write does not beat (Lamport time, then node id; a tie is the purge's), the event is `SilentlyDropped`. So are an article write into a folder purged by a newer purge and a late event of a purged folder row (see Hard Delete above). Survives event-log compaction (the audit table is independent).
 2. **Replay shield.** Per peer, if the event's `lamport_ts` is below the shield threshold last set by a `restore_network` event from the same peer, the event is `SilentlyDropped` (zombie state from a pre-restore timeline).
 3. **Authorisation gate.** `whitelist_add`, `whitelist_revoke`, `whitelist_update`, `hard_delete`, and `restore_network` may only be applied if the originating peer's local `tbl_whitelist.is_superadmin` is true. A non-superadmin peer trying to push these gets `UnauthorizedAccessException` raised on the receiver — caller surfaces it.
 4. **Tree-path payload validation** (`TreePathCanonicalizer.IsIllegal`). For events carrying user-controlled paths (article create/update, folder create/rename), payloads with `..`, `.`, control chars, or NUL are `SilentlyDropped`. Cosmetic non-canonical input (`//`, trailing `/`) is allowed through so we don't permanently diverge from peers running pre-canonicalisation code.
@@ -638,7 +720,7 @@ Without this, an out-of-order `delete` event from one peer could overwrite a str
 | Entity | TTL | Purpose |
 |---|---|---|
 | Tombstone (soft delete) | 60 days | Prevents resurrection: an offline node syncs `article_create`, but the tombstone says "already deleted" |
-| Conflict version | 7 days | Allows manual recovery of the losing version |
+| Conflict version | 7 days | A second copy of a replaced or losing text; the history row is what a person reads and restores |
 | Ciphertext of deleted articles | 30 days | Article DEK is destroyed → ciphertext is undecryptable, but still takes space |
 
 `CleanupService` — a background service that periodically purges expired records.
@@ -657,7 +739,7 @@ Without this, an out-of-order `delete` event from one peer could overwrite a str
 | `ConflictResolver.cs` | ~40 | ShouldApply: Lamport ts comparison + nodeId tiebreaker |
 | `LamportClock.cs` | ~30 | Thread-safe: Tick(), Update(), restore from database |
 | `CleanupService.cs` | ~40 | Background: purge expired tombstones + conflict versions |
-| `PendingEmbeddingProcessor.cs` | ~60 | Background: generate embeddings for articles with embedding_pending=1 |
+| `PendingEmbeddingProcessor.cs` | — | Dead copy, excluded from compilation; the live one is in `BeeMemoryBank.Embeddings` |
 
 ## Initial Join: Snapshot-Based Bootstrap
 
@@ -732,12 +814,23 @@ to 30 seconds each.
    does not extend any further: the joiner's own belief about the producer has no bearing on what
    any other node in the mesh believes about the joiner — they learn that from the producer's
    `whitelist_add`, which they accept only if the producer is a superadmin in their own rows.
-5. Import selected data tables only: `tbl_folder`, `tbl_article`, `tbl_article_body`,
-   `tbl_concept_tag`, `tbl_article_concept_tag`, `tbl_concept_tag_edge`, `tbl_media`,
-   `tbl_tombstone`, `tbl_conflict_version`, `tbl_projection_matrix`.
-   Local `tbl_node_identity` / `tbl_key_slot` / `tbl_whitelist` / `tbl_migration` are
-   preserved (they were populated in step 1).
-6. Set `sync_position[producer] = cp_seq` so subsequent pulls only fetch tail events.
+5. Import the replicated tables only — the one list `SnapshotTables.Replicated` (content, blobs, recovery material, metadata
+   keys, node state, removed-person tombstones). Local `tbl_node_identity` / `tbl_key_slot` / `tbl_whitelist` /
+   `tbl_migration` are preserved (they were populated in step 1).
+6. Set `sync_position[producer] = cp_seq` so subsequent pulls only fetch tail events, and take over what the data already reflects
+   (`SnapshotTableImport.ImportJoinState`):
+   - the signed manifest's `positions`: how far the producer had read each of its other peers when the snapshot was made. The joiner
+     starts reading those peers there instead of replaying their whole logs over newer state. Such an inherited position may still be
+     moved forward when that peer has compacted past it;
+   - `tbl_sync_covered_event`: the ids of the content events whose effect is in the data (the producer's applied log and what it had
+     covered before). Such an event, sent again by a third peer, is recorded and not applied. It is an exact list, not a version per
+     author, so an event still on its way when the snapshot was made is not in it; events the producer itself got through a third node
+     are, which its direct positions do not tell;
+   - `tbl_hard_delete_audit` (without user, agent and title) and `tbl_restore_replay_shield`, so purged content and pre-restore events
+     stay out on the new node too;
+   - `tbl_media_waiting_link`: the attachment links the producer has not made. One whose attachment has not arrived is made on
+     the new node when it does; a refused one keeps the file there too while its article lives.
+   A producer of an older release sends none of these and a joiner of an older release ignores them: both behave as before.
 7. Initialize Lamport clock: `min(snapshot.lamport, local + MAX_CLOCK_ADVANCE)` where
    `MAX_CLOCK_ADVANCE = 1_000_000` (clock-skew attack mitigation of the manifest's unsigned claim),
    then raised to the highest `lamport_ts` of the rows that were actually imported (`SnapshotJoin.MaxImportedLamport`;
@@ -780,8 +873,8 @@ and so does `bmb status` (the scheduler also records the state in `tbl_migration
 
 **Secret filtering:** the snapshot sent to a joiner is built with `filterSecrets=true`, which
 drops `tbl_node_identity`, `tbl_session`, `tbl_agent*`, `tbl_sync_*`, `tbl_compaction_log`,
-`tbl_event`, `tbl_key_slot`, `tbl_user`, `tbl_folder_acl_entry`, `tbl_audit_log`,
-`tbl_hard_delete_audit`. `tbl_projection_matrix` is intentionally kept (shared embedding
+`tbl_event`, `tbl_key_slot`, `tbl_user`, `tbl_folder_acl_entry`, `tbl_folder_acl_path`, `tbl_audit_log`,
+`tbl_hard_delete_audit` (a join snapshot keeps the three join-state tables of step 6). `tbl_projection_matrix` is intentionally kept (shared embedding
 projection across all peers with the same master DEK).
 
 ## Network-Wide Snapshot Restore
@@ -795,19 +888,23 @@ When a superadmin restores from a snapshot in network-mode, the snapshot is broa
 1. Superadmin only (never an agent key), vault unlocked. The Admin page also sends the master password, which is re-checked. The snapshot is named by file name (a snapshot this node made) or by id (an uploaded one).
 2. Build a filtered copy of the snapshot — the identity, key slots, users and sync state are stripped — in `snapshots/restore-pending/{eventId}.bin`, and take its sha256.
 3. Emit a `restore_network` event signed with the initiator's Ed25519 key. Payload includes the sha256, `restore_point_ts`, the file size, an expiry 30 days out and the source URL.
-4. In the background the initiator takes a safety backup and applies the filtered copy to itself (the replicated tables only: users, key slots and the identity stay). The copy stays on the initiator and is exposed at `/api/snapshots/restore/{eventId}/file` for peers to pull. Distributed-seeding endpoints (`/api/sync/challenge`, `/api/sync/authenticate`, the snapshot file download) are explicitly allowlisted in `MaintenanceMiddleware` so peers can authenticate and download even while the initiator is in maintenance mode.
+4. In the background the initiator takes a safety backup and applies the filtered copy to itself (the replicated tables only: users, key slots, the identity, the read positions of the peers' logs and the node's folder rules stay; rules are put back on their paths (an allow of a deleted folder is not moved onto another folder that has its path, and rules kept by path also apply where the restored content holds their folder), and `tbl_metadata_key` and the other monotonic tables are merged). The copy stays on the initiator and is exposed at `/api/snapshots/restore/{eventId}/file` for peers to pull. Distributed-seeding endpoints (`/api/sync/challenge`, `/api/sync/authenticate`, the snapshot file download) are explicitly allowlisted in `MaintenanceMiddleware` so peers can authenticate and download even while the initiator is in maintenance mode.
 
 The start is written to the audit log (`snapshot_restore_started`, `Mode=network`).
 
 **Peer flow (`EventApplier.ApplyRestoreNetworkAsync`):**
 
 1. On receiving the `restore_network` event, look up the originator's `tbl_whitelist.auto_accept_restore` flag.
-2. **Auto-accept = true** → enter maintenance mode, fetch the snapshot file from the originator, verify sha256 + Ed25519 signature, apply locally. Set `tbl_restore_event_state.state = Applied`. Set a replay-shield in `tbl_restore_replay_shield` so any pre-restore events from the originator that arrive late are silently dropped (they would otherwise be zombie state from the pre-restore world).
+2. **Auto-accept = true** → enter maintenance mode, fetch the snapshot file from the originator, verify its sha256 (the event that names it is signed), apply locally. `tbl_restore_event_state.state` becomes `Applied` in the same transaction that replaces the content; what fails after that (attachments, clean-up) is stored with the row as a warning and never turns the restore into a failure. A replay-shield in `tbl_restore_replay_shield` makes late pre-restore events from the peers silently dropped (they would otherwise be zombie state from the pre-restore world). The read positions of the peers are not touched: they count in each peer's own log, which a restore does not replace.
+
+**Mixed versions.** A node applies a restore with its own code. A node on an older version (2.12 or before) rewrites its read positions from its local log, fails the whole restore on a folder rule whose folder the snapshot does not have (`Foreign key violations`), and stays on its old content; its sync then diverges without a message. Nothing in the event says which version may apply it: the Admin dialog names the trusted nodes that reported an older version and leaves the decision to the person.
 3. **Auto-accept = false** → write `tbl_restore_event_state.state = Pending`. The restore is **not** applied; there is no Apply button in the Admin UI. Switching auto-accept on for the originator makes the peer pick the pending event up the next time it syncs or is unlocked (`RetryPendingRestoresAsync`).
    There is no UI prompt, notification, or manual approval path while it is pending.
 4. **Cancel** (`POST /api/snapshots/restore/cancel`) → `state = Cancelled`; the pending download is dropped.
 
-**Crash recovery:** the startup sweep in `Program.cs` flips any `tbl_restore_event_state.state` row stuck in `Downloading` or `Applying` to `Failed` so the admin sees a clear "needs decision" indicator instead of a phantom in-progress restore. Network-wide restore also writes media files into `data/media/` BEFORE the SQL commit; orphan `*.enc` files from a crashed run get reconciled at startup.
+**A busy node.** The restore takes the whole node to itself for the replacement (see `docs/encryption.md`, the order of a key rotation). While another long operation holds it, the restore waits, for as long as that takes; its row says `Pending` meanwhile. A node stopped during the wait takes a restore that came from a peer up again after the next start (auto-accept, as above). A restore **started on this node** is not applied by itself after a restart - newer data may have been written since: the start records it as `Failed` ("The node restarted while the restore was waiting. Start the restore again."), the Snapshots page and the sign-in page show that sentence, and the administrator starts it again.
+
+**Crash recovery:** the startup sweep in `Program.cs` flips any `tbl_restore_event_state.state` row stuck in `Downloading` or `Applying` (and, for a restore started on this node, in `Pending`) to `Failed` so the admin sees a clear "needs decision" indicator instead of a phantom in-progress restore. A restore stages its attachments in `data/media.staging` and moves them into `data/media/` after the SQL commit; a start finds what a crashed run left and moves in what the database names, and removes orphan `*.enc` files.
 
 ## DEK Rotation Events
 
@@ -867,13 +964,20 @@ DEK rotation uses the same peer-acceptance pattern as snapshot restore (see "Res
 a superadmin (`tbl_whitelist.is_superadmin`), is applied whatever `auto_accept_dek_rotation` says: at once by an unlocked full node, at
 its next unlock by a locked one (the same retry sweeps, `DekRotationReasons.DecideAutoApplyAsync`), by a phone through its applier.
 Every node logs a warning and writes the audit entry `dek_rotation_removal_applied`. Without the reason, or from a node that is not a
-superadmin, the toggle decides as before. The propose API (`POST /api/dek-rotation/propose`, superadmin only) takes the reason and
+superadmin, the toggle decides as before. The node must also know the process: `tbl_offboarding` has a row with that id whose driver
+is the sending node. A removal COMMIT that arrives before its process is applied when the process arrives. The propose API (`POST /api/dek-rotation/propose`, superadmin only) takes the reason and
 refuses any other shape.
 
 **What a rotation does to the doors (2.12).** On every node the rotation seals every v2 door and v2 auto-unlock agent to the new DEK,
 keeps the v1 password and recovery doors (the bridge), writes its own retired link (`tbl_dek_retired_link`, OLD under NEW) and publishes
 it as `retired_link_set`, and then publishes its device box again from the door it copies (newest box's door, else the sealed door of
 the superadmin who signed in last) when every peer shows `door-box-v1`. See [encryption.md](encryption.md#dek-rotation).
+
+**Retiring a device box.** `recovery_box_retire` carries `same_door: true`: the computer that wrote it checked that one password opens both
+the box it retires and the strong box that covers it. A node applies only retires that say so; an older release ignores the field and
+applies every retire, so two administrators of one computer are safe there only once it is updated. A sign-in publishes a device box
+whenever the person's password opens no box of this node for the current key. A retirement an earlier release left waiting for its covering
+box has no such proof and is dropped when the box arrives.
 
 **Key-operation lock (2.12).** A rotation (propose, accept, a peer's apply) takes the node-local key-operation lock shared with the
 identity re-key; a node refuses a rotation while an offline re-key holds `<data>.rekey.lock`. A peer whose lock is busy leaves the
@@ -1002,6 +1106,18 @@ used to be able to move a peer), and needs the master password; the phone is its
    event. An address change that arrives from another node does the same when it is applied.
 7. One audit line (`peer_address_changed`) says who, which peer, and the old and new address as 12-character fingerprints of `host:port` - never the address.
 
+**A node without a superadmin's right.** Every node refuses a `whitelist_add`, `whitelist_update` or `whitelist_revoke` from a node
+it does not mark as superadmin. A node learns how it is seen from `GET /api/sync/my-standing`; while some peer says no and none says
+yes (`OwnAdminRights`), it does not make a change nobody would take: renaming, the admin flag, ownership and "called by blind copies"
+answer `409` with a sentence that says to make the change on an administrator device; an address change is kept on this device only
+(no event, the row keeps its versions, so an administrator's later change wins) and the answer says so; and whitelist events the node
+logged earlier are not sent or served to a peer that refuses them, so they hold no queue. Such a node takes no new device in (a
+join, a blind copy paired or invited), moves no accounts, backfills no revokes and neither starts nor continues the removal of a
+person: each answers `409` with the same sentence. A removal already open there waits until the right is back. An interrupted
+confirmation of an invitation is not finished meanwhile (one audit line says why); one that runs out takes its device out on that
+node only. Removing a device there cuts it off on that node only, publishes nothing and says so; the row keeps the
+version of its membership, so an administrator adding the device again brings it back.
+
 The sync client also compares the key a peer states against the key on record on every session (`PeerKeyMismatchException`), not only the node id: the id is a
 claim, the key is what the network knows the node by.
 
@@ -1019,14 +1135,17 @@ against these rules.
 
 **Dialling a name.** A literal address is judged when it is typed; a **name** (`https://169.254.169.254.nip.io`) passes that and then resolves to whatever its DNS
 says. So every HTTP client that dials a peer or the other computer of a join - the sync client, the address probe, the restore client, the join client of a typed
-address, the one pinned by a join code, and the named no-redirect client that a join without a code and the probe relay use - connects through `PeerSocketConnector`
+address, the one pinned by a join code, and the named clients (`no-redirect` for a join without a code, `probe-relay` with the public-only rule for reachability probes, and
+`remote-account` for mirrors) - connects through `PeerSocketConnector`
 (in the Crypto assembly, so that the phones' join code path has it too; `PeerHttp.NoRedirectHandler`, `SpkiPin.CreatePinnedHandler` and `JoinHttp.CreateClient` are the
 factories): it resolves the host
 itself, refuses if **any** answer is an address a node may not call (unspecified, link-local, the cloud metadata addresses, multicast), connects only to the addresses
 it has just checked, and checks the address it ended up connected to, so a name that resolves differently the second time cannot move a connection. No system proxy is
-used (a proxy would resolve and connect for this node, and the check would judge the proxy). Loopback and private LAN addresses are allowed. The hub probe uses the
-same connector with its stricter rule (it also refuses loopback). `PeerHttpArchitectureTests` fails for a handler that is built without the connector unless the place is
-listed with the reason it never dials a peer (the chat's image fetch, an S3 backup target, the node's own front on loopback). The model providers' clients (`ProviderEgress`) open their sockets through the same connector, with the rule of public addresses only for a provider not marked local (docs/ai-providers.md).
+used (a proxy would resolve and connect for this node, and the check would judge the proxy). Loopback and private LAN addresses are allowed for peers, joins and mirrors
+(see the policy table in `docs/internet-access.md`). The hub probe uses the same connector with its stricter rule (it also refuses loopback). `PeerHttpArchitectureTests` fails
+for a handler that is built without the connector unless the place is listed with the reason it never dials a peer (an S3 backup target, the node's own front on loopback).
+The model providers' clients (`ProviderEgress`), the chat image fetch (`ChatEndpoints.Attachments.cs`), and `probe-relay` open their sockets through the same connector with
+the public-addresses-only rule (`HostAddressPolicy.IsPublic`, except providers marked local; docs/ai-providers.md).
 
 **What a failure says.** A screen, an API answer, a status or a Warning says what *kind* of failure it was and never the words of the other side or of the stack:
 `PeerContactLog.Describe` for a failed call (no answer, refused, timed out, a certificate that was not accepted, a closed door, an answer that cannot be read) and

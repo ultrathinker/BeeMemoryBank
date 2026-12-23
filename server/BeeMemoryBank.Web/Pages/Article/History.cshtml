@@ -31,6 +31,10 @@
                         <sl-badge variant="primary" pill>@v.VersionNumber</sl-badge>
                         <strong style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@v.Title</strong>
                     </div>
+                    @if (BeeMemoryBank.Web.Pages.Article.HistoryModel.ReplacedBadge(v.ReplacedKind) is { } badge)
+                    {
+                        <sl-badge variant="@badge.Variant" pill>@badge.Text</sl-badge>
+                    }
                     @if (!string.IsNullOrEmpty(v.UpdatedBy))
                     {
                         <sl-badge variant="neutral" pill>@v.UpdatedBy</sl-badge>
@@ -45,6 +49,9 @@
                         </sl-button>
                         <sl-button size="small" variant="default" class="btn-download-version" data-version="@v.VersionNumber">
                             <sl-icon slot="prefix" name="download"></sl-icon> ZIP
+                        </sl-button>
+                        <sl-button size="small" variant="default" class="btn-restore-version" data-version="@v.VersionNumber">
+                            <sl-icon slot="prefix" name="arrow-counterclockwise"></sl-icon> Restore
                         </sl-button>
                     </div>
                 </div>
@@ -112,6 +119,15 @@
     <div id="versionDialogContent" style="flex:1;overflow:auto;"></div>
 </sl-dialog>
 
+<sl-dialog id="dlg-restore-version" label="Restore this version">
+    <p style="margin:0 0 12px;">The article's text becomes the text of version <strong id="restore-version-number"></strong>. The current text stays in the history.</p>
+    <sl-input id="restore-pass" type="text" inputmode="text" autocomplete="off" class="bmb-secret" data-1p-ignore data-lpignore="true" label="Password of the article" style="display:none;"></sl-input>
+    <sl-input id="restore-version-pass" type="text" inputmode="text" autocomplete="off" class="bmb-secret" data-1p-ignore data-lpignore="true" label="Password this version was saved with" style="display:none;margin-top:8px;"></sl-input>
+    <div id="restore-error" role="alert" style="display:none;color:var(--sl-color-danger-600);font-size:0.9rem;margin-top:8px;"></div>
+    <sl-button slot="footer" variant="default" id="restore-cancel">Cancel</sl-button>
+    <sl-button slot="footer" variant="primary" id="restore-confirm">Restore</sl-button>
+</sl-dialog>
+
 <script src="/lib/jsdiff/diff.min.js" asp-append-version="true"></script>
 <script src="/lib/jszip/jszip.min.js" asp-append-version="true"></script>
 <script src="/lib/file-saver/FileSaver.min.js" asp-append-version="true"></script>
@@ -135,6 +151,6 @@
     .raw-content { font-family:monospace; font-size:0.85rem; white-space:pre-wrap; word-break:break-all; line-height:1.6; padding:16px; background:var(--bg-secondary, #1a1a2e); border-radius:6px; }
 </style>
 <script type="application/json" id="article-history-data">
-    {"articleId":@Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.Article?.Id.ToString() ?? ""))}
+    {"articleId":@Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.Article?.Id.ToString() ?? "")),"version":@Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.Article?.Version)),"isProtected":@(Model.Article?.Protected == true ? "true" : "false")}
 </script>
 <script src="/js/pages/article-history.js" asp-append-version="true"></script>

@@ -1,3 +1,4 @@
+// Dead copy, excluded from compilation: the live processor is in BeeMemoryBank.Embeddings.
 using BeeMemoryBank.Core.Embeddings;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Services;

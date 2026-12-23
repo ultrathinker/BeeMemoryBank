@@ -91,4 +91,23 @@ public class SearchQueryCacheAclIntegrationTests : TestFixture
         Titles(second).Should().Equal(Titles(first),
             "a cache hit must return the same set of article titles in the same order as the fresh call");
     }
+
+    [Fact]
+    public async Task ProtectAsync_ClearsCachedContentSearchResultsImmediately()
+    {
+        const string needle = "protectcachelocalneedle";
+        ScopeHolder.Scope = SystemCallerScope.Instance;
+        var article = await ArticleService.CreateAsync("Private Note", "/Public", [], $"body contains {needle}");
+
+        // Warm both cached content search paths.
+        (await SearchService.SearchWebContentAsync(needle)).Articles.Select(a => a.Id).Should().Contain(article.Id);
+        (await SearchService.SearchWithContentAsync(needle)).Articles.Select(a => a.Id).Should().Contain(article.Id);
+
+        await ArticleService.ProtectAsync(article.Id, "pass-123", null);
+
+        (await SearchService.SearchWebContentAsync(needle)).Articles.Select(a => a.Id).Should().NotContain(article.Id,
+            "a newly protected article must disappear from cached web content search immediately");
+        (await SearchService.SearchWithContentAsync(needle)).Articles.Select(a => a.Id).Should().NotContain(article.Id,
+            "a newly protected article must disappear from cached content search immediately");
+    }
 }

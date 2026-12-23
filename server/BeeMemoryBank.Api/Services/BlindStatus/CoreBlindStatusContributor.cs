@@ -83,7 +83,7 @@ public sealed class CoreBlindStatusContributor(
             var havePull = pullPositions.TryGetValue(entry.NodeId, out var ourPull);
             var havePush = pushPositions.TryGetValue(entry.NodeId, out var theirPull);
 
-            DateTime? lastContact = havePull ? ourPull!.UpdatedAt : null;
+            DateTime? lastContact = havePull ? ourPull!.PulledAt : null;
             if (havePush && theirPull.PushedAt is { } pushed && (lastContact is null || pushed > lastContact))
                 lastContact = pushed;
 
@@ -95,7 +95,7 @@ public sealed class CoreBlindStatusContributor(
             // events last went out, and since when this node's calls to it fail and why. The legacy last_contact keeps the delivery time it always was.
             pushRows.TryGetValue(entry.NodeId, out var pushRow);
             var view = PeerContactView.Build(entry, contacts?.Get(entry.NodeId, entry.ApiAddress) ?? new PeerContactLog.Contact(),
-                havePull ? ourPull!.UpdatedAt : null, pushRow, headSeq, (int)Math.Min(lag ?? 0, int.MaxValue), DateTime.UtcNow, scheduler?.Interval);
+                havePull ? ourPull!.PulledAt : null, pushRow, headSeq, (int)Math.Min(lag ?? 0, int.MaxValue), DateTime.UtcNow, scheduler?.Interval);
 
             b.AddPeer(new BlindPeerStatus(
                 entry.NodeId.ToString(),

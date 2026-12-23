@@ -158,6 +158,7 @@ app.MapJoinEndpoints();
 app.MapInitEndpoints();
 app.MapSyncEndpoints();
 app.MapSyncActivationEndpoints(); // Step A: readiness and the metadata activation (full nodes only)
+app.MapSyncQuarantineEndpoints(); // "try again" for a change this node gave up on (full nodes only)
 app.MapBlindReplicaEndpoint();
 app.MapBlindNodeManagementEndpoints();
 app.MapBlindInviteManagementEndpoints();
@@ -168,6 +169,7 @@ app.MapSnapshotEndpoints();
     app.MapDekRotationEndpoints();
     app.MapNodeIdentityEndpoints();
     app.MapUpdateEndpoints();
+    app.MapPreUpdateCopyEndpoints();
 app.MapActivityEndpoints();
 app.MapCommentEndpoints();
 app.MapRestrictionEndpoints();

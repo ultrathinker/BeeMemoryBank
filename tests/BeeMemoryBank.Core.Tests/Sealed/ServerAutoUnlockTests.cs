@@ -50,6 +50,7 @@ public class ServerAutoUnlockTests : SealedWriterFixture
         public byte[]? ReadSecret(string path, out string? problem) { Calls++; return _inner.ReadSecret(path, out problem); }
         public void WriteNew(string path, ReadOnlySpan<byte> secret) { Calls++; _inner.WriteNew(path, secret); }
         public void WipeAndDelete(string path) { Wipes++; _inner.WipeAndDelete(path); }
+        public Task ReplaceAsync(string path, byte[] secret, CancellationToken ct = default) { Calls++; return _inner.ReplaceAsync(path, secret, ct); }
     }
 
     private ServerAutoUnlockService Make(HostRole role = HostRole.Server, SessionService? session = null, ISealedAutoUnlockHost? host = null,
@@ -457,6 +458,147 @@ public class ServerAutoUnlockTests : SealedWriterFixture
         var act = async () => await svc.EnableAsync();
 
         (await act.Should().ThrowAsync<ServerAutoUnlockException>()).Which.Message.Should().Contain("not_owner_only");
+    }
+
+    // --- a new secret on an armed server --------------------------------------------------------------------------------------------
+
+    /// <summary>A store whose slot writes fail: the middle of a renewal.</summary>
+    private sealed class FailingSlotWrites(IKeySlotRepository inner) : IKeySlotRepository
+    {
+        public Task<List<MasterKeyStore>> GetAllAsync() => inner.GetAllAsync();
+        public Task<int> CreateAsync(MasterKeyStore slot, System.Data.IDbTransaction? transaction = null) => throw new InvalidOperationException("disk full");
+        public Task DeleteAsync(int slotId, System.Data.IDbTransaction? transaction = null) => inner.DeleteAsync(slotId, transaction);
+        public Task UpdateSlotKeyAsync(int slotId, byte[] encryptedDek, byte[] iv) => inner.UpdateSlotKeyAsync(slotId, encryptedDek, iv);
+        public Task<bool> ReplaceDoorAsync(MasterKeyStore door, byte[]? expectedEncryptedMasterDek, System.Data.IDbTransaction? transaction = null) =>
+            throw new InvalidOperationException("disk full");
+        public Task SetDekFingerprintIfUnknownAsync(int slotId, byte[] encryptedMasterDek, string dekFingerprint) =>
+            inner.SetDekFingerprintIfUnknownAsync(slotId, encryptedMasterDek, dekFingerprint);
+    }
+
+    /// <summary>A store that cannot move the new secret into the key file: a crash after the door was replaced.</summary>
+    private sealed class FailingKeyReplace : IServerKeyFileStore
+    {
+        private readonly PhysicalServerKeyFileStore _inner = new();
+        public bool Exists(string path) => _inner.Exists(path);
+        public byte[]? ReadSecret(string path, out string? problem) => _inner.ReadSecret(path, out problem);
+        public void WriteNew(string path, ReadOnlySpan<byte> secret) => _inner.WriteNew(path, secret);
+        public void WipeAndDelete(string path) => _inner.WipeAndDelete(path);
+        public Task ReplaceAsync(string path, byte[] secret, CancellationToken ct = default) => throw new IOException("the process died here");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARenewalStoppedAfterTheDoorWasReplaced_OpensTheVault_AndIsFinishedAtTheNextOpen(bool sealedNode)
+    {
+        var dek = Session.GetMasterDek();
+        await Make(sealedNode: sealedNode).EnableAsync();
+        var renewing = Make(sealedNode: sealedNode, keyFiles: new FailingKeyReplace());
+        var act = async () => await renewing.RenewNodeSecretAsync(DateTime.UtcNow.AddMinutes(1));
+        await act.Should().ThrowAsync<IOException>();
+        File.Exists(renewing.NextKeyFilePath).Should().BeTrue();
+
+        var session = new SessionService(KeySlots);
+        var host = new SealedWritersTests.FakeSealedHost(Doors) { Usable = false };
+        var restarted = sealedNode ? Make(session: session, host: host, sealedNode: true) : Make(session: session);
+        (await restarted.RunAtStartAsync(new NodeIdentityRepository(Factory))).Should().Be(ServerAutoUnlockStartOutcome.Unlocked);
+        if (sealedNode) host.Unlocked.Single().Dek.Should().Equal(dek);
+        else session.GetMasterDek().Should().Equal(dek);
+
+        await new StaleServerSlotOpenStep(Make(sealedNode: sealedNode)).RunAsync(true, CancellationToken.None);
+        File.Exists(renewing.NextKeyFilePath).Should().BeFalse("the new secret is in the key file now");
+        (await RestartAsync()).Should().Be(ServerAutoUnlockStartOutcome.Unlocked);
+    }
+
+    private async Task<ServerAutoUnlockStartOutcome> RestartAsync() =>
+        await Make(session: new SessionService(KeySlots)).RunAtStartAsync(new NodeIdentityRepository(Factory));
+
+    [Fact]
+    public async Task ARenewalWhoseSlotCannotBeWritten_LeavesTheServerAbleToOpenItself()
+    {
+        await Make().EnableAsync();
+        var renewing = Make(slots: new FailingSlotWrites(KeySlots));
+
+        var act = async () => await renewing.RenewNodeSecretAsync(DateTime.UtcNow.AddMinutes(1));
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        (await RestartAsync()).Should().Be(ServerAutoUnlockStartOutcome.Unlocked);
+    }
+
+    [Fact]
+    public async Task ARenewedSecretReplacesTheOldOne_WhichThenOpensNothing()
+    {
+        var svc = Make();
+        await svc.EnableAsync();
+        var before = File.ReadAllBytes(svc.NodeKeyFilePath);
+
+        (await svc.RenewNodeSecretAsync(DateTime.UtcNow.AddMinutes(1))).Should().BeTrue();
+
+        File.ReadAllBytes(svc.NodeKeyFilePath).Should().NotEqual(before);
+        (await RestartAsync()).Should().Be(ServerAutoUnlockStartOutcome.Unlocked);
+        (await svc.RenewNodeSecretAsync(DateTime.UtcNow.AddMinutes(-1))).Should().BeFalse("the secret is newer than the change");
+    }
+
+    /// <summary>
+    /// A renewal stopped after the door was replaced, and the key changed again before anybody finished it: that later change is still owed a new
+    /// secret, or a copy of the files made before it would open everything after it.
+    /// </summary>
+    [Fact]
+    public async Task ARenewalFinishedLate_StillOwesTheLaterKeyChangeASecret()
+    {
+        await Make().EnableAsync();
+        await Task.Delay(20);
+        var stopped = Make(keyFiles: new FailingKeyReplace());
+        var renew = async () => await stopped.RenewNodeSecretAsync(DateTime.UtcNow);
+        await renew.Should().ThrowAsync<IOException>();
+        var waiting = File.ReadAllBytes(stopped.NextKeyFilePath);
+        var svc = Make();
+        await RotateAsync(RandomNumberGenerator.GetBytes(32), initiator: false, svc);
+        var later = DateTime.UtcNow;
+        await Task.Delay(20);
+
+        (await svc.RenewNodeSecretAsync(later)).Should().BeTrue("the secret in hand is older than the change");
+
+        File.ReadAllBytes(svc.NodeKeyFilePath).Should().NotEqual(waiting);
+        (await RestartAsync()).Should().Be(ServerAutoUnlockStartOutcome.Unlocked);
+        (await svc.RenewNodeSecretAsync(later)).Should().BeFalse("the secret was made for this change");
+    }
+
+    /// <summary>The end of a renewal is a file operation that can fail; the vault the server has just opened must not close over it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARenewalThatCannotBeFinishedAtTheOpen_DoesNotFailTheOpen_AndTheAdministratorIsTold(bool sealedNode)
+    {
+        await Make(sealedNode: sealedNode).EnableAsync();
+        var broken = Make(sealedNode: sealedNode, keyFiles: new FailingKeyReplace());
+        var renew = async () => await broken.RenewNodeSecretAsync(DateTime.UtcNow.AddMinutes(1));
+        await renew.Should().ThrowAsync<IOException>();
+
+        await new StaleServerSlotOpenStep(broken).RunAsync(true, CancellationToken.None);
+
+        File.Exists(broken.NextKeyFilePath).Should().BeTrue("it is tried again");
+        (await broken.GetStatusAsync()).Notice.Should().Contain("could not move into its key file");
+        (await broken.GetStatusAsync()).Notice.Should().Contain("could not move into its key file", "it is said until it is done");
+    }
+
+    /// <summary>Turning on what is on already replaces the working key file first; it is refused while that file works.</summary>
+    [Fact]
+    public async Task EnableOnAServerThatIsAlreadyOn_IsRefused_AndChangesNothing()
+    {
+        var svc = Make();
+        await svc.EnableAsync();
+        var key = File.ReadAllBytes(svc.NodeKeyFilePath);
+        var slot = (await ServerSlotsAsync()).Single().SlotId;
+
+        var again = async () => await svc.EnableAsync();
+
+        (await again.Should().ThrowAsync<ServerAutoUnlockException>()).Which.Code.Should().Be("already_on");
+        File.ReadAllBytes(svc.NodeKeyFilePath).Should().Equal(key);
+        (await ServerSlotsAsync()).Single().SlotId.Should().Be(slot);
+        File.Delete(svc.NodeKeyFilePath);
+        await svc.EnableAsync();   // the working file is gone: turning it on again is the repair
+        (await RestartAsync()).Should().Be(ServerAutoUnlockStartOutcome.Unlocked);
     }
 
     // --- every prefix of the enable is inert ---------------------------------------------------------------------------------------

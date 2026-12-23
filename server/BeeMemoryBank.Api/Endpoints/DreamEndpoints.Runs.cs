@@ -123,8 +123,11 @@ public static partial class DreamEndpoints
         }
 
         var names = new DreamUserNames(services.GetRequiredService<IUserRepository>());
+        var dtos = advice.Count > 0
+            ? await DreamMoveAccess.AttachAsync(advice, advice.Select(a => a.ToDto()).ToList(), services)
+            : [];
         return Results.Ok(new DreamRunAdviceResponse(
-            advice.Select(a => a.ToDto()).ToList(),
+            dtos,
             advice.Count > 0 ? advice[^1].Seq : after,
             await SummaryAsync(run, names),
             activity));

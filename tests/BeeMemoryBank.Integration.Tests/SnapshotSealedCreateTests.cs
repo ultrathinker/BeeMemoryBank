@@ -178,6 +178,9 @@ public sealed class SnapshotSealedCreateTests(SealedNodeTemplate template) : ICl
         db.Open();
         db.ExecuteScalar<string>("PRAGMA integrity_check").Should().Be("ok");
         db.ExecuteScalar<long>("SELECT COUNT(*) FROM tbl_article").Should().BeGreaterThan(0);
+        // What was filtered out left no free page behind, and the file it was rewritten through is gone.
+        db.ExecuteScalar<long>("PRAGMA freelist_count").Should().Be(0);
+        Directory.EnumerateFiles(staging).Should().BeEmpty();
     }
 
     [Fact]

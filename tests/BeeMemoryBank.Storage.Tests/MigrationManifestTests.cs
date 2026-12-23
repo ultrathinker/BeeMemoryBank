@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Tests.Shared;
 
 namespace BeeMemoryBank.Storage.Tests;
 
@@ -37,7 +38,8 @@ public class MigrationManifestTests
                 return n + " " + Convert.ToHexString(SHA256.HashData(ms.ToArray())).ToLowerInvariant();
             })
             .ToList();
-        lines.Should().HaveCount(11, "the baseline, 041_blind_invite.sql, 042_blind_invite_server.sql, 043_password_hint.sql, 044_peer_channels.sql, 045_whitelist_concern_versions.sql, 046_sealed_doors.sql, 047_ownership_and_node_state.sql, 049_node_key_history.sql, 050_shared_doors.sql and 051_offboarding.sql");
+        lines.Should().HaveCount(ExpectedMigrations.Count, "the embedded migrations must match ExpectedMigrations");
+        lines.Select(l => l.Split(' ')[0]).Should().Equal(ExpectedMigrations.ResourceNames);
         var actual = string.Join("\n", lines) + "\n";
 
         var path = Path.Combine(RepoRoot(), "docs", "migrations.golden.txt");

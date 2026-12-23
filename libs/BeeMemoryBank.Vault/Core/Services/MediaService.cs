@@ -1,6 +1,7 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -157,7 +158,7 @@ public class MediaService(
         // nothing behind, and a commit persists blob + row + event atomically — the same shape
         // EventApplier's article create/update uses (EventApplier.Article.cs).
         using (var conn = connFactory.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
@@ -231,7 +232,7 @@ public class MediaService(
         // event append must not leave the row deleted here while peers keep it.
         bool changed;
         using (var conn = connFactory.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
@@ -333,7 +334,7 @@ public class MediaService(
         }
 
         using (var conn = connFactory.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {

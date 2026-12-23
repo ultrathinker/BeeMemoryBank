@@ -380,12 +380,52 @@ public class BeeImportServiceTests : IAsyncLifetime
 
         var foldersBefore = await FolderRepo.CountAsync();
         using var zipStream = new MemoryStream(archive);
+        var (streamed, probeError) = ZipBombFixtures.MeasureActualEntryBytes(archive, "liar.md");
 
-        var act = () => ImportService.ImportAsync(zipStream, "/", CancellationToken.None);
-        (await act.Should().ThrowAsync<ZipExtractionLimitException>())
-            .WithMessage("*liar.md*");
+        if (streamed > ZipEntryReader.DefaultMaxEntryBytes)
+        {
+            // .NET <= 10.0.15 streams all 65 MB despite the forged 1 KB header; ZipEntryReader must stop it.
+            var act = () => ImportService.ImportAsync(zipStream, "/", CancellationToken.None);
+            (await act.Should().ThrowAsync<ZipExtractionLimitException>())
+                .WithMessage("*liar.md*");
 
-        (await FolderRepo.CountAsync()).Should().Be(foldersBefore);
-        (await ArticleService.ListAsync()).Should().BeEmpty();
+            (await FolderRepo.CountAsync()).Should().Be(foldersBefore);
+            (await ArticleService.ListAsync()).Should().BeEmpty();
+        }
+        else if (probeError is InvalidDataException)
+        {
+            // .NET 11+ rejects the forged header with CRC32 mismatch; nothing may be imported.
+            var act = () => ImportService.ImportAsync(zipStream, "/", CancellationToken.None);
+            await act.Should().ThrowAsync<InvalidDataException>();
+
+            (await FolderRepo.CountAsync()).Should().Be(foldersBefore);
+            (await ArticleService.ListAsync()).Should().BeEmpty();
+        }
+        else
+        {
+            // .NET 10.0.16 caps stored entries at the central-directory Length itself, so the
+            // importer cannot receive more than declared bytes.
+            streamed.Should().Be(declared);
+            await ImportService.ImportAsync(zipStream, "/", CancellationToken.None);
+            var articles = await ArticleService.ListAsync();
+            var content = await ArticleService.GetContentAsync(articles.Should().ContainSingle().Subject.Id);
+            Encoding.UTF8.GetByteCount(content).Should().BeLessThanOrEqualTo((int)declared);
+        }
+    }
+
+    [Fact]
+    public void ZipEntryReader_NeverReadsDeclaredEntryLength()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BeeMemoryBank.slnx")))
+            dir = dir.Parent;
+        dir.Should().NotBeNull();
+
+        var source = File.ReadAllText(Path.Combine(dir!.FullName, "libs", "BeeMemoryBank.Vault", "Core", "Services", "ZipEntryReader.cs"));
+        var codeLines = source.Split('\n')
+            .Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal))
+            .Where(l => !l.Contains("public override long Length =>", StringComparison.Ordinal));
+        string.Join('\n', codeLines).Should().NotMatchRegex(@"\.Length\b",
+            "ZipEntryReader must measure actual bytes read, never ZipArchiveEntry.Length");
     }
 }

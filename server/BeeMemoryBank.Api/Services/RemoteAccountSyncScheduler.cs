@@ -63,7 +63,7 @@ public class RemoteAccountSyncScheduler(
         var subRepo = sp.GetRequiredService<IRemoteSubscriptionRepository>();
         var applier = sp.GetRequiredService<RemoteEventApplier>();
         var accountSvc = sp.GetRequiredService<RemoteAccountService>();
-        var http = sp.GetRequiredService<HttpClient>();
+        using var http = sp.GetRequiredService<IHttpClientFactory>().CreateClient(RemoteAccountService.HttpClientName);
 
         var accounts = (await accountRepo.ListAllAsync()).ToDictionary(a => a.Id);
         var subs = await subRepo.ListAllAsync();

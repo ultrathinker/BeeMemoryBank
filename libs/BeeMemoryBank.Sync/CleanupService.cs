@@ -21,32 +21,49 @@ public class CleanupService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // First run 10 seconds after startup
-        await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
-
+        var outerFailures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
-            await scopeFactory.WaitUsableAsync(stoppingToken);
-
             try
             {
-                await RunCleanupAsync(stoppingToken);
-            }
-            catch (VaultSealedException)
-            {
-                // The database closed in the middle of the iteration (a lock): nothing failed; the next one waits for the unlock (spec 5.5).
-                logger.LogDebug("{Service} stopped an iteration: the database was closed", GetType().Name);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogError(ex, "Error during cleanup");
-            }
+            // First run 10 seconds after startup
+            await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
 
-            await Task.Delay(_interval, stoppingToken);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                await scopeFactory.WaitUsableAsync(stoppingToken);
+
+                try
+                {
+                    await RunCleanupAsync(stoppingToken);
+                }
+                catch (VaultSealedException)
+                {
+                    // The database closed in the middle of the iteration (a lock): nothing failed; the next one waits for the unlock (spec 5.5).
+                    logger.LogDebug("{Service} stopped an iteration: the database was closed", GetType().Name);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Error during cleanup");
+                }
+
+                await Task.Delay(_interval, stoppingToken);
+            }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (!await BeeMemoryBank.Core.Services.BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(CleanupService), ex, ++outerFailures, stoppingToken))
+                    break;
+            }
         }
     }
 
-    private async Task RunCleanupAsync(CancellationToken ct)
+    /// <summary>One pass; internal for the tests, which do not wait for the start delay.</summary>
+    internal async Task RunCleanupAsync(CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
         var now = DateTime.UtcNow;
@@ -80,8 +97,17 @@ public class CleanupService(
             logger.LogInformation("Cleanup: purged {Count} soft-deleted comments (deleted before {Cutoff:yyyy-MM-dd})",
                 purgedComments, commentsCutoff);
 
+        var db = scope.ServiceProvider.GetService<IDbConnectionFactory>();
+        // Before the clean-up looks for orphans: a link left waiting beside its attachment is made.
+        if (db != null && scope.ServiceProvider.GetService<IMediaRepository>() is { } media
+            && scope.ServiceProvider.GetService<IArticleRepository>() is { } articles)
+            await WaitingLinks.MakeAllHereAsync(db, media, articles, logger);
+
         // Purge media for soft-deleted articles (30 days)
         await CleanupMediaAsync(scope, now);
+        // Links whose attachment has not come in 30 days, and refused ones that keep nothing any more
+        if (db != null)
+            await WaitingLinks.ForgetOlderThanAsync(db, now.AddDays(-30));
 
         // Blob store garbage collection — LAST, after the purges above have removed the rows that
         // referenced blobs (bodies of long-deleted articles, expired conflict copies), so those
@@ -111,36 +137,42 @@ public class CleanupService(
         var mediaDir = mediaOptions?.MediaDir;
         if (string.IsNullOrEmpty(mediaDir)) return;
 
-        // Purge soft-deleted media (article was deleted > 30 days ago)
-        var deletedMedia = await mediaRepo.GetDeletedOlderThanAsync(now.AddDays(-30));
-        foreach (var m in deletedMedia)
-        {
-            await mediaRepo.DeleteByIdAsync(m.Id);
-            var encPath = Path.Combine(mediaDir, $"{m.Id}.enc");
-            try { File.Delete(encPath); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (!File.Exists(encPath))
-                    logger.LogWarning(ex, "Media file already gone during cleanup: {Path}", encPath);
-            }
-        }
-        if (deletedMedia.Count > 0)
-            logger.LogInformation("Cleanup: purged {Count} deleted media files", deletedMedia.Count);
+        // A row is picked first and removed one at a time, while sync and requests go on: each removal asks again, in the
+        // deleting statement, and only a row that went takes its file and is counted.
 
-        // Purge orphaned media (uploaded but never linked to an article, > 24 hours)
-        var orphans = await mediaRepo.GetOrphanedOlderThanAsync(now.AddHours(-24));
+        // Purge soft-deleted media (article was deleted > 30 days ago)
+        var deletedCutoff = now.AddDays(-30);
+        var expired = 0;
+        foreach (var m in await mediaRepo.GetDeletedOlderThanAsync(deletedCutoff))
+            if (await mediaRepo.DeleteExpiredAsync(m.Id, deletedCutoff, () => RemoveMediaFile(mediaDir, m.Id)))
+                expired++;
+        if (expired > 0)
+            logger.LogInformation("Cleanup: purged {Count} deleted media files", expired);
+
+        // Purge orphaned media (uploaded but never linked to an article, > 24 hours). A blind node stores a sealed article
+        // without applying it, so nothing there ever links what waits for one: removing it would take it out of the copy.
+        // Anywhere else, what waits for an article that is here is linked first.
+        await mediaRepo.AttachAllAwaitingAsync();
+        var orphanCutoff = now.AddHours(-24);
+        var orphans = await mediaRepo.GetOrphanedOlderThanAsync(orphanCutoff);
+        if (scope.ServiceProvider.GetService<INodeRole>() is { IsBlind: true })
+            orphans.RemoveAll(m => Core.Models.Media.IsAwaiting(m.UploadedBy));
+        var removed = 0;
         foreach (var m in orphans)
+            if (await mediaRepo.DeleteOrphanAsync(m.Id, orphanCutoff, () => RemoveMediaFile(mediaDir, m.Id)))
+                removed++;
+        if (removed > 0)
+            logger.LogInformation("Cleanup: purged {Count} orphaned media files", removed);
+    }
+
+    private void RemoveMediaFile(string mediaDir, Guid mediaId)
+    {
+        var encPath = Path.Combine(mediaDir, $"{mediaId}.enc");
+        try { File.Delete(encPath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            await mediaRepo.DeleteByIdAsync(m.Id);
-            var encPath = Path.Combine(mediaDir, $"{m.Id}.enc");
-            try { File.Delete(encPath); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (!File.Exists(encPath))
-                    logger.LogWarning(ex, "Orphan media file already gone during cleanup: {Path}", encPath);
-            }
+            if (!File.Exists(encPath))
+                logger.LogWarning(ex, "Media file already gone during cleanup: {Path}", encPath);
         }
-        if (orphans.Count > 0)
-            logger.LogInformation("Cleanup: purged {Count} orphaned media files", orphans.Count);
     }
 }

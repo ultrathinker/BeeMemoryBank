@@ -72,6 +72,9 @@ public partial class AddExistingProfileDialog : Window
             case VaultFolderState.Missing:
                 ShowError("This folder does not exist.");
                 return;
+            case VaultFolderState.Unreadable:
+                ShowError("The database in this folder is busy or cannot be read. Close the program that uses it and try again.");
+                return;
             case VaultFolderState.Empty:
             case VaultFolderState.Other:
                 ShowError($"No Bee Memory Bank profile was found in this folder (it has no {VaultFiles.DatabaseFileName}).");

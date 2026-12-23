@@ -24,10 +24,11 @@ public sealed partial class OffboardingService
             var self = (await sp.GetRequiredService<INodeIdentityRepository>().GetAsync())?.NodeId;
             if (self is null || BlindNodeId.IsBlind(self.Value)) return;
             if (record.DriverNodeId == self.Value && record.Origin == "local") return;   // the driver re-keys itself in S1
-            var asked = (await IdentityRekeyStep.RequestsAsync(connFactory, record.DriverNodeId, processId)).Any(nodes => nodes.Contains(self.Value));
-            if (!asked) return;
+            var askedAt = (await IdentityRekeyStep.RequestsAsync(connFactory, record.DriverNodeId, processId))
+                .Where(r => r.Nodes.Contains(self.Value)).Select(r => (long?)r.LamportTs).Max();
+            if (askedAt is null) return;
             if (sp.GetRequiredService<IIdentityRekeyStep>() is IdentityRekeyStep step)
-                await step.RekeySelfForAsync(processId, ct);
+                await step.RekeySelfForAsync(processId, ct, askedAt);
         }
         finally
         {

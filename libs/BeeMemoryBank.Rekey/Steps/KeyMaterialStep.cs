@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Security.Cryptography;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
@@ -40,7 +41,7 @@ public sealed class KeyMaterialStep : IRekeyStep, IRekeyOwnerCredentialConsumer
     public string Name => "KeyMaterial";
 
     private static readonly string[] RecoveryTables =
-        ["tbl_recovery_box", "tbl_recovery_box_check", "tbl_recovery_box_pending_retire", "tbl_dek_retired_link"];
+        ["tbl_recovery_box", "tbl_recovery_box_check", "tbl_recovery_box_pending_retire", "tbl_recovery_box_covered", "tbl_dek_retired_link"];
 
     public void SetOwnerCredential(int ownerSlotId, string ownerPassword) => (_ownerSlot, _ownerPassword) = (ownerSlotId, ownerPassword);
 
@@ -92,7 +93,7 @@ public sealed class KeyMaterialStep : IRekeyStep, IRekeyOwnerCredentialConsumer
         }
         finally { CryptographicOperations.ZeroMemory(kek); }
 
-        using var tx = db.BeginTransaction();
+        using var tx = db.BeginWriteTransaction();
 
         // The identity seed: sealed under D_c, whatever it was sealed under before.
         var id = await db.QuerySingleAsync<(string NodeId, byte[] Pk, byte[]? Iv, long V, byte[] Pub)>(
@@ -140,10 +141,14 @@ public sealed class KeyMaterialStep : IRekeyStep, IRekeyOwnerCredentialConsumer
 
         // Every other user: no sign-in until the owner resets them. The rows stay (folder rules, authorship), and what
         // an admin reset also takes goes too: the slot link, the sign-in stamp (old cookies) and remote API tokens.
+        // Who set the password is kept from migration 057 on.
+        var setBy = await db.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM pragma_table_info('tbl_user') WHERE name = 'password_set_by'", transaction: tx) > 0
+            ? ", password_set_by = '', password_set_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+            : "";
         for (var i = 0; i < others.Count; i++)
         {
             await db.ExecuteAsync(
-                @"UPDATE tbl_user SET password_hash = @hash, key_slot_id = NULL, security_stamp = lower(hex(randomblob(16)))
+                $@"UPDATE tbl_user SET password_hash = @hash, key_slot_id = NULL, security_stamp = lower(hex(randomblob(16))){setBy}
                   WHERE id = @id", new { hash = lockedHashes[i], id = others[i].Id }, tx);
             notes.Add($"reset-user:{others[i].Id} {others[i].Username}");
         }
@@ -175,7 +180,8 @@ public sealed class KeyMaterialStep : IRekeyStep, IRekeyOwnerCredentialConsumer
             @"UPDATE tbl_dek_rotation_state SET chain_encrypted_new_dek = NULL, chain_iv = NULL
               WHERE chain_encrypted_new_dek IS NOT NULL OR chain_iv IS NOT NULL", transaction: tx);
         foreach (var table in RecoveryTables)
-            counts[table] = await db.ExecuteAsync($"DELETE FROM {table}", transaction: tx);
+            if (await PeerRevokeStep.TableExistsAsync(db, table, tx))
+                counts[table] = await db.ExecuteAsync($"DELETE FROM {table}", transaction: tx);
 
         // The metadata keys: every row is wrapped under an old DEK. An activated vault stays activated (its activation
         // record is kept) and seals with one new generation-1 key under D_c from its first write.
@@ -293,7 +299,8 @@ public sealed class KeyMaterialStep : IRekeyStep, IRekeyOwnerCredentialConsumer
                 "SELECT COUNT(*) FROM tbl_dek_rotation_state WHERE chain_encrypted_new_dek IS NOT NULL OR chain_iv IS NOT NULL") is var c and > 0)
             problems.Add(new("tbl_dek_rotation_state", "*", $"{c} rotation(s) keep chain material"));
         foreach (var table in RecoveryTables)
-            if (await db.ExecuteScalarAsync<long>($"SELECT COUNT(*) FROM {table}") is var n and > 0)
+            if (await PeerRevokeStep.TableExistsAsync(db, table, null)
+                && await db.ExecuteScalarAsync<long>($"SELECT COUNT(*) FROM {table}") is var n and > 0)
                 problems.Add(new(table, "*", $"{n} row(s) left"));
 
         var activated = await db.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM tbl_metadata_activation") > 0;

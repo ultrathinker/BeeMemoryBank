@@ -38,6 +38,9 @@ public interface IUserRepository
     /// </summary>
     Task<bool> TryReplacePasswordAsync(int userId, string expectedRole, int? expectedKeySlotId, int? newKeySlotId, string passwordHash, bool setHint, string? passwordHint);
 
+    /// <summary>Records who set the account's password: the person id of an administrator, or empty for the account's own person.</summary>
+    Task SetPasswordSetterAsync(int userId, string setByPersonId) => Task.CompletedTask;
+
     /// <summary>
     /// Clears tbl_user.key_slot_id for any user pointing at slotId. Must be called whenever a
     /// slot row is deleted without a replacement — a dangling key_slot_id makes the user look

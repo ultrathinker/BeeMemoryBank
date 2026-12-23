@@ -47,15 +47,27 @@ public sealed class RelayMaintenance(RelayInboxImporter importer, IRelayInbox in
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(_interval);
-        try
+        var outerFailures = 0;
+        while (!stoppingToken.IsCancellationRequested)
         {
-            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-                await TickAsync(stoppingToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Shutting down.
+            using var timer = new PeriodicTimer(_interval);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    await TickAsync(stoppingToken).ConfigureAwait(false);
+                    outerFailures = 0;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (!await BeeMemoryBank.Core.Services.BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(RelayMaintenance), ex, ++outerFailures, stoppingToken))
+                    break;
+            }
         }
     }
 }

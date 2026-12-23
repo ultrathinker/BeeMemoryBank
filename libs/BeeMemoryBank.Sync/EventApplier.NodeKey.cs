@@ -145,7 +145,7 @@ public partial class EventApplier
     public Task StoreRefreshedEnvelopeAsync(Guid commitEventId, DekRotation.DekEnvelopeAnswer answer) =>
         DekRotation.DekEnvelopeRefresh.StoreAsync(connFactory, commitEventId, answer);
 
-    private sealed record ParsedRotation(Guid NodeId, byte[] Old, byte[] New, long Counter, byte[] NewProof, byte[] OldProof, long Checkpoint,
+    private sealed record ParsedRotation(string? Reason, Guid NodeId, byte[] Old, byte[] New, long Counter, byte[] NewProof, byte[] OldProof, long Checkpoint,
         string OwnEventIds);
 
     /// <summary>Parses and checks the shape and both proofs of a rotation; false with the reason when anything is wrong.</summary>
@@ -193,7 +193,7 @@ public partial class EventApplier
             reason = "own_event_ids is malformed";
             return false;
         }
-        rotation = new ParsedRotation(subject, old, @new, p.Counter, newProof, oldProof, p.CheckpointLamportTs, p.OwnEventIds ?? "");
+        rotation = new ParsedRotation(p.Reason, subject, old, @new, p.Counter, newProof, oldProof, p.CheckpointLamportTs, p.OwnEventIds ?? "");
         reason = "";
         return true;
     }
@@ -205,7 +205,7 @@ public partial class EventApplier
 
         bool rotatedNow;
         using (var conn = connFactory.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             rotatedNow = await ApplyRotationRowsAsync(conn, tx, evt, r);
             tx.Commit();
@@ -233,7 +233,12 @@ public partial class EventApplier
         var sameCounter = history.FirstOrDefault(h => h.Counter == r.Counter);
         if (sameCounter is not null)
         {
-            if (sameCounter.RotationEventId == evt.EventId) return false;   // re-delivery
+            if (sameCounter.RotationEventId == evt.EventId)
+            {
+                // A re-delivery. The row may have come with a snapshot, which carries no reason: the event says it.
+                await NodeKeyHistoryStore.SetReasonAsync(conn, tx, r.NodeId, r.Counter, r.Reason);
+                return false;
+            }
             if (sameCounter.PublicKey.AsSpan().SequenceEqual(r.Old) && !sameCounter.NewPublicKey.AsSpan().SequenceEqual(r.New))
             {
                 // Two valid rotations from the same (old key, counter): somebody else holds the old seed. Refuse the node until a confirm.
@@ -258,6 +263,7 @@ public partial class EventApplier
             new { key = r.New, now = DateTime.UtcNow.ToString("O"), id = Id(r.NodeId) }, tx);
         await NodeKeyHistoryStore.InsertIfAbsentAsync(conn, tx, new NodeKeyHistoryEntry(r.NodeId, r.Counter, r.Old, r.New, evt.LamportTs,
             evt.EventId, r.Checkpoint, r.OwnEventIds, r.OldProof, r.NewProof));
+        await NodeKeyHistoryStore.SetReasonAsync(conn, tx, r.NodeId, r.Counter, r.Reason);
         return true;
     }
 
@@ -316,7 +322,7 @@ public partial class EventApplier
             foreach (var candidate in candidates)
             {
                 if (!Guid.TryParse(candidate, out var id) || id == rotation.EventId || listed.Contains(id)) continue;
-                var stored = await eventLogRepo.GetByIdAsync(candidate);
+                var stored = await eventLogRepo.GetByIdAsync(id);
                 if (stored is null) continue;
                 // A type its author prunes from its own log on its own (a superseded node_state, recovery box material it retired, a plaintext
                 // comment): the rotation lists only what the author still holds, so such an event's absence from the list proves nothing. A
@@ -324,10 +330,24 @@ public partial class EventApplier
                 if (SignedAsThisNode.PrunedOnTheirOwn.Contains(stored.EventType, StringComparer.Ordinal)) continue;
                 if (NodeEventVerifier.SignatureVerifies(r.Old, EventSignature.BuildPayload(stored), stored.Signature)) unacknowledged++;
             }
-            if (unacknowledged == 0) return;
-            await RetiredKeyAttention.RaiseAsync(connFactory, r.NodeId, unacknowledged);
-            logger.LogError("This node accepted {Count} event(s) of node {NodeId} signed by its retired identity key that the node's rotation does not acknowledge; somebody held the old key. Join that node again",
-                unacknowledged, r.NodeId);
+            if (unacknowledged > 0)
+            {
+                await RetiredKeyAttention.RaiseAsync(connFactory, r.NodeId, unacknowledged);
+                logger.LogError("This node accepted {Count} event(s) of node {NodeId} signed by its retired identity key that the node's rotation does not acknowledge; somebody held the old key. Join that node again",
+                    unacknowledged, r.NodeId);
+                return;
+            }
+            // Whoever signs a rotation names its checkpoint. One above everything this node holds of that node leaves the check above nothing to
+            // look at; an honest re-key names a checkpoint under the oldest event it still has, and events travel in order, so that one is here.
+            var skipsEverything = await conn.ExecuteScalarAsync<long>(
+                @"SELECT EXISTS (SELECT 1 FROM tbl_event WHERE node_id = @id COLLATE NOCASE AND lamport_ts <= @cp)
+                     AND NOT EXISTS (SELECT 1 FROM tbl_event WHERE node_id = @id COLLATE NOCASE AND lamport_ts > @cp AND lamport_ts < @rotation)",
+                new { id = Id(r.NodeId), cp = r.Checkpoint, rotation = rotation.LamportTs }) != 0;
+            if (!skipsEverything) return;
+            // Counted as no events: none could be checked.
+            await RetiredKeyAttention.RaiseAsync(connFactory, r.NodeId, 0, onlyIfAbsent: true);
+            logger.LogError("The new identity key of node {NodeId} names a checkpoint above every event of it held here, so nothing could be checked against its old key; compare the node's fingerprint with the one it shows itself",
+                r.NodeId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -349,14 +369,14 @@ public partial class EventApplier
         catch (FormatException) { throw new InvalidDataException($"node_key_confirm {evt.EventId}: the confirmed key is not base64."); }
 
         // The rotation it names must be in this node's log and carry that key and counter: a confirm cannot introduce a key no rotation carried.
-        var rotation = await eventLogRepo.GetByIdAsync(rotationId.ToString("D"));
+        var rotation = await eventLogRepo.GetByIdAsync(rotationId);
         if (rotation is null && !own) throw new NodeKeyConfirmEarlyException(evt.EventId, rotationId);
         if (rotation is null || rotation.EventType != EventTypes.NodeKeyRotated || rotation.NodeId != subject
             || !TryParseRotation(rotation, out var r, out _) || r.Counter != p.Counter || !r.New.AsSpan().SequenceEqual(confirmed))
             throw new InvalidDataException($"node_key_confirm {evt.EventId}: the rotation it names is not in this node's log with that key.");
 
         using var conn = connFactory.CreateConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         // This node's own confirm: logged first, in this transaction.
         if (own) await eventLogRepo.AppendAsync(evt, tx);
         var conflict = await NodeKeyHistoryStore.GetConflictAsync(conn, tx, subject);
@@ -383,6 +403,7 @@ public partial class EventApplier
                 new { id = Id(subject), counter = p.Counter }, tx);
             await NodeKeyHistoryStore.InsertIfAbsentAsync(conn, tx, new NodeKeyHistoryEntry(subject, r.Counter, r.Old, r.New, rotation.LamportTs,
                 rotation.EventId, r.Checkpoint, r.OwnEventIds, r.OldProof, r.NewProof));
+            await NodeKeyHistoryStore.SetReasonAsync(conn, tx, subject, r.Counter, r.Reason);
             await conn.ExecuteAsync(
                 "UPDATE tbl_whitelist SET ed25519_public_key = @key, updated_at = @now WHERE node_id = @id COLLATE NOCASE AND status = 'A'",
                 new { key = confirmed, now = DateTime.UtcNow.ToString("O"), id = Id(subject) }, tx);

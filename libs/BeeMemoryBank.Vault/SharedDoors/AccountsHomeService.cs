@@ -261,9 +261,8 @@ public sealed class AccountsHomeService(
             ActorType = "system",
             ActorName = identity.DisplayName,
         };
-        evt.Signature = NodeIdentityVault.SignWithIdentityOrGetDek(
-            identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-            identity.NodeId, session.GetMasterDek, EventSignature.BuildPayload(evt));
+        evt.Signature = await NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+            identity, nodeRepo, session.GetMasterDek, EventSignature.BuildPayload(evt));
 
         await applier.ApplyOwnAccountsHomeAsync(evt);
         if (targetNodeId == identity.NodeId)
@@ -299,5 +298,68 @@ public sealed class AccountsHomeService(
 
         logger.LogInformation("Set accounts_home to {NodeId} (event {EventId})", targetNodeId, evt.EventId);
         return (await accountsHomeRepo.GetAsync())!;
+    }
+
+    /// <summary>
+    /// Formats the operator message after changing a superadmin password, classifying peers using the
+    /// exact same predicate as <see cref="SuperadminDoorsPublisher"/>: blind copies and self are
+    /// excluded from shared full nodes, and automatic publishing requires every shared full node to
+    /// advertise <see cref="MetadataCapabilities.SharedDoorsV1"/>.
+    /// </summary>
+    public static string FormatPasswordChangeMessage(
+        IReadOnlyList<WhitelistEntry> peers,
+        bool isAccountsHome,
+        Guid selfNodeId,
+        bool includeEvictionNote = true,
+        bool publisherCanRunNow = true)
+    {
+        var fullPeers = peers
+            .Where(p => !BlindNodeId.IsBlind(p.NodeId) && p.NodeId != selfNodeId)
+            .ToList();
+
+        var sharedFullPeers = isAccountsHome
+            ? fullPeers.Where(p => OwnershipKinds.NormalizeOrNull(p.Ownership) == OwnershipKinds.Shared).ToList()
+            : [];
+        var sharedIds = sharedFullPeers.Select(p => p.NodeId).ToHashSet();
+        var otherFullPeers = fullPeers.Where(p => !sharedIds.Contains(p.NodeId)).ToList();
+
+        var missingCap = sharedFullPeers
+            .Where(p => !MetadataCapabilities.HasSharedDoorsV1(MetadataCapabilities.Parse(p.LastCapabilities)))
+            .ToList();
+
+        string core;
+        if (fullPeers.Count == 0)
+        {
+            core = "Master password changed.";
+        }
+        else if (isAccountsHome && sharedFullPeers.Count > 0 && missingCap.Count == 0 && !publisherCanRunNow)
+        {
+            core = $"Master password changed. This command does not publish the updated accounts list itself; " +
+                   $"a running unlocked accounts node picks it up on its next cycle (or on its next unlock) and publishes it, " +
+                   $"so until then {sharedFullPeers.Count} shared server(s) still accept the OLD password.";
+            if (otherFullPeers.Count > 0)
+                core += $" {otherFullPeers.Count} other node(s) still accept the OLD password, including at their own join endpoint — change it on each of them as well.";
+        }
+        else if (isAccountsHome && sharedFullPeers.Count > 0 && missingCap.Count == 0)
+        {
+            core = $"Master password changed. {sharedFullPeers.Count} shared server(s) follow automatically once they receive the updated accounts list.";
+            if (otherFullPeers.Count > 0)
+                core += $" {otherFullPeers.Count} other node(s) still accept the OLD password, including at their own join endpoint — change it on each of them as well.";
+        }
+        else if (isAccountsHome && sharedFullPeers.Count > 0)
+        {
+            var names = string.Join(", ", missingCap.Select(p => p.DisplayName));
+            core = $"Master password changed on this node only. Automatic update of shared servers is paused because {missingCap.Count} shared server(s) need an update first ({names}).";
+            core += $" {fullPeers.Count} other node(s) still accept the OLD password, including at their own join endpoint — update the older shared server(s) or change it on each node manually.";
+        }
+        else
+        {
+            core = $"Master password changed on this node only. {fullPeers.Count} other node(s) still accept the OLD password, including at their own join endpoint — change it on each of them as well.";
+        }
+
+        if (includeEvictionNote && fullPeers.Count > 0)
+            core += " Note that changing the password does not evict a node that already holds the master key: that needs revoking the peer and rotating the DEK.";
+
+        return core;
     }
 }

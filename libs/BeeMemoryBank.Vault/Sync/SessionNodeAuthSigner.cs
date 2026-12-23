@@ -12,14 +12,15 @@ namespace BeeMemoryBank.Sync;
 /// fetched lazily (throws if the session is locked). For v=2 rows (a blind node, which never has
 /// the DEK) the seed comes from <paramref name="externalKey"/>, registered only in the blind role.
 /// </summary>
-public sealed class SessionNodeAuthSigner(SessionService session, IExternalNodeKey? externalKey = null) : INodeAuthSigner
+public sealed class SessionNodeAuthSigner(
+    SessionService session,
+    IExternalNodeKey? externalKey = null,
+    INodeIdentityRepository? nodeRepo = null) : INodeAuthSigner
 {
     public byte[] SignChallenge(NodeIdentity identity, byte[] challengePayload) =>
-        NodeIdentityVault.SignWithIdentityOrGetDek(
-            identity.Ed25519PrivateKey,
-            identity.Ed25519PrivateKeyIV,
-            identity.Ed25519PrivateKeyV,
-            identity.NodeId,
+        NodeIdentityVault.SignWithIdentityOrGetDekRetry(
+            identity,
+            nodeRepo is null ? null : () => nodeRepo.GetAsync().GetAwaiter().GetResult(),
             session.GetMasterDek,
             externalKey is null ? null : externalKey.ReadSeed,
             challengePayload);

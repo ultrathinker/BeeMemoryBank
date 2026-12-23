@@ -1,3 +1,5 @@
+using BeeMemoryBank.Core.Exceptions;
+using BeeMemoryBank.Core.Models;
 using System.Text.RegularExpressions;
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Services;
@@ -25,6 +27,9 @@ public partial class ArticleEditPage : ContentPage
     // article is protected (which would otherwise wipe the BMBENC1 body via the plaintext path).
     // New articles never call LoadAsync, so they start ready.
     private bool _loaded = true;
+    // The article as the editor read it: the save is based on this version, and sends the folder only when it was changed.
+    private string? _loadedVersion;
+    private string? _loadedPath;
 
     private readonly List<string> _tags = [];
     private string _initialSnapshot = "";
@@ -250,6 +255,9 @@ public partial class ArticleEditPage : ContentPage
         _editPassphrase = null;
         _protectedBlobForEdit = null;
         _protectionHint = null;
+        _loadedVersion = null;
+        _loadedPath = null;
+        var read = false;
 
         try
         {
@@ -258,7 +266,13 @@ public partial class ArticleEditPage : ContentPage
             var conceptTagSvc = scope.ServiceProvider.GetRequiredService<ConceptTagService>();
 
             var article = await articleSvc.GetMetadataAsync(id);
-            if (article == null) return;
+            if (article == null)
+            {
+                ShowError(AppStrings.Get("ArticleNotFound"));
+                return;
+            }
+            _loadedVersion = ArticleVersionToken.Of(article);
+            _loadedPath = article.TreePath;
 
             TitleEntry.Text = article.Title;
             PathLabel.Text = article.TreePath;
@@ -270,6 +284,7 @@ public partial class ArticleEditPage : ContentPage
             RebuildTagChips();
 
             var content = await articleSvc.GetContentAsync(id);
+            read = true;
 
             if (article.Protected)
             {
@@ -307,7 +322,9 @@ public partial class ArticleEditPage : ContentPage
         }
         finally
         {
-            _loaded = true; // protected state is now known — Save is safe
+            // Only an article whose text and tags were read may be saved: an empty editor, saved, would replace them.
+            _loaded = read;
+            if (!read) ContentEditorShell.IsVisible = false;
             LoadingIndicator.IsRunning = false;
             LoadingIndicator.IsVisible = false;
             TakeSnapshot();
@@ -359,60 +376,67 @@ public partial class ArticleEditPage : ContentPage
             if (_articleId.HasValue)
             {
                 var id = _articleId.Value;
+                var hint = string.IsNullOrWhiteSpace(ProtectHintEntry.Text) ? null : ProtectHintEntry.Text.Trim();
+                var oldPass = _editPassphrase;
+                var change = ProtectionChange.Keep;
+                string? newPass = null;
                 if (_isProtectedArticle)
                 {
-                    if (_editPassphrase == null) { ShowProtectError(AppStrings.Get("UnlockFirst")); return; }
+                    if (oldPass == null) { ShowProtectError(AppStrings.Get("UnlockFirst")); return; }
 
                     if (ProtectSwitch.IsToggled)
                     {
-                        var newPass = ProtectPassEntry.Text ?? "";
-                        var repeat = ProtectPass2Entry.Text ?? "";
-                        var hint = string.IsNullOrWhiteSpace(ProtectHintEntry.Text) ? null : ProtectHintEntry.Text.Trim();
-                        if (newPass.Length < 4) { ShowProtectError(AppStrings.Get("PasswordTooShort")); return; }
-                        if (newPass != repeat) { ShowProtectError(AppStrings.Get("PasswordMismatch")); return; }
-
-                        if (newPass != _editPassphrase)
-                        {
-                            // A new passphrase: the core re-wraps the body and the hint; the comments
-                            // sealed under the old one are re-sealed under the new one too.
-                            await articleSvc.ChangePassphraseAsync(id, _editPassphrase, newPass, hint);
-                            await commentSvc.ReprotectAsync(id, _editPassphrase, newPass);
-                            _editPassphrase = newPass;
-                            _services.GetService<MobileUnlockHolder>()?.Clear();
-                        }
-                        // Re-wrap the new body under the passphrase (verifies it first).
-                        await articleSvc.UpdateProtectedContentAsync(id, content, _editPassphrase);
-                        // Metadata + tags + hint only (no body — keeps it protected).
-                        await articleSvc.UpdateAsync(id, title, path, conceptTags, null, hint, updateHint: true);
+                        var typed = ProtectPassEntry.Text ?? "";
+                        if (typed.Length < 4) { ShowProtectError(AppStrings.Get("PasswordTooShort")); return; }
+                        if (typed != (ProtectPass2Entry.Text ?? "")) { ShowProtectError(AppStrings.Get("PasswordMismatch")); return; }
+                        if (typed != oldPass) { change = ProtectionChange.ChangePassphrase; newPass = typed; }
                     }
-                    else
-                    {
-                        // The switch turned off: take the protection off the body and the comments.
-                        await articleSvc.UnprotectAsync(id, _editPassphrase);
-                        await commentSvc.ReprotectAsync(id, _editPassphrase, null);
-                        await articleSvc.UpdateAsync(id, title, path, conceptTags, content);
-                        _isProtectedArticle = false;
-                        _editPassphrase = null;
-                        _services.GetService<MobileUnlockHolder>()?.Clear();
-                    }
+                    else change = ProtectionChange.Disable; // the switch turned off
                 }
                 else if (ProtectSwitch.IsToggled)
                 {
-                    // A plain article gains a password: save the text, then seal it (and the comments).
-                    var pass = ProtectPassEntry.Text ?? "";
-                    var repeat = ProtectPass2Entry.Text ?? "";
-                    var hint = string.IsNullOrWhiteSpace(ProtectHintEntry.Text) ? null : ProtectHintEntry.Text.Trim();
-                    if (pass.Length < 4) { ShowProtectError(AppStrings.Get("PasswordTooShort")); return; }
-                    if (pass != repeat) { ShowProtectError(AppStrings.Get("PasswordMismatch")); return; }
+                    var typed = ProtectPassEntry.Text ?? "";
+                    if (typed.Length < 4) { ShowProtectError(AppStrings.Get("PasswordTooShort")); return; }
+                    if (typed != (ProtectPass2Entry.Text ?? "")) { ShowProtectError(AppStrings.Get("PasswordMismatch")); return; }
+                    change = ProtectionChange.Enable;
+                    newPass = typed;
+                }
 
-                    await articleSvc.UpdateAsync(id, title, path, conceptTags, content);
-                    await articleSvc.ProtectAsync(id, pass, hint);
-                    await commentSvc.ReprotectAsync(id, null, pass);
-                }
-                else
+                var save = new ArticleSave
                 {
-                    await articleSvc.UpdateAsync(id, title, path, conceptTags, content);
+                    Title = title,
+                    TreePath = path == _loadedPath ? null : path,
+                    Tags = conceptTags,
+                    Content = content,
+                    Protection = change,
+                    Passphrase = _isProtectedArticle ? oldPass : null,
+                    NewPassphrase = newPass,
+                    ProtectionHint = hint,
+                    UpdateHint = change != ProtectionChange.Disable && ProtectSwitch.IsToggled,
+                    ExpectedVersion = _loadedVersion
+                };
+
+                // One scope for the save (ONE write: text, title, folder, tags, protection) and the comments sealed with it.
+                using var authoring = await articleSvc.BeginAuthoringAsync();
+                try
+                {
+                    await articleSvc.SaveAsync(id, save);
                 }
+                catch (VersionConflictException conflict)
+                {
+                    // Changed elsewhere meanwhile: a question, never a silent overwrite. Cancel keeps the editor as it is.
+                    if (!await AppDialog.ConfirmAsync(this, AppStrings.Get("ChangedElsewhereTitle"), AppStrings.Get("ChangedElsewhereDesc"),
+                            AppStrings.Get("SaveMine"), AppStrings.Get("Cancel")))
+                        return;
+                    await articleSvc.SaveAsync(id, save with { ExpectedVersion = conflict.CurrentVersion });
+                }
+
+                if (change == ProtectionChange.Enable) await commentSvc.ReprotectAsync(id, null, newPass);
+                if (change == ProtectionChange.ChangePassphrase) await commentSvc.ReprotectAsync(id, oldPass, newPass);
+                if (change == ProtectionChange.Disable) await commentSvc.ReprotectAsync(id, oldPass, null);
+                if (change is ProtectionChange.ChangePassphrase or ProtectionChange.Disable)
+                    _services.GetService<MobileUnlockHolder>()?.Clear();
+
                 LeaveConfirmed = true;
                 await Shell.Current.GoToAsync($"..?created={id}");
             }

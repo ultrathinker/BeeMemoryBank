@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using BeeMemoryBank.Api.Services;
 using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Media;
 using BeeMemoryBank.Storage;
@@ -27,6 +28,7 @@ public class ZipExportServiceTests : IAsyncLifetime
     private ConceptTagService _conceptTagService = null!;
     private ZipExportService _exportService = null!;
     private MediaService _mediaService = null!;
+    private string _dataDir = null!;
 
     public async Task InitializeAsync()
     {
@@ -64,7 +66,9 @@ public class ZipExportServiceTests : IAsyncLifetime
             new NullLamportClock(), new NullEventLogger(), mediaRepo, _folderRepo,
             versionRepo, new NullActorProvider(), _conceptTagService, _factory);
 
-        _exportService = new ZipExportService(_articleService, _mediaService, _conceptTagService, _folderRepo, scopeHolder);
+        _dataDir = Path.Combine(Path.GetTempPath(), $"bmb_zipexport_data_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_dataDir);
+        _exportService = new ZipExportService(_articleService, _mediaService, _conceptTagService, _folderRepo, scopeHolder, _dataDir);
 
         await initService.InitializeAsync("admin", "TestNode", "password");
         await _session.UnlockAsync("password");
@@ -74,6 +78,7 @@ public class ZipExportServiceTests : IAsyncLifetime
     {
         _session.Lock();
         _factory.Dispose();
+        try { if (Directory.Exists(_dataDir)) Directory.Delete(_dataDir, recursive: true); } catch { /* best-effort */ }
         return Task.CompletedTask;
     }
 
@@ -283,6 +288,34 @@ public class ZipExportServiceTests : IAsyncLifetime
         }
         finally
         {
+            File.Delete(zipPath);
+        }
+    }
+
+    [Fact]
+    public async Task ExportArticle_AndExportFolder_WriteOwnerOnlyFilesInDataTmp()
+    {
+        var article = await _articleService.CreateAsync("Secret Export", "/Root", [], "plaintext secret body");
+        var expectedDir = Path.GetFullPath(SnapshotStaging.DirIn(_dataDir));
+        var sharedTempDir = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "bmb-downloads"));
+
+        var (mdPath, _) = await _exportService.ExportArticleAsync(article.Id, withImages: false, CancellationToken.None);
+        var (zipPath, _) = await _exportService.ExportFolderAsync("/Root", withImages: false, CancellationToken.None);
+        try
+        {
+            foreach (var path in new[] { mdPath, zipPath })
+            {
+                Path.GetFullPath(path).Should().NotStartWith(sharedTempDir);
+                Path.GetDirectoryName(Path.GetFullPath(path)).Should().Be(expectedDir,
+                    "exports contain plaintext article text and must be written into the node's owner-only data/tmp folder");
+                OwnerOnlyFile.IsOwnerOnly(path).Should().BeTrue();
+                if (!OperatingSystem.IsWindows())
+                    File.GetUnixFileMode(path).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+        }
+        finally
+        {
+            File.Delete(mdPath);
             File.Delete(zipPath);
         }
     }

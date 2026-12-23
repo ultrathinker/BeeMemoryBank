@@ -42,20 +42,21 @@ public sealed class ChatDbConnectionFactory : ISealableConnections, IDisposable
         // Opened here only for a plain file, as before. A sealed node's keep-alive lives for one open generation: it is opened by the first
         // connection of the generation and disposed at close (spec 7.2). A file that is encrypted although no key source was given (the
         // registration in ApiServices.cs builds this factory before the sealed-vault services replace it) is left alone, not opened.
-        if (!IsKeyed && !LooksSealed(dbPath)) EnsureKeepAlive();
+        if (!IsKeyed && CanOpenUnkeyed(dbPath)) EnsureKeepAlive();
     }
 
     private bool IsKeyed => _keys is { } keys && keys.Mode != VaultStoreMode.Plain;
 
-    private static bool LooksSealed(string path)
+    /// <summary>A new or plain file. A file that cannot be read now is not opened either: its first connection opens it.</summary>
+    private static bool CanOpenUnkeyed(string path)
     {
         try
         {
-            return new FileInfo(path) is { Exists: true, Length: > 0 } && !VaultStoreFiles.HasSqliteMagic(path);
+            return new FileInfo(path) is not { Exists: true, Length: > 0 } || VaultStoreFiles.HasSqliteMagic(path);
         }
         catch (IOException)
         {
-            return true;
+            return false;
         }
     }
 

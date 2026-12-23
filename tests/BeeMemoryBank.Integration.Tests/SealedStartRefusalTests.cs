@@ -104,6 +104,7 @@ public sealed class SealedStartRefusalTests(SealedNodeTemplate template) : IClas
         var healthy = await client2.GetAsync("/health");
         healthy.StatusCode.Should().Be(HttpStatusCode.OK);
         (await started.LoginAsync(client2, SealedNodeTemplate.Password)).EnsureSuccessStatusCode();
+        await started.Session.PostUnlockCatchUp;
         started.Gate.State.Should().Be(VaultState.Open);
         File.Delete(away);
     }

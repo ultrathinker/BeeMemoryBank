@@ -162,6 +162,18 @@ public sealed class NodeStateAnnouncer(
         var nodeRepo = sp.GetRequiredService<INodeIdentityRepository>();
         if (await nodeRepo.GetAsync() is not { } identity) return false;
 
+        // Out-of-process account changes (e.g. a CLI password reset) cannot trigger the publisher directly;
+        // check the doors list digest on the regular cycle so shared servers receive the update automatically.
+        if (sp.GetService<ISuperadminDoorsNotifier>() is { } doorsNotifier)
+        {
+            try { await doorsNotifier.NotifyChangedAsync(immediate: true, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Checking superadmin doors list for publication failed; retrying on the next cycle");
+            }
+        }
+
         var publisher = sp.GetRequiredService<NodeStatePublisher>();
         var draft = await publisher.BuildDraftAsync(ct);
         if (draft is null) return false;

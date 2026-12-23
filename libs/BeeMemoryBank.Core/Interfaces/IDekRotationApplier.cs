@@ -22,6 +22,12 @@ public interface IDekRotationApplier
     Task RetryPendingAutoAcceptsAsync();
 
     /// <summary>
+    /// Tries once more the rotations of other nodes recorded as failed (an older release recorded temporary failures as final, and nothing
+    /// retried them). Called once after every successful unlock. A host that re-wraps nothing has none.
+    /// </summary>
+    Task RetryFailedAutoAcceptsAsync() => Task.CompletedTask;
+
+    /// <summary>
     /// Finishes a rotation this node started and could not finish at once (its new metadata key was not published yet, or the process
     /// ended after the DEK commit): the completion audit, the <c>Completed</c> step and the post-rotation compaction, from the durable
     /// record the rotation's own transaction wrote. Called after the publication has been retried at every unlock; the applier also

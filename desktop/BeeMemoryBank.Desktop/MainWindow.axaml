@@ -54,10 +54,11 @@
                       Stretch="Uniform"
                       HorizontalAlignment="Center"/>
                 
-                <TextBlock Text="Startup Failed" 
-                           FontSize="24" 
-                           FontWeight="Bold" 
-                           Foreground="#EF4444" 
+                <TextBlock Name="ErrorTitle"
+                           Text="Startup Failed"
+                           FontSize="24"
+                           FontWeight="Bold"
+                           Foreground="#EF4444"
                            HorizontalAlignment="Center"/>
                 
                 <TextBlock Name="ErrorText" 
@@ -68,7 +69,8 @@
                            TextAlignment="Center"
                            HorizontalAlignment="Center"/>
 
-                <Button Content="Retry Startup" 
+                <Button Name="RetryButton"
+                        Content="Retry Startup"
                         Click="OnRetryClick" 
                         Padding="16,10"
                         Classes="accent"

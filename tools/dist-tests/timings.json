@@ -1,0 +1,3527 @@
+{
+"_comment": "Seed durations per test class (seconds of wall time in its shard, normalised to a fast machine). dist_tests.py writes newer ones next to its runs and prefers them.",
+"classes": {
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.BmbPathsTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.FileIdentityTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.InstanceGuardTests": {
+"secs": 0.17
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.LegacyDataRescueTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.LinkEntryTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.LinkGateEntryPointTests": {
+"secs": 0.46
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.LinkGateTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.PathComparisonTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.PlainCopyScanTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.PlainVaultCopyScannerTests": {
+"secs": 3.49
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.SealIntentBindingTests": {
+"secs": 0.48
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.SealIntentTests": {
+"secs": 0.16
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.SealSwapResolverTests": {
+"secs": 1.44
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.SecureFileWipeTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.SourcePathsGuardTests": {
+"secs": 0.09
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.VaultFilesSealedTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.VaultFilesTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.AppPaths.Tests.VaultStoreProbeAgreementTests": {
+"secs": 4.49
+},
+"BeeMemoryBank.AppPaths.Tests|BeeMemoryBank.TestSupport.MetadataCanariesRescanTests": {
+"secs": 1.94
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.AccountRigFingerprintTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountCrashTests": {
+"secs": 12.3
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountFailureTextTests": {
+"secs": 7.94
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountHardeningTests": {
+"secs": 2.56
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountHostTests": {
+"secs": 5.79
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountIsolationTests": {
+"secs": 1.8
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountNamesTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountRegistryTests": {
+"secs": 0.38
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountRemovalTests": {
+"secs": 4.36
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountRepairTests": {
+"secs": 4.59
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountViewsTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAccountsFix3Tests": {
+"secs": 4.12
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindActivityTests": {
+"secs": 0.32
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAppControllerBehaviorTests": {
+"secs": 10.95
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAppControllerTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAppCoreEnvelopeOpenerTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAppCoreFormat2CompositionTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAppCoreRelayTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindAppCoreStepABoundaryTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindDeviceGateFix3Tests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindDeviceSchedulerTests": {
+"secs": 3.17
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindFailureTextRuleTests": {
+"secs": 0.17
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindFailureTextTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindHomeViewTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindHostShutdownFix3Tests": {
+"secs": 3.11
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindHubKeyFollowTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationClockTests": {
+"secs": 2.13
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationCrashTests": {
+"secs": 4.37
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationFlowTests": {
+"secs": 6.41
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationGateTests": {
+"secs": 4.95
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationPartsTests": {
+"secs": 0.74
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationPreviewTests": {
+"secs": 1.44
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationRevocationTests": {
+"secs": 5.58
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationSecretTests": {
+"secs": 2.41
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindInvitationSignatureTests": {
+"secs": 1.71
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindJobWaitTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindKeystoreBlobLayoutTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindLimitGuardTests": {
+"secs": 0.37
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindLimitsFix2HostTests": {
+"secs": 0.48
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindLimitsFix2Tests": {
+"secs": 3.59
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindLimitsFix3AccountTests": {
+"secs": 0.85
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindLimitsFix3HostTests": {
+"secs": 0.4
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindLimitsFlowTests": {
+"secs": 3.87
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindMeteringTests": {
+"secs": 0.19
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindRunReportReasonTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindSingleRunTests": {
+"secs": 0.23
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindSourceRefusalTests": {
+"secs": 6.68
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindStoreStatsTests": {
+"secs": 0.22
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindStoredLineProvenanceTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindUsageLedgerTests": {
+"secs": 0.6
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.BlindWordingTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.FileStateStoreContractTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.HubChannelsTests": {
+"secs": 14.98
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.InMemorySecretStoreContractTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.InMemoryStateStoreContractTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.Blind.AppCore.Tests.NodeEndpointsOnACopyTests": {
+"secs": 1.85
+},
+"BeeMemoryBank.Blind.AppCore.Tests|BeeMemoryBank.TestSupport.MetadataCanariesRescanTests": {
+"secs": 4.77
+},
+"BeeMemoryBank.BlindConsole.Tests|BeeMemoryBank.BlindConsole.Tests.BlindConsoleTests": {
+"secs": 0.7
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.AtDirectoryPathsTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.AutostartIsEnabledTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.AutostartTests": {
+"secs": 0.12
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.GlobalBlockLayoutTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.HostServicesTests": {
+"secs": 0.73
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.KeyStoreUnavailableTests": {
+"secs": 0.51
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.KeychainMacTests": {
+"secs": 0.59
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.LaunchAgentMacTests": {
+"secs": 0.25
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.LaunchAgentPlistTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.MacOsAccountNamesTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.MacOsBoundaryTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.MacOsDeviceConditionsTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.MacOsKeychainFailureTextTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.MacOsSeamsTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.MacOsSecretStoreContractTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.MacOsStateStoreContractTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.MacOsUpgradeRehearsalTests": {
+"secs": 0.63
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.PathsTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.ProcessRunnerMacTests": {
+"secs": 2.52
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.SecretStoreTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.SingleInstanceTests": {
+"secs": 0.99
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.StateStoreEraseTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.StateStoreRecoveryTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.StateStoreTests": {
+"secs": 0.56
+},
+"BeeMemoryBank.BlindDesktop.MacOS.Tests|BeeMemoryBank.BlindDesktop.MacOS.Tests.StateStoreWipeTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AccountDetailViewModelTests": {
+"secs": 0.26
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AccountNotificationsTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AccountPanelBusyTests": {
+"secs": 0.68
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AccountPanelStoreTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AccountPanelViewModelTests": {
+"secs": 0.5
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AccountWorkRequestsTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AccountsTooltipTests": {
+"secs": 0.2
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AddAccountViewModelTests": {
+"secs": 0.14
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.AppBoundaryTests": {
+"secs": 10.83
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.BlindTimerSchedulerTests": {
+"secs": 0.84
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.ChildProcessTests": {
+"secs": 12.68
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.DiagnosticTextTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.FailureTextOnScreensTests": {
+"secs": 0.8
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.HeadlessSelfCheckTests": {
+"secs": 8.46
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.HostLifecycleTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.HostOptionsTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.HubChannelsTests": {
+"secs": 1.26
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.MacOs.MacOsDesktopPlatformTests": {
+"secs": 0.16
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.MainViewModelBusyTests": {
+"secs": 0.12
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.MainViewModelStoreTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.MainViewModelTests": {
+"secs": 1.28
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.ProgramStartupTests": {
+"secs": 1.19
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.ScreenTextGuardTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.SelfCheckFolderTests": {
+"secs": 0.3
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.TrayIconTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.BlindDesktop.Tests|BeeMemoryBank.BlindDesktop.Tests.TrayNotificationsTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosAccountStorageTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosAccountsLinesTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosBackgroundRequestTextTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosBackgroundRoundsTests": {
+"secs": 0.98
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosBlindStateStoreFactoryContractTests": {
+"secs": 0.29
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosBoundaryTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosBusyRouteCanaryTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosDeviceConditionsTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosFixRound1Tests": {
+"secs": 3.88
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosFixRound2Tests": {
+"secs": 1.26
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosKeychainSecretStoreFactoryContractTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosKeychainSecretStoreTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosLifecycleTests": {
+"secs": 0.69
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosLinksTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosPageRouteGuardTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosPlistTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosRuntimeTests": {
+"secs": 4.32
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosScreenLinesTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.IosSilenceTests": {
+"secs": 0.18
+},
+"BeeMemoryBank.BlindIos.Tests|BeeMemoryBank.BlindIos.Tests.SilenceReconcilerTests": {
+"secs": 1.21
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.AppBoundaryTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindAndroidLifecycleSourceTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindBackupExportTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindBackupKeyLostTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindBackupWiringTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindBusyRouteCanaryTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindDeviceConditionsProbeTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindHeadCompositionTests": {
+"secs": 3.11
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindHeadFix1SourceTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindHeadNamingTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindInviteInputTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindInviteLinksTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindKeystoreNodeAuthSignerTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindManifestTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindManualBackupTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindMobileLogicTests": {
+"secs": 3.79
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindNotificationTextTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindPageSentencesTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindPhoneResetTests": {
+"secs": 1.54
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindPinRefusalLogTests": {
+"secs": 0.2
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindPublicCaTrustTests": {
+"secs": 0.91
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindQrScannerSwitchTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindRunReportTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindStartupGateTests": {
+"secs": 0.36
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindStartupTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindTrimmingTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BlindWorkPlanTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BoundaryScannerTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.BuildMobileWorkflowTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.ForbiddenReferencesTests": {
+"secs": 0.09
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.KeystoreSecretStoreContractTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.NativeSqliteAssetsTests": {
+"secs": 5.69
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.OrdinaryAppHasNoBlindCodeTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.BlindMobile.Tests|BeeMemoryBank.BlindMobile.Tests.PreferencesStateStoreContractTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindBodyLimitsTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindBoundaryTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindDoorRound2Tests": {
+"secs": 0.48
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindDoorRound3Tests": {
+"secs": 1.21
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindJoinNodeTests": {
+"secs": 51.42
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindJoinRepairTests": {
+"secs": 41.24
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindLinkedSetTests": {
+"secs": 0.53
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindMeteredEndpointMetadataTests": {
+"secs": 0.53
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindMeteredRouteHookTests": {
+"secs": 0.82
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindMigrationLedgerTests": {
+"secs": 0.21
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindNodeBaselineTests": {
+"secs": 0.42
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindNodeCompositionTests": {
+"secs": 0.38
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindNodeEnvelopeOpenerTests": {
+"secs": 0.79
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindNodeFormat2CompositionTests": {
+"secs": 1.3
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindSeedRound2Tests": {
+"secs": 4.2
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindSeedSweepTimerTests": {
+"secs": 1.44
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindServerLimitsTests": {
+"secs": 8.84
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindStagingCapTests": {
+"secs": 1.98
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.BlindNode.Tests.BlindUsageAdmissionTests": {
+"secs": 0.58
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindBackupEndpointsTests": {
+"secs": 56.55
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindBackupScheduleTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindConsoleAuthTests": {
+"secs": 12.74
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindConsoleLockoutTests": {
+"secs": 6.08
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindCpuModeTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindDockerPackagingTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindInlineApplyTests": {
+"secs": 0.48
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindJobManagerTests": {
+"secs": 0.39
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindPairingStatusTests": {
+"secs": 0.6
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindPasswordChangeSettingsFailureTests": {
+"secs": 4.65
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindPathsTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindPhonePullClientTests": {
+"secs": 3.69
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindPhoneReplicaClientTests": {
+"secs": 23.64
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindPhoneReplicaVerificationTests": {
+"secs": 8.53
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindPhoneVerifiedPackageTests": {
+"secs": 6.26
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindProtocolBoundaryTests": {
+"secs": 1.84
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindReplicaResumeEndpointTests": {
+"secs": 18.73
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindReplicaSignatureTests": {
+"secs": 0.72
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindResticDefaultPasswordTests": {
+"secs": 30.47
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindResticPasswordGuardTests": {
+"secs": 6.7
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindRestoreEndpointsTests": {
+"secs": 25.57
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindRouteGateTests": {
+"secs": 0.67
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindRouteMatrixTests": {
+"secs": 1.0
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindSeedCutoverFileTests": {
+"secs": 0.09
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindServingTests": {
+"secs": 2.34
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindStartupTests": {
+"secs": 43.66
+},
+"BeeMemoryBank.BlindNode.Tests|BeeMemoryBank.Integration.Tests.BlindWipeEndpointsTests": {
+"secs": 21.08
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.AgentCommandSealedTests": {
+"secs": 6.48
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.BlindCliTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.BlindInviteCliOwnershipTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.BlindJoinCliTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.CliTests": {
+"secs": 8.64
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.CliVaultGateTests": {
+"secs": 0.42
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.InitSealedTests": {
+"secs": 12.07
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandAbortTests": {
+"secs": 25.17
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandActivatedHostTests": {
+"secs": 3.34
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandAuthorityTests": {
+"secs": 1.52
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandCodeTests": {
+"secs": 21.71
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandOwnershipTests": {
+"secs": 1.58
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandPeerTlsTests": {
+"secs": 1.79
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandRedirectTests": {
+"secs": 19.56
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandSlowHostTests": {
+"secs": 5.46
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.JoinCommandSnapshotTests": {
+"secs": 6.34
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.OffboardingCommandTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.PasswordInputTests": {
+"secs": 9.73
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.SealIntentCliTests": {
+"secs": 3.46
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.SealedCliTests": {
+"secs": 24.9
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.SealedSnapshotCommandStagingTests": {
+"secs": 0.22
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.SharedDoorsCliTests": {
+"secs": 6.71
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.SnapshotCommandArchiveCleanupTests": {
+"secs": 0.52
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.SnapshotCommandSealedTests": {
+"secs": 1.63
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.Cli.Tests.UserResetPasswordCommandTests": {
+"secs": 24.39
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.TestSupport.MetadataCanariesRescanTests": {
+"secs": 1.83
+},
+"BeeMemoryBank.Cli.Tests|BeeMemoryBank.TestSupport.PortBindingTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.AclSqlPredicateEquivalenceTests": {
+"secs": 0.66
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.AndroidBackupRestoreTests": {
+"secs": 0.23
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ArticleChunkerTests": {
+"secs": 0.69
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ArticleDiffServiceTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ArticleTests": {
+"secs": 10.69
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ArticleTransactionalityTests": {
+"secs": 7.48
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ArticleWriteLockTests": {
+"secs": 0.82
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.BeeImportServiceTests": {
+"secs": 13.66
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.BlindInvitationTests": {
+"secs": 2.26
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.BlindNodeIdTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.BlindPhoneBackupBodyTests": {
+"secs": 0.09
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.BlindPhoneCodesTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.BlindPhoneEnrollmentTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.BlindPhoneServicesTests": {
+"secs": 1.36
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.BlindTrustTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.CallerScopeFingerprintTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.CallerScopeTests": {
+"secs": 1.52
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.CaseVariantFolderSubtreeTests": {
+"secs": 4.27
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.CertificateKeyStorageFlagsMacTests": {
+"secs": 1.97
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.CertificateKeyStorageFlagsTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ChunkedContainerTests": {
+"secs": 1.23
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ChunkedSemanticSearchRecallTests": {
+"secs": 7.34
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.CommentCreateCallSiteGuardTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.CommentFramingTests": {
+"secs": 2.46
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ConceptTagServiceTests": {
+"secs": 5.92
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ConcurrentArticleWriteTests": {
+"secs": 4.14
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.DatabaseKeyCryptoTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.DockerImageModelPinTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.DockerPublishWorkflowTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.EmbeddingDependencyInjectionTests": {
+"secs": 4.76
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.EmbeddingVectorCacheInvalidationTests": {
+"secs": 2.87
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ExceptionTextSitesInventoryTests": {
+"secs": 0.65
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.FirewallServiceTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.FolderAccessRoleResolutionTests": {
+"secs": 1.77
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.FolderAccessServiceTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.FolderDeleteAclTests": {
+"secs": 4.48
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.FolderPathCanonicalizationTests": {
+"secs": 9.18
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.FolderRemoteMirrorGuardAclTests": {
+"secs": 0.65
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.FolderVivificationAclTests": {
+"secs": 6.77
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.HardDeleteServiceTests": {
+"secs": 1.68
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.HybridSearchServiceTests": {
+"secs": 8.28
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.InMemoryUserSecretStoreContractTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.InMemoryUserSecretStoreTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.InfrastructureBoundaryTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.InitializationTests": {
+"secs": 1.17
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.InlineScriptSyntaxGuardTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Int8QuantizerTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.IosWorkflowTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.JoinAuthorityTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.JoinCodeTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.JoinSnapshotCipherTests": {
+"secs": 0.38
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.KeyManagementTests": {
+"secs": 13.72
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.KeyOperationLockTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.KeychainConcurrencyObservationTests": {
+"secs": 85.74
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.KeychainStoreOverAFakeBackendContractTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.KeychainStoreOverAThrowawayKeychainContractTests": {
+"secs": 55.56
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.LegacyVaultUpgradeTests": {
+"secs": 30.97
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.LocalCaOnTheMacKeychainTests": {
+"secs": 22.74
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.LocalCaPublicCertificateTests": {
+"secs": 14.83
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.LocalCaServiceTests": {
+"secs": 7.19
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.LocalCaStableLeafKeyTests": {
+"secs": 25.44
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.MacOsKeychainUserSecretStoreMacTests": {
+"secs": 11.51
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.MacOsKeychainUserSecretStoreTests": {
+"secs": 0.19
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Mdns.MdnsAnnouncerGateTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Mdns.MdnsParsingTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Mdns.MdnsPeerSightingTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Mdns.MdnsRoundTripTests": {
+"secs": 1.15
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Mdns.MdnsServiceLifetimeTests": {
+"secs": 0.24
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.MediaServiceImageTests": {
+"secs": 6.7
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ModelManagerTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.NetworkFailureTextArchitectureTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ObsidianImportServiceTests": {
+"secs": 11.18
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.OnnxEmbeddingGeneratorTests": {
+"secs": 1.87
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.OsAutoUnlockOnTheMacKeychainTests": {
+"secs": 8.48
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.OsAutoUnlockServiceTests": {
+"secs": 13.82
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.OwnerOnlyFileTests": {
+"secs": 39.49
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.PasswordHintTests": {
+"secs": 37.54
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.PeerAddressWritersInventoryTests": {
+"secs": 0.61
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.PeerHttpArchitectureTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.PersonDoorsTests": {
+"secs": 7.41
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ProjectionMatrixRecoveryTests": {
+"secs": 11.76
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ProjectionMatrixTests": {
+"secs": 0.36
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ProtectedCommentTests": {
+"secs": 6.16
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ProviderEgressArchitectureTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ReciprocalRankFusionTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RecoveryKeyAuditTests": {
+"secs": 6.13
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RecoveryKeyOwnerResetTests": {
+"secs": 35.8
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RecoveryKeyOwnerTests": {
+"secs": 21.28
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RecoveryKeyPasswordResetTests": {
+"secs": 43.69
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RecoveryKeyRevokeTests": {
+"secs": 12.64
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RelatedArticlesTests": {
+"secs": 4.45
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RepositoryWriteGuardrailTests": {
+"secs": 0.39
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RetiredMasterDekTests": {
+"secs": 4.87
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RoleRepositoryTests": {
+"secs": 1.33
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.RoleServiceTests": {
+"secs": 3.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.ScopeElevationTests": {
+"secs": 0.19
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.DoorUpgradeTests": {
+"secs": 15.23
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.KeySlotWritersInventoryTests": {
+"secs": 0.45
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.QuietRotationTests": {
+"secs": 39.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.RelayImportTests": {
+"secs": 4.75
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.SealVerifierFailClosedTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.SealedDoorsTests": {
+"secs": 21.61
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.SealedPersonAndUnknownOwnerDoorsTests": {
+"secs": 7.52
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.SealedRecoveryRevokeTests": {
+"secs": 3.32
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.SealedRotationTests": {
+"secs": 24.68
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.SealedUnlockTests": {
+"secs": 58.9
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.SealedWritersTests": {
+"secs": 43.76
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.ServerAutoUnlockTests": {
+"secs": 59.64
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.UnlockMaterialMirrorTests": {
+"secs": 2.98
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.Sealed.VaultGateTests": {
+"secs": 49.9
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SearchContentConcurrencyTests": {
+"secs": 1.81
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SearchIndexedContentTests": {
+"secs": 4.65
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SearchMetricsTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SearchQueryCacheAclIntegrationTests": {
+"secs": 1.95
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SearchQueryCacheTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SearchStopWordTests": {
+"secs": 2.81
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SearchWebContentTests": {
+"secs": 4.19
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SecretScopeTests": {
+"secs": 5.18
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SessionTests": {
+"secs": 8.57
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SessionUnlockCallSiteGuardTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SharedDoorsAuthTests": {
+"secs": 12.6
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SkiaImageTranscoderTests": {
+"secs": 1.41
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SlotRemovalPersonDoorTests": {
+"secs": 4.47
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SnapshotJoinTests": {
+"secs": 0.54
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.SnapshotStagingTests": {
+"secs": 0.2
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.StorageIsolationTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.TreeAclSqlPushdownTests": {
+"secs": 2.37
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.TreePaginationTests": {
+"secs": 12.26
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.TreePathCanonicalizerTests": {
+"secs": 1.21
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.TreeSearchTests": {
+"secs": 5.53
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.TreeSystemFolderHideTests": {
+"secs": 5.04
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.TrustedNetworksTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.UnknownOwnerDoorsTests": {
+"secs": 9.55
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.UpdateHandoffOnTheMacKeychainTests": {
+"secs": 4.4
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.UpdateUnlockHandoffTests": {
+"secs": 9.17
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.UserDemotionTests": {
+"secs": 64.11
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.UserSecretStoresTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.UserServiceTests": {
+"secs": 73.72
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.VaultBoundaryListTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.Core.Tests.WindowsDpapiUserSecretStoreTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Core.Tests|BeeMemoryBank.TestSupport.MetadataCanariesRescanTests": {
+"secs": 3.07
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.AndroidBackupFileTests": {
+"secs": 0.51
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.ArticleEncryptorTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.DekEnvelopeTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.DekFingerprintTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.DekManagerTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.DoorBoxTests": {
+"secs": 0.16
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.Ed25519Tests": {
+"secs": 0.13
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.EnvelopeFramingTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.HeavyDerivationQueueTests": {
+"secs": 9.19
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.JoinClientsCheckedConnectTests": {
+"secs": 6.58
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.JoinHttpTests": {
+"secs": 3.47
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.KeyDerivationFairnessTests": {
+"secs": 0.12
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.KeyDerivationGateTests": {
+"secs": 0.19
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.KeyDerivationMemoryBudgetTests": {
+"secs": 6.66
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.KeyDerivationTests": {
+"secs": 2.05
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.KeyDerivationUntrustedParameterTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.LegacyV0RewrapTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.MasterKeyTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.NodeIdentityExternalKeyTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.NodeIdentitySeedOfTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.ProtectedContentCodecTests": {
+"secs": 2.02
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.PublicCaTlsTests": {
+"secs": 0.26
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.RecoveryBoxCryptoTests": {
+"secs": 2.13
+},
+"BeeMemoryBank.Crypto.Tests|BeeMemoryBank.Crypto.Tests.SpkiPinTests": {
+"secs": 3.65
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ActivationSignalTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.AutostartProfileResolverTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.BlindAlarmWatcherTests": {
+"secs": 0.68
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.DesktopRekeyServiceTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.DesktopSettingsStoreTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ExistingProfileTargetTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.Headless.ThemeContrastTests": {
+"secs": 1.31
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.LanNetworkPromptTests": {
+"secs": 0.17
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.LanSettingsLinkTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.LockOnSleepSettingTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsActionNotifierTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsAutostartSymlinkMacTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsAutostartTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsCommandRunnerMacTests": {
+"secs": 1.83
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsFileManagerTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsNotificationInteropTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsNotifierTests": {
+"secs": 0.09
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsPreventSleepTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsServicesOnTheMacTests": {
+"secs": 1.93
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsSleepMonitorLockOnSleepTests": {
+"secs": 0.4
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacOsSleepMonitorTests": {
+"secs": 5.65
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.MacTestRootTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.NodeAlarmsRequestTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.NodeFrontClientTests": {
+"secs": 0.5
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.NodeLanRequestTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.NodeLifecycleServiceTests": {
+"secs": 16.52
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.NodeLockRequestTests": {
+"secs": 0.73
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.PeerSilentAlarmTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.PowerEventsServiceLockOnSleepTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ProfileSwitchServiceTests": {
+"secs": 1.53
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ProgramLocationPolicyLinksTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ProgramLocationPolicyTests": {
+"secs": 0.26
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ProgramPathsTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.QuitCoordinatorTests": {
+"secs": 0.5
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ReopenHandlerTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ShellCommandsTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.ShellPlatformsTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.StorageDisplayLogicTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.StorageInputValidatorTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.TrayIconAssetTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.UpdateProgressTextTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.UpdateRestartSequenceTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Desktop.Tests|BeeMemoryBank.Desktop.Tests.WindowsBalloonNotifierTests": {
+"secs": 0.36
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.AutoLockPolicyTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.DevSlotTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.FullIosBoundaryTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.FullIosSourceTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.FullNodeCompositionTests": {
+"secs": 1.53
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.FullSyncTests": {
+"secs": 4.76
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.FullVaultTests": {
+"secs": 6.61
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.JoinByCodePinTests": {
+"secs": 5.02
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.LanChannelsTests": {
+"secs": 42.42
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.LocalNetworkTests": {
+"secs": 2.94
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.NoteHtmlTests": {
+"secs": 0.16
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.NotesServiceTests": {
+"secs": 9.23
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.ParityOpsTests": {
+"secs": 7.14
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.ParityP2Tests": {
+"secs": 12.98
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.PhoneJoinActivatedHostTests": {
+"secs": 5.12
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.PhoneJoinTests": {
+"secs": 10.18
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.PhoneOwnerTests": {
+"secs": 7.02
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.PhoneVaultLifecycleTests": {
+"secs": 40.54
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.QuickUnlockTests": {
+"secs": 17.75
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.SecretFieldsTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.FullIos.Tests.SecurityOpsTests": {
+"secs": 10.17
+},
+"BeeMemoryBank.FullIos.Tests|BeeMemoryBank.TestSupport.PortBindingTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Hosting.AspNetCore.Tests|BeeMemoryBank.Hosting.AspNetCore.Tests.ForwardedHeadersExtensionsTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Hosting.AspNetCore.Tests|BeeMemoryBank.Hosting.AspNetCore.Tests.LoopbackIpMatcherTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Hosting.AspNetCore.Tests|BeeMemoryBank.Hosting.AspNetCore.Tests.RateLimitPathTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Hosting.AspNetCore.Tests|BeeMemoryBank.Hosting.AspNetCore.Tests.RateLimitRouteClassificationTests": {
+"secs": 0.09
+},
+"BeeMemoryBank.Hosting.AspNetCore.Tests|BeeMemoryBank.Hosting.AspNetCore.Tests.SlidingWindowRateLimiterTests": {
+"secs": 4.81
+},
+"BeeMemoryBank.Hosting.AspNetCore.Tests|BeeMemoryBank.Hosting.AspNetCore.Tests.TrustedProxyParserTests": {
+"secs": 0.19
+},
+"BeeMemoryBank.Hosting.Tests|BeeMemoryBank.Hosting.Tests.ReadyFileManagerTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Hosting.Tests|BeeMemoryBank.Hosting.Tests.StdinLifelineTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AccountsHomeSelfDesignationTests": {
+"secs": 21.8
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AclPathChangeTests": {
+"secs": 2.16
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AddressChangeReasonTextTests": {
+"secs": 1.77
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminCardsTests": {
+"secs": 80.59
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminDevicesPagesTests": {
+"secs": 179.33
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminLayoutMarkupTests": {
+"secs": 0.12
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminMergedPagesTests": {
+"secs": 101.17
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminMetadataCardTests": {
+"secs": 8.37
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminNoSecondPageSourceTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminPagesScriptTests": {
+"secs": 2.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminPagesSourceTests": {
+"secs": 0.33
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminPagesSuccessTests": {
+"secs": 42.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminPagesTests": {
+"secs": 327.81
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AdminRestoreDialogTests": {
+"secs": 124.47
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AgentAuthMiddlewareAccessTrackingTests": {
+"secs": 2.38
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AgentAutoUnlockTests": {
+"secs": 3.56
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AgentEndpointsSealedDoorTests": {
+"secs": 7.73
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AgentListScopeTests": {
+"secs": 4.88
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AgentPermissionsTests": {
+"secs": 18.57
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AndroidBackupRestoreAfterRekeyTests": {
+"secs": 29.96
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AndroidBackupRestoreScenarioTests": {
+"secs": 66.37
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AndroidFullAppWiringTests": {
+"secs": 0.79
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AndroidLanChannelsTests": {
+"secs": 13.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AnonymousInternetCallerTests": {
+"secs": 124.44
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AnthropicMessagesClientTests": {
+"secs": 0.09
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ApiIntegrationTests": {
+"secs": 49.03
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.AutoSealTests": {
+"secs": 15.79
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BackupFileRecognizerTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BaselineCompositionTests": {
+"secs": 0.55
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BaselineProducerTests": {
+"secs": 68.86
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BaselineRestoreSourcesTests": {
+"secs": 14.32
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BaselineRestoreTests": {
+"secs": 35.44
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BaselineSchedulerTests": {
+"secs": 0.52
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BaselineSealedProducerTests": {
+"secs": 6.6
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindAppliesContentTests": {
+"secs": 5.23
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindBackupEndpointsTests": {
+"secs": 59.69
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindBackupScheduleTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindConsoleAuthTests": {
+"secs": 11.1
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindConsoleLockoutTests": {
+"secs": 3.15
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindConsolePasswordTests": {
+"secs": 22.78
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindConsoleStateFileEndpointTests": {
+"secs": 3.21
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindConsoleStateFileTests": {
+"secs": 0.77
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindContactProjectionTests": {
+"secs": 3.8
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindCpuModeTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindDockerPackagingTests": {
+"secs": 0.09
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindFormat2BackupTests": {
+"secs": 1.64
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindFormat2HostTests": {
+"secs": 48.45
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindHubPagesTests": {
+"secs": 27.62
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindHubTests": {
+"secs": 24.45
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindInlineApplyTests": {
+"secs": 0.83
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindInviteBudgetTests": {
+"secs": 0.28
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindInviteEndToEndTests": {
+"secs": 6.56
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindInviteOwnershipTests": {
+"secs": 0.74
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindInvitePageTests": {
+"secs": 0.94
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindInviteSigningTests": {
+"secs": 0.69
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindInviteTests": {
+"secs": 30.08
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindInviteWebPathTests": {
+"secs": 3.87
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindJobManagerTests": {
+"secs": 1.03
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindJoinTests": {
+"secs": 74.81
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindNodeAlarmsTests": {
+"secs": 60.67
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindNodeBaselineRefreshTests": {
+"secs": 29.21
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindNodesPageTests": {
+"secs": 98.59
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPackageTests": {
+"secs": 21.76
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPairingSeedTests": {
+"secs": 163.97
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPairingStatusTests": {
+"secs": 2.08
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPasswordChangeSettingsFailureTests": {
+"secs": 2.39
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPathsTests": {
+"secs": 0.17
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPauseTests": {
+"secs": 33.17
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPhoneBackupRoundTripTests": {
+"secs": 77.28
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPhoneFormat2Tests": {
+"secs": 86.41
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPhonePairingTests": {
+"secs": 40.97
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPhonePullClientTests": {
+"secs": 17.3
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPhoneReplicaClientTests": {
+"secs": 17.08
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPhoneReplicaVerificationTests": {
+"secs": 25.44
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPhoneVerifiedPackageTests": {
+"secs": 15.53
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindPreflightTests": {
+"secs": 21.84
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindProtocolBoundaryTests": {
+"secs": 1.15
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRePairEffectsTests": {
+"secs": 5.77
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRePairSyncTests": {
+"secs": 47.33
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindReplicaAdmissionTests": {
+"secs": 1.38
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindReplicaPreflightCacheTests": {
+"secs": 2.58
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindReplicaProducerTests": {
+"secs": 36.53
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindReplicaResumeEndpointTests": {
+"secs": 18.4
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindReplicaSignatureTests": {
+"secs": 1.23
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindResticDefaultPasswordTests": {
+"secs": 23.77
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindResticPasswordGuardTests": {
+"secs": 20.1
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRestoreEndpointsTests": {
+"secs": 28.32
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRestoreProviderTests": {
+"secs": 0.77
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRoleTests": {
+"secs": 21.38
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRootBootstrapTests": {
+"secs": 37.61
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRotationExclusionTests": {
+"secs": 2.96
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRouteGateTests": {
+"secs": 0.71
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindRouteMatrixTests": {
+"secs": 1.39
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindSecretFilePermissionsTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindSeedCutoverFileTests": {
+"secs": 0.26
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindSeedRefusalLogTests": {
+"secs": 1.81
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindSeedRefusalPathTests": {
+"secs": 103.5
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindServingTests": {
+"secs": 4.65
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindStaleBaselineAlarmTests": {
+"secs": 25.41
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindStartupTests": {
+"secs": 40.15
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindStatusEndpointsTests": {
+"secs": 24.34
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindTlsCertificateTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindTrustAuthorityTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlindWipeEndpointsTests": {
+"secs": 14.63
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BlobTransportTests": {
+"secs": 35.14
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.Bmbdb2ContainerCompatibilityTests": {
+"secs": 0.16
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BrandingTests": {
+"secs": 9.12
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BrowserAuthorityTests": {
+"secs": 0.5
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BusyHelperBehaviorTests": {
+"secs": 0.55
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.BusyHelperGuardTests": {
+"secs": 1.76
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.CallerIdentityLookupTests": {
+"secs": 41.37
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.CallerScopeChildScopeTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.CallerStateCacheSwapTests": {
+"secs": 5.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.CancellableWritesTests": {
+"secs": 37.28
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChangeNodeAddressTests": {
+"secs": 78.45
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatAccessAgentInheritanceTests": {
+"secs": 12.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatConfirmExpiryTests": {
+"secs": 4.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatDbConnectionFactoryTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatHistoryBackfillProcessorTests": {
+"secs": 5.88
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatIsolationGuardTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatMcpToolContractParityTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatMcpToolPolicyUnificationTests": {
+"secs": 9.65
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatRekeyStepTests": {
+"secs": 16.76
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatStreamRateLimitTests": {
+"secs": 4.49
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatTitleAndKeyPrefixSealingTests": {
+"secs": 7.9
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatToolCallsEncryptionTests": {
+"secs": 1.38
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatVisionImageTests": {
+"secs": 0.14
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ChatWriteToolLockGateUnitTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.CliJoinTests": {
+"secs": 20.89
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.CommentAccessTests": {
+"secs": 10.29
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.CompactionServiceTests": {
+"secs": 14.63
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ConceptTagSyncTests": {
+"secs": 43.3
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ConnectDevicePageTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ConnectJoinCodeTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DekRotationChatAndAgentsTests": {
+"secs": 35.59
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DekRotationFlowTests": {
+"secs": 53.99
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DekRotationHookMandatoryTests": {
+"secs": 28.36
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DemotionEndpointTests": {
+"secs": 36.76
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DeviceOwnershipPageAndApiTests": {
+"secs": 13.69
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DeviceRevokedRefusalTests": {
+"secs": 18.78
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DevicesOnMyNetworkCardTests": {
+"secs": 0.5
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamActionLogicTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamApplyTests": {
+"secs": 85.29
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamCompareBuilderTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamCompareEndpointTests": {
+"secs": 15.24
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamCompareModelTests": {
+"secs": 1.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamCompareWebTests": {
+"secs": 13.09
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamContractsTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamCorpusTests": {
+"secs": 10.3
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamEngineTests": {
+"secs": 156.47
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamHandoffTests": {
+"secs": 1.68
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamHandoffWebTests": {
+"secs": 47.47
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamIsolationGuardTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamJsonReaderTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamModelExchangeCutOffTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamPageModelTests": {
+"secs": 0.94
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamPageScriptTests": {
+"secs": 2.62
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamPageTests": {
+"secs": 40.3
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamRekeyTests": {
+"secs": 0.89
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamRuleBookTests": {
+"secs": 7.53
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamSamplerTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamSettingsPageSourceTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamSettingsPageTests": {
+"secs": 7.32
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamSimilarityDetectorTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamSkeletonTests": {
+"secs": 14.65
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamTagAndFolderDetectorTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamTreeReviewWiringTests": {
+"secs": 1.54
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.DreamWebTests": {
+"secs": 10.5
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.EmptySentinelTests": {
+"secs": 2.55
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.EndpointAuthGuardrailTests": {
+"secs": 14.33
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.EnvelopeOpenerCompositionTests": {
+"secs": 1.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ExceptionHandlerPipelineOrderTests": {
+"secs": 1.4
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ExceptionStatusMapTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.FavoritesTests": {
+"secs": 43.71
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.FolderAccessCacheTests": {
+"secs": 1.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.FolderMarkDrawingTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.FolderMarksEndpointTests": {
+"secs": 53.79
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.FolderReviewTaskTests": {
+"secs": 0.31
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.Format2CompositionTests": {
+"secs": 0.71
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.FreshNodeSealedSetupTests": {
+"secs": 23.91
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.FullNodeBaselineTests": {
+"secs": 1.95
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.GeminiClientTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.HubAddressEffectsTests": {
+"secs": 0.81
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.HubProbeAddressGuardTests": {
+"secs": 112.36
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.HubSetupAddressGuardTests": {
+"secs": 23.16
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.InitJoinAbortTests": {
+"secs": 36.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.InitJoinEndpointTests": {
+"secs": 1.64
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.InitJoinRedirectTests": {
+"secs": 2.87
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.InternalKeyValidatorContractTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinAbortEndpointTests": {
+"secs": 32.49
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinAddressEndpointTests": {
+"secs": 17.58
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinAfterActivationTests": {
+"secs": 52.53
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinByCodeThroughTheDoorTests": {
+"secs": 57.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinConcernVersionsTests": {
+"secs": 17.64
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinDefaultAuthorityEndpointTests": {
+"secs": 9.75
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinInheritedAuthorityTests": {
+"secs": 4.75
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinLockedNodeTests": {
+"secs": 5.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinMultiUserSlotTests": {
+"secs": 11.14
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinOwnershipTests": {
+"secs": 16.58
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinPeerTlsEndpointTests": {
+"secs": 15.75
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinRemoteTextTests": {
+"secs": 2.59
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinRevokedPeersTests": {
+"secs": 20.1
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinSuperadminDivergenceTests": {
+"secs": 13.47
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.JoinWithSnapshotTests": {
+"secs": 2.98
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.KeyEndpointsAuthTests": {
+"secs": 4.91
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LanDirectSyncTests": {
+"secs": 22.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LanSyncSurfaceTokenTests": {
+"secs": 1.45
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LateEventReplayIntegrationTests": {
+"secs": 6.49
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LayoutAlertsTests": {
+"secs": 8.78
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LegacyMigrationTests": {
+"secs": 0.36
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LegacyVaultSetupRefusalTests": {
+"secs": 11.09
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LockedVaultRedirectTests": {
+"secs": 7.6
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LoginErrorCodeTests": {
+"secs": 2.77
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.LongOperationGateTests": {
+"secs": 32.58
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.MasterPasswordChangeSignInTests": {
+"secs": 5.23
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpAclTests": {
+"secs": 72.72
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpAddressTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpContinueOwnershipTests": {
+"secs": 9.93
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpParameterValidationMiddlewareTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpResponseManagerTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpSessionGuardMiddlewareTests": {
+"secs": 8.65
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpTagWriteTests": {
+"secs": 19.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpToolRegistryTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpToolsTests": {
+"secs": 132.51
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.McpWriteToolEventContractTests": {
+"secs": 14.4
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.MdnsAnnouncerRegistrationTests": {
+"secs": 2.41
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.MetadataActivationTests": {
+"secs": 39.66
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.MetadataHeldEventsTests": {
+"secs": 12.67
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.MetadataKeyRotationTests": {
+"secs": 44.04
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.MobileSyncPinningGuardTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.MyStandingRevokedTests": {
+"secs": 1.49
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.MyStandingTlsTests": {
+"secs": 7.81
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NativeProviderChatTests": {
+"secs": 38.48
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NativeProviderDreamTests": {
+"secs": 6.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NativeProviderEgressTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NetworkMapBuilderTests": {
+"secs": 0.1
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NetworkMapModelTests": {
+"secs": 0.46
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NetworkPageTests": {
+"secs": 23.26
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NewNodeJoinRuleTests": {
+"secs": 8.25
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NodeAlarmsEndToEndTests": {
+"secs": 10.48
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NodeIdentityRekeyTests": {
+"secs": 38.37
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NodeLockEndToEndTests": {
+"secs": 7.93
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NodeResetAuthTests": {
+"secs": 12.96
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.NodeStateIntegrationTests": {
+"secs": 38.75
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.Offboarding.LeaverToolkitTests": {
+"secs": 65.42
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.Offboarding.OffboardingProcessTests": {
+"secs": 134.34
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.Offboarding.RemovalSecurity2Tests": {
+"secs": 81.73
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.Offboarding.RemovalSecurityTests": {
+"secs": 92.38
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.Offboarding.RemovalWiringTests": {
+"secs": 69.25
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.Offboarding.ThoseWhoStayTests": {
+"secs": 19.94
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.OpenAiChatClientWireOptionsTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.OsAutoUnlockPageTests": {
+"secs": 17.19
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.OsSecretStackRegistrationTests": {
+"secs": 0.75
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.OsSecretStoreUnavailableEndpointTests": {
+"secs": 25.94
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PairVerdictTaskTests": {
+"secs": 0.17
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PasswordHintEndpointTests": {
+"secs": 36.88
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PasswordHintSealedTests": {
+"secs": 17.64
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PasswordHintWebTests": {
+"secs": 16.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PasswordPeerPromotionTests": {
+"secs": 15.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PeerContactViewTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PeerOwnStandingTests": {
+"secs": 8.48
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PeerTlsBackfillPhoneTests": {
+"secs": 1.73
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PlainFileWatchTests": {
+"secs": 0.91
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProbeRelayEgressHardeningTests": {
+"secs": 0.73
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProbeTests": {
+"secs": 39.73
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProductWordingAndComposeGuardTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProfileMcpAddressPageTests": {
+"secs": 18.4
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProtectedArticlePassphraseThrottleTests": {
+"secs": 16.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProtectedArticleUnlockCacheTests": {
+"secs": 31.37
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProtectedLimitsPanelTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProtectedUnlockChosenTimeTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProtectedUnlockTtlTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProviderDreamChainTests": {
+"secs": 3.15
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProviderDreamModelClientTests": {
+"secs": 47.9
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProviderEgressHardeningTests": {
+"secs": 5.48
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProviderFailoverTests": {
+"secs": 40.44
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProviderLogHygieneTests": {
+"secs": 0.16
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProviderPresetsTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProviderRegistryTests": {
+"secs": 44.21
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProviderRequestErrorTests": {
+"secs": 42.8
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ProxyForwarderTests": {
+"secs": 1.47
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PublicHostValidatorTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.PublicSurfaceTests": {
+"secs": 28.93
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RecoverAccessEndpointTests": {
+"secs": 104.23
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RecoverAccessPageTests": {
+"secs": 47.78
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RecoveryBoxLifecycleTests": {
+"secs": 78.29
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RecoveryKeyGateTests": {
+"secs": 25.18
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RecoveryKeyListRevokeEndpointTests": {
+"secs": 8.45
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RecoveryKeysPageTests": {
+"secs": 9.13
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RecoveryTriggersDetachedWorkTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RecoveryWarningsPageTests": {
+"secs": 8.14
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RekeyApiLeaseTests": {
+"secs": 1.8
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RekeyKeyMaterialTests": {
+"secs": 115.17
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RekeyPreflightTests": {
+"secs": 33.02
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RekeyReportEndpointTests": {
+"secs": 12.04
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RekeyRowResealTests": {
+"secs": 14.85
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RekeySealedVerbTests": {
+"secs": 8.9
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RekeyVerbTests": {
+"secs": 29.57
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RelatedMcpToolsTests": {
+"secs": 5.05
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RelatedWhileLockedTests": {
+"secs": 2.95
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RemoteAccountFailureThroughTheNodeTests": {
+"secs": 25.4
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreBackgroundTrackingTests": {
+"secs": 0.49
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreFormFilePickerTests": {
+"secs": 2.45
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreScenarioTests": {
+"secs": 197.93
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreSealedTargetTests": {
+"secs": 5.35
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreSeederFetchTests": {
+"secs": 20.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreTlsPinTests": {
+"secs": 1.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreWizardEncryptedEndTests": {
+"secs": 8.6
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreWizardOpenCopyTests": {
+"secs": 2.49
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RestoreWizardPageTests": {
+"secs": 41.03
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RevocationCleanupTests": {
+"secs": 11.54
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RevokedRowsOffTheLanSurfacesTests": {
+"secs": 8.95
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.RoleEndpointsTests": {
+"secs": 51.66
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.S3PutSigningTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ScopeFileCarryOverAgreementTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealIntentFlowTests": {
+"secs": 26.91
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealIntentHostTests": {
+"secs": 2.24
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealIntentRestoreCompositionTests": {
+"secs": 1.39
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealIntentRestoreTests": {
+"secs": 9.71
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealMigrationApiTests": {
+"secs": 63.63
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealPreflightApiTests": {
+"secs": 8.55
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealedApiGateTests": {
+"secs": 43.39
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealedChatDbConnectionFactoryTests": {
+"secs": 0.12
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealedNodeResetTests": {
+"secs": 6.5
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealedNodeStateTests": {
+"secs": 2.64
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealedProcessTests": {
+"secs": 28.39
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealedRelayFullNodeTests": {
+"secs": 0.56
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealedRelayTests": {
+"secs": 1.77
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SealedStartRefusalTests": {
+"secs": 13.65
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SecurityStampCookieRevocationTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SensitiveActionsAuditTests": {
+"secs": 18.18
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ServerAutoUnlockEndpointsTests": {
+"secs": 24.61
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SessionCookieSecureFlagTests": {
+"secs": 35.85
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SessionLockImpactEndpointTests": {
+"secs": 11.53
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SessionUnlockAuthorizationTests": {
+"secs": 16.43
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SetupAutoSignInTests": {
+"secs": 3.68
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SetupExistingProfileCardTests": {
+"secs": 3.32
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SetupJoinCodeTests": {
+"secs": 10.56
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SetupKeepsInputTests": {
+"secs": 10.9
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SharedDoorsIntegrationTests": {
+"secs": 50.59
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SignInAfterPasswordChangeTests": {
+"secs": 3.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SingleFlightConcurrencyTests": {
+"secs": 1.51
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SingleFlightConcurrencyTests+NetworkRestore": {
+"secs": 8.72
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SiteSpaNavigationTests": {
+"secs": 0.54
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotCheckpointTests": {
+"secs": 9.33
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotDbSizeLimitTests": {
+"secs": 0.43
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotFileSwapPoolTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotFileSwapRetryTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotJoinCacheTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotJoinClientTests": {
+"secs": 4.24
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotJoinEndpointTests": {
+"secs": 35.26
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotMemoryFixRoundTests": {
+"secs": 14.65
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotRestoreEndpointFailureTests": {
+"secs": 27.37
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotRestoreModeTests": {
+"secs": 163.63
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotRestoreSessionTests": {
+"secs": 10.75
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotRoundTripTests": {
+"secs": 34.13
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotSealedCreateTests": {
+"secs": 3.97
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotSealedRestoreTests": {
+"secs": 24.11
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotServiceTests": {
+"secs": 1.94
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SnapshotStagingSidecarTests": {
+"secs": 0.63
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.StandaloneRestoreIdentityTests": {
+"secs": 59.54
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.StateAnchorSchedulerTests": {
+"secs": 14.26
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.StaticAssetCachingTests": {
+"secs": 0.44
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.StepAEndToEndCanaryTests": {
+"secs": 23.44
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.StorageProtectionPageTests": {
+"secs": 4.7
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.StrongBoxServiceTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SuperadminPromotionTests": {
+"secs": 6.09
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SyncCheckAntiforgeryTests": {
+"secs": 0.23
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SyncClient410Tests": {
+"secs": 2.82
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SyncContactStatusTests": {
+"secs": 107.85
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SyncProtocolBoundaryTests": {
+"secs": 17.33
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SyncProtocolSeenTests": {
+"secs": 7.37
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SyncReportPositionTests": {
+"secs": 4.72
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SyncStatusSnapshotRequiredTests": {
+"secs": 2.74
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.SyncTokenRevocationTests": {
+"secs": 3.29
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.TreeReviewTaskTests": {
+"secs": 0.14
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.TwoNodeSyncTests": {
+"secs": 62.59
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.UpdateServiceSealedBackupTests": {
+"secs": 0.77
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.UpdateServiceTests": {
+"secs": 1.5
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.UploadScriptTests": {
+"secs": 1.41
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.UsersPageScriptTests": {
+"secs": 0.31
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.UsersPageSuperadminActionsTests": {
+"secs": 26.73
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VaultBoundaryNamesTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VaultEncryptionPageTests": {
+"secs": 6.95
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VelopackArtifactSourceTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VelopackIntegrationTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VersionOrderingTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.WebCspComplianceGuardTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.WebSessionKeyRingPersistenceTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.WebStampStrictnessTests": {
+"secs": 87.07
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.WebToApiIdentityTests": {
+"secs": 2.92
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.WhitelistApiTests": {
+"secs": 6.78
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.WireHygieneTests": {
+"secs": 5.2
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.WriteWhileLockedTests": {
+"secs": 3.19
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.ZipExportServiceTests": {
+"secs": 5.4
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.TestSupport.MetadataCanariesRescanTests": {
+"secs": 2.47
+},
+"BeeMemoryBank.Integration.Tests|BeeMemoryBank.TestSupport.PortBindingTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.MacFullPackage.Tests|BeeMemoryBank.MacFullPackage.Tests.FullAppPackageTests": {
+"secs": 0.12
+},
+"BeeMemoryBank.Migrator.Tests|BeeMemoryBank.Migrator.Tests.MigratorTests": {
+"secs": 2.96
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.AutoDiscoveryTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.DataPathResolutionTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.EndToEndIntegrationTests": {
+"secs": 0.97
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.FrontStartStopGateTests": {
+"secs": 0.66
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.LanControlNetworkTests": {
+"secs": 3.17
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.LanControlTests": {
+"secs": 1.17
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.LanJoinListenerTests": {
+"secs": 1.04
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.LanListenerTests": {
+"secs": 1.9
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeAlarmsControlTests": {
+"secs": 1.43
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeFrontHttpsTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeFrontTests": {
+"secs": 1.28
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeLockControlTests": {
+"secs": 1.5
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeNetworkSettingsTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeOrchestratorTests": {
+"secs": 1.08
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeSealedStartTests": {
+"secs": 1.36
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeStatusManagerTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeStopCoordinatorTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.NodeVaultGateTests": {
+"secs": 1.01
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.TrustedNetworkBindPlannerTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.Node.Tests.WindowsJobObjectTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Node.Tests|BeeMemoryBank.TestSupport.PortBindingTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Platforms.Apple.Tests|BeeMemoryBank.Platforms.Apple.Tests.AppleLibraryBoundaryTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Platforms.Apple.Tests|BeeMemoryBank.Platforms.Apple.Tests.KeychainContractTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Platforms.Apple.Tests|BeeMemoryBank.Platforms.Apple.Tests.LaunchAgentPlistTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Platforms.Apple.Tests|BeeMemoryBank.Platforms.Apple.Tests.ProcessTreeKillTests": {
+"secs": 0.8
+},
+"BeeMemoryBank.Platforms.Apple.Tests|BeeMemoryBank.Platforms.Apple.Tests.SecurityFrameworkKeychainMacTests": {
+"secs": 0.55
+},
+"BeeMemoryBank.Profiles.Tests|BeeMemoryBank.Profiles.Tests.ProfileServiceTests": {
+"secs": 0.98
+},
+"BeeMemoryBank.Profiles.Tests|BeeMemoryBank.Profiles.Tests.VaultCopierSealedTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Profiles.Tests|BeeMemoryBank.Profiles.Tests.VaultCopierTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.PeerRevokeStepTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.RekeyLinkedRootTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.RekeyLockTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.RekeyNoFollowTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.RekeyPreflightEncryptedCopyTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.RekeyScopeFileCarryOverTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.RekeySwapDurabilityTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.RekeySwapJournalTrustTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.RekeySwapTests": {
+"secs": 0.12
+},
+"BeeMemoryBank.Rekey.Tests|BeeMemoryBank.Rekey.Tests.VaultLeaseTests": {
+"secs": 1.19
+},
+"BeeMemoryBank.ReleaseTool.Tests|BeeMemoryBank.ReleaseTool.Tests.ReleaseToolTests": {
+"secs": 0.19
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.DefaultStemmerEdgeCaseTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.DefaultTokenizerTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.EnglishStemmerGoldenTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Indexing.IndexBuilderAdoptionTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Indexing.IndexBuilderConcurrencyTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Indexing.IndexBuilderOracleTests": {
+"secs": 0.84
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Indexing.IndexBuilderSearchRankedParityTests": {
+"secs": 0.76
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Indexing.IndexBuilderSearchRankedTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Indexing.IndexBuilderTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.LanguageDetectorTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.RussianStemmerGoldenTests": {
+"secs": 0.17
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Segment.SegmentCollisionTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Segment.SegmentReaderFormatVersionTests": {
+"secs": 0.19
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Segment.SegmentRoundtripTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Segment.SegmentScaleTests": {
+"secs": 8.17
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.Segment.VarIntTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.StemmerPropertyTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.StopWordsTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Search.Tests|BeeMemoryBank.Search.Tests.TextNormalizationTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.SeedGen.Tests|BeeMemoryBank.SeedGen.Tests.SyntheticCorpusDeterminismTests": {
+"secs": 0.2
+},
+"BeeMemoryBank.SeedGen.Tests|BeeMemoryBank.SeedGen.Tests.SyntheticCorpusShapeTests": {
+"secs": 2.51
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.AgentRepositoryTests": {
+"secs": 3.49
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.ArticleChunkEmbeddingRepositoryTests": {
+"secs": 0.65
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.ArticleRepositoryChunkFallbackDimensionTests": {
+"secs": 0.11
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.ArticleRepositoryPaginationAndAclSqlTests": {
+"secs": 20.52
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.ArticleRepositorySearchTests": {
+"secs": 2.4
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.ArticleRepositoryUpdateGuardRaceTests": {
+"secs": 0.22
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.BlindRowAuthorityTests": {
+"secs": 0.46
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.BlobRepositoryTests": {
+"secs": 4.5
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.BlobSweepStepATests": {
+"secs": 0.33
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Boot.BootStoreTests": {
+"secs": 0.34
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Boot.BootStoresTests": {
+"secs": 1.16
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Boot.UnlockMaterialVersionTriggerTests": {
+"secs": 0.94
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.ChunkEmbeddingVectorCacheTests": {
+"secs": 2.11
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.DbConnectionFactoryTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.DekRotationStateRepositoryTests": {
+"secs": 0.49
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.EmbeddingVectorCacheNeighbourTests": {
+"secs": 1.61
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.EmbeddingVectorCacheTests": {
+"secs": 4.26
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Engine.NativeEngineTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Engine.PlainDatabaseCompatibilityTests": {
+"secs": 0.34
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.FolderRepositorySoftDeleteRaceTests": {
+"secs": 0.76
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Fts5AvailabilityTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Fts5MetadataIndexTests": {
+"secs": 1.82
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.FtsQueryBuilderTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.FtsQueryWiringTests": {
+"secs": 1.91
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.LamportFloorTests": {
+"secs": 0.35
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.MediaHashBackfillTests": {
+"secs": 0.73
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.MediaRepositoryCreateGuardRaceTests": {
+"secs": 1.5
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.MediaRepositoryTests": {
+"secs": 0.67
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.MediaRepositoryUnlinkedGuardTests": {
+"secs": 0.92
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.MigrationManifestTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.MigrationRunnerTriggerTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.MigrationTests": {
+"secs": 0.39
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.PreUnlock.PasswordHintFileTests": {
+"secs": 0.22
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.RelatedArticleRankerTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.SchemaTests": {
+"secs": 3.23
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.Bmbdb2ContainerCompatibilityTests": {
+"secs": 0.13
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.Bmbdb2ContainerTests": {
+"secs": 0.6
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.CgroupContainerRunTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.DetectModeTests": {
+"secs": 113.44
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.KeyStringSitesTests": {
+"secs": 0.17
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.KeyedFactoryTests": {
+"secs": 1.2
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.KeyedFactoryTests+TempStore": {
+"secs": 0.98
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.MemoryBudgetTests": {
+"secs": 0.33
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.MemoryModelTests": {
+"secs": 0.29
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.PageCodecTests": {
+"secs": 6.02
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.PlainImageImporterTests": {
+"secs": 0.82
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.SealedSqliteTests": {
+"secs": 0.59
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.SnapshotFileNamesTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Sealed.StagedFileFactoryTests": {
+"secs": 1.62
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Search.EncryptedSegmentFormatVersionTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Search.EncryptedSegmentStoreResilienceTests": {
+"secs": 0.49
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Search.EncryptedSegmentStoreTests": {
+"secs": 3.69
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Search.SegmentTombstoneRepositoryTests": {
+"secs": 1.42
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.SnapshotTableImportTests": {
+"secs": 1.59
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.SnapshotTablesCoverageTests": {
+"secs": 0.43
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.SqliteStagingTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.AdoptionTests": {
+"secs": 31.13
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.BaselineTests": {
+"secs": 3.08
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.ConcurrentAdoptionTests": {
+"secs": 12.26
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.GuardWindowTests": {
+"secs": 1.33
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.JudgeDatabaseTests": {
+"secs": 6.63
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.JudgeLedgerTests": {
+"secs": 2.58
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.MigrationRaceTests": {
+"secs": 72.63
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.OwnershipAndPersonIdMigrationTests": {
+"secs": 0.7
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.PostBaselineTests": {
+"secs": 4.93
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.RecognisedChainTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.RefusalSidecarTests": {
+"secs": 2.32
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.ReleasedVersionsTests": {
+"secs": 22.03
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.SealedDoorsMigrationTests": {
+"secs": 1.81
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.ShapeSemanticsTests": {
+"secs": 21.4
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.SharedDoorsMigrationTests": {
+"secs": 1.25
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.TreeTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.UniqueIndexAdoptionTests": {
+"secs": 6.78
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.Squash.WhitelistConcernVersionsMigrationTests": {
+"secs": 0.8
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.SyncPositionAdoptionTests": {
+"secs": 0.62
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.WhitelistConcernVersionsRepositoryTests": {
+"secs": 2.76
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.WhitelistFillTlsTrustTests": {
+"secs": 4.6
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.Storage.Tests.WhitelistTlsTrustTests": {
+"secs": 0.54
+},
+"BeeMemoryBank.Storage.Tests|BeeMemoryBank.TestSupport.MetadataCanariesRescanTests": {
+"secs": 3.76
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ActivatedNodeTests": {
+"secs": 1.76
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ApplierLogHygieneTests": {
+"secs": 4.28
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.AuthoringBarrierTests": {
+"secs": 1.49
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BaselineStoreTests": {
+"secs": 32.28
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindAuthorshipBanTests": {
+"secs": 3.51
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindEventLoggerTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindNodeAuthorsNothingTests": {
+"secs": 0.44
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindPairCodeTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindPhonePackageSourceTests": {
+"secs": 30.69
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindPhoneRecoverySetSourceTests": {
+"secs": 1.43
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindPhoneReplicaClientSafetyTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindRowGateTests": {
+"secs": 2.34
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.BlindWhitelistAuthorityTests": {
+"secs": 7.28
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ChallengeSignatureVersionGuardTests": {
+"secs": 0.21
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ChannelPlannerTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ClearFieldGoldenTests": {
+"secs": 0.18
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.CommitAcrossInitiatorRekeyTests": {
+"secs": 10.32
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ConflictResolverTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ControlDbValidatorTests": {
+"secs": 39.04
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DeferredRotationRetryTests": {
+"secs": 1.24
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DeferredSuperadminTests": {
+"secs": 1.73
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DekEnvelopeRefreshTests": {
+"secs": 0.24
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DekRewrapperAgentsAndNodeDataKeysTests": {
+"secs": 15.59
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DekRotationFramingTests": {
+"secs": 2.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DekRotationRaceTests": {
+"secs": 17.57
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DeleteRowVersionTests": {
+"secs": 11.44
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DeviceBoxPublishGuardTests": {
+"secs": 71.38
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.DeviceOwnerLineTests": {
+"secs": 7.72
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.EventApplierTests": {
+"secs": 66.63
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.EventApplierTransactionalityTests": {
+"secs": 18.15
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.EventAuthorizationGuardTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.EventClassesGuardTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.EventEntityIdTamperingTests": {
+"secs": 15.37
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.EventLoggerTests": {
+"secs": 12.12
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.EventWriteGateOwnerFlowTests": {
+"secs": 0.86
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.FailureTextStoryTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.FileNodeKeyTests": {
+"secs": 13.2
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.FolderCascadeDeleteEventTests": {
+"secs": 7.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.FolderDeleteVersusEditTests": {
+"secs": 23.19
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.FolderIdDivergenceTests": {
+"secs": 7.4
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.Format2PackageTests": {
+"secs": 65.26
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.Format2SealedPackageTests": {
+"secs": 1.09
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.HardDeleteSyncTests": {
+"secs": 11.54
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.HeldEventDrainTests": {
+"secs": 3.83
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.JoinDefaultAuthorityTests": {
+"secs": 20.11
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.JoinRevocationsTests": {
+"secs": 0.52
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.JoinTlsTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.LamportClockTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.LateEventReplayTests": {
+"secs": 13.6
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.MediaBlobBackfillTests": {
+"secs": 14.8
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.MediaBlobStorageTests": {
+"secs": 7.64
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.MediaLinkEventTests": {
+"secs": 19.36
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.MetadataControlEventTests": {
+"secs": 8.17
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.MetadataEnvelopeTests": {
+"secs": 1.74
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.MetadataKeyPublishTests": {
+"secs": 24.12
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.MetadataKeyRingTests": {
+"secs": 1.36
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.NoSyncServerFixRoundTests": {
+"secs": 18.66
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.NoSyncServerTests": {
+"secs": 32.92
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.NodeEndpointsApplierTests": {
+"secs": 5.45
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.NodeKeyRotationTests": {
+"secs": 6.41
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.NodeKeyVerificationSitesGuardTests": {
+"secs": 0.18
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.NodePlatformTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.NodeStateTests": {
+"secs": 1.88
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PausedPeersTests": {
+"secs": 0.12
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerAddressPolicyTests": {
+"secs": 0.06
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerAddressServiceTests": {
+"secs": 37.05
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerAddressWritersTests": {
+"secs": 96.14
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerAuthorityLifecycleTests": {
+"secs": 21.79
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerContactLogNodePauseTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerContactLogPauseTests": {
+"secs": 0.08
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerContactLogTests": {
+"secs": 0.04
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerDekRotationRedeliveryTests": {
+"secs": 2.04
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerDialerTests": {
+"secs": 1.81
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerDiscoveryCacheTests": {
+"secs": 0.0
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerKeyFollowTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerPauseReportTests": {
+"secs": 0.07
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerPausedExceptionTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerSocketConnectorTests": {
+"secs": 7.26
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerTlsAnchorTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerTlsBackfillEventOrderTests": {
+"secs": 20.07
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerTlsBackfillLegacyStateTests": {
+"secs": 30.15
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerTlsBackfillSessionTests": {
+"secs": 16.37
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PeerTlsBackfillTests": {
+"secs": 11.34
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PendingEmbeddingProcessorTests": {
+"secs": 3.62
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.PinnedSyncClientCompositionTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.QuietRotationRecoveryTests": {
+"secs": 3.89
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ReachabilityStateTests": {
+"secs": 0.05
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RecoveryEventApplierTests": {
+"secs": 42.24
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RecoveryKeyResolverTests": {
+"secs": 73.92
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RecoveryReconcilerTests": {
+"secs": 20.55
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RekeyedPeerRelayInboxTests": {
+"secs": 0.47
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RelayHostPipelineTests": {
+"secs": 0.16
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RemoteAccountFailureMessageTests": {
+"secs": 48.25
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RemoteAccountTokenRotationRaceTests": {
+"secs": 4.06
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RemoteSentinelVerifierTests": {
+"secs": 6.11
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RemovalEventOrderTests": {
+"secs": 2.25
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RemovalRotationAutoApplyTests": {
+"secs": 15.18
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ReplicatedAddressChangeTests": {
+"secs": 6.9
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RetiredKeyScanTests": {
+"secs": 3.68
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.RetiredMasterDekPersistenceTests": {
+"secs": 4.3
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SchedulerSnapshotRequiredPerPeerTests": {
+"secs": 9.92
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SealedPathIsomorphismTests": {
+"secs": 4.49
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SealedPipelineTests": {
+"secs": 4.73
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.Search.SearchIndexLifecycleCorruptedPayloadResilienceTests": {
+"secs": 0.22
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.Search.SearchIndexLifecycleFormatVersionResilienceTests": {
+"secs": 0.6
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.Search.SearchIndexLifecycleIntegrationTests": {
+"secs": 13.59
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.Search.SearchServiceRebuildResilienceTests": {
+"secs": 17.87
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.Search.SustainedConcurrentLoadTests": {
+"secs": 15.98
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SharedDoorsApplyTests": {
+"secs": 48.18
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SharedDoorsTests": {
+"secs": 100.28
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SnapshotRequiredStatePerPeerTests": {
+"secs": 1.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SnapshotRequiredStateTests": {
+"secs": 0.63
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SpkiPinAgreementTests": {
+"secs": 0.3
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SpkiPinTlsHandshakeTests": {
+"secs": 2.95
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SpkiPinningTests": {
+"secs": 3.34
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.StateAnchorTests": {
+"secs": 127.42
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncBlindCheckpointTests": {
+"secs": 39.69
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncClientTests": {
+"secs": 35.82
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncEmbeddingSplitTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncEventQuarantineTests": {
+"secs": 11.44
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncFailureClassifierTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncFullPeerCheckpointTests": {
+"secs": 29.03
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncProtocolPinTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncProtocolPolicyReadTests": {
+"secs": 0.02
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncSchedulerBlindRoleTests": {
+"secs": 38.77
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncSchedulerContactTests": {
+"secs": 24.83
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncSchedulerGapTests": {
+"secs": 0.01
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.SyncSchedulerPausedPeerTests": {
+"secs": 12.82
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.ThisDeviceRevokedTests": {
+"secs": 15.72
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.UnreachablePeersTests": {
+"secs": 0.15
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistArrivalOrderTests": {
+"secs": 63.93
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistConcernConvergenceTests": {
+"secs": 97.01
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistConcernRepairTests": {
+"secs": 27.18
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistMixedVersionTests": {
+"secs": 6.84
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistOrderRepairTests": {
+"secs": 38.32
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistOwnershipConcernTests": {
+"secs": 56.71
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistRowVersionTests": {
+"secs": 16.73
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistTlsPinTests": {
+"secs": 0.21
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.Sync.Tests.WhitelistTlsTrustTests": {
+"secs": 15.87
+},
+"BeeMemoryBank.Sync.Tests|BeeMemoryBank.TestSupport.MetadataCanariesRescanTests": {
+"secs": 3.74
+},
+"BeeMemoryBank.Updater.Tests|BeeMemoryBank.TestSupport.PortBindingTests": {
+"secs": 0.03
+},
+"BeeMemoryBank.Updater.Tests|BeeMemoryBank.Updater.Tests.UpdaterTests": {
+"secs": 0.65
+}
+}
+}

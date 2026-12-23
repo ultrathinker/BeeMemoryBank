@@ -25,6 +25,18 @@
 
 <div id="page-content">
 <div class="main-content">
+@if (Model.LoadError != null)
+{
+    <sl-alert variant="danger" open style="margin-bottom:16px;">
+        <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+        @Model.LoadError
+    </sl-alert>
+    <sl-button size="small" variant="default" href="/Article/View?id=@Model.ArticleId">
+        <sl-icon slot="prefix" name="arrow-left"></sl-icon> Back
+    </sl-button>
+}
+else
+{
     <button type="button" class="btn-draft-recovery" id="btn-draft-recovery">
         <sl-icon name="exclamation-triangle"></sl-icon>
         Draft found — show comparison?
@@ -75,9 +87,39 @@
 
         <input type="hidden" name="id" value="@Model.ArticleId" />
         <input type="hidden" name="treePath" value="@Model.TreePath" />
+        <input type="hidden" name="originalTreePath" value="@Model.OriginalTreePath" />
+        <input type="hidden" name="version" value="@Model.Version" />
+
+        @if (Model.Conflict != null)
+        {
+            <div id="save-conflict" role="alert" style="margin-bottom:18px;padding:16px;border:1px solid var(--sl-color-warning-400);border-radius:6px;">
+                <p style="margin:0 0 10px;">
+                    <strong>This article was changed while you were editing it, so nothing was saved.</strong>
+                    Your text is in the editor below. <strong>Save</strong> puts it over the current one, which stays in the article's history.
+                </p>
+                <p style="margin:0 0 10px;font-size:0.9rem;">
+                    Now: <strong>@Model.Conflict.CurrentTitle</strong> in @Model.Conflict.CurrentTreePath@(Model.Conflict.CurrentTags is { Count: > 0 } tags ? ", tags: " + string.Join(", ", tags) : "")
+                </p>
+                <div class="draft-compare-container" style="height:40vh;">
+                    <div class="draft-compare-col">
+                        <div class="draft-compare-header">Current text</div>
+                        <pre class="draft-compare-content" id="conflict-current" style="white-space:pre-wrap;">@Model.Conflict.CurrentContent</pre>
+                    </div>
+                    <div class="draft-compare-col">
+                        <div class="draft-compare-header">Your text</div>
+                        <pre class="draft-compare-content" style="white-space:pre-wrap;">@Model.Content</pre>
+                    </div>
+                </div>
+                <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+                    <sl-button type="submit" size="small" variant="primary">Save mine over it</sl-button>
+                    <sl-button size="small" variant="default" id="btn-conflict-take-current">Edit the current text instead (keeps mine as a draft)</sl-button>
+                </div>
+            </div>
+        }
 
         <div style="margin-bottom:16px;">
-            <sl-input name="title" label="Title" value="@Model.Title" required size="medium" autofocus></sl-input>
+            @* No autofocus on a refused save: it would scroll the warning and the two texts out of sight. *@
+            <sl-input name="title" label="Title" value="@Model.Title" required size="medium" autofocus="@(Model.Conflict == null)"></sl-input>
         </div>
 
         <div style="margin-bottom:16px;">
@@ -233,10 +275,33 @@
             <sl-button slot="footer" variant="default" data-dlg-cancel="dlg-reauth">Cancel</sl-button>
             <sl-button slot="footer" variant="primary" id="reauth-save">Save</sl-button>
         </sl-dialog>
+        @* The same question as the plain editor's, for a save made by script: both texts, and nothing is lost by either answer. *@
+        <sl-dialog id="dlg-conflict" label="The article was changed while you were editing it" style="--width: 90vw;">
+            <p style="margin:0 0 12px;font-size:0.92rem;">
+                Nothing was saved. <strong>Save mine</strong> puts your text over the current one, which stays in the history;
+                <strong>Back</strong> returns to your text in the editor.
+            </p>
+            <div class="draft-compare-container">
+                <div class="draft-compare-col">
+                    <div class="draft-compare-header" id="conflict-current-title">Current text</div>
+                    <pre class="draft-compare-content" id="conflict-current" style="white-space:pre-wrap;"></pre>
+                </div>
+                <div class="draft-compare-col">
+                    <div class="draft-compare-header">Your text</div>
+                    <pre class="draft-compare-content" id="conflict-mine" style="white-space:pre-wrap;"></pre>
+                </div>
+            </div>
+            <sl-button slot="footer" variant="default" data-dlg-cancel="dlg-conflict">Back</sl-button>
+            <sl-button slot="footer" variant="primary" id="conflict-save-mine">Save mine</sl-button>
+        </sl-dialog>
     }
+}
 </div>
 </div>
 
+@* The editor scripts need the form, which a page that could not load the article does not have. *@
+@if (Model.LoadError == null)
+{
 <script src="/lib/editor.min.js" asp-append-version="true"></script>
 <script type="application/json" id="article-edit-data">
     {
@@ -245,10 +310,13 @@
         "unlockExpiresInSeconds": @(Model.UnlockExpiresInSeconds?.ToString() ?? "null"),
         "unlockDurationSeconds": @(Model.UnlockDurationSeconds?.ToString() ?? "null"),
         "isNew": @(Model.IsNew ? "true" : "false"),
+        "givenBack": @(Model.ErrorMessage != null || Model.Conflict != null ? "true" : "false"),
         "treePath": @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.TreePath)),
-        "originalTitle": @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.Title ?? "")),
-        "originalContent": @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.Content ?? ""))
+        "originalTitle": @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.SavedTitle)),
+        "originalContent": @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.SavedContent)),
+        "conflict": @Html.Raw(Model.Conflict == null ? "null" : System.Text.Json.JsonSerializer.Serialize(new { title = Model.Conflict.CurrentTitle, content = Model.Conflict.CurrentContent ?? "", tags = Model.Conflict.CurrentTags ?? [], treePath = Model.Conflict.CurrentTreePath }))
     }
 </script>
 <script src="/js/pages/protected-save-dialog.js" asp-append-version="true"></script>
 <script src="/js/pages/article-edit.js" asp-append-version="true"></script>
+}

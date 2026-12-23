@@ -73,11 +73,13 @@ public static class BlindNodeStartupTasks
             // that died between the staging commit and the File.Move leaves it behind, carrying the snapshot
             // originator's identity. Clean up.
             var stagingPath = Path.Combine(dataPath, "beememorybank.db.standalone-staging");
-            if (File.Exists(stagingPath))
+            if (BeeMemoryBank.Core.IO.SnapshotStaging.IsThere(stagingPath))
             {
-                try { File.Delete(stagingPath); }
-                catch (Exception ex) { logger.LogWarning(ex, "Failed to delete leftover standalone-staging file"); }
-                logger.LogWarning("Removed leftover standalone restore staging file from a previous interrupted restore.");
+                // With SQLite's files beside it.
+                if (BeeMemoryBank.Core.IO.SnapshotStaging.TryCleanupFile(stagingPath))
+                    logger.LogWarning("Removed leftover standalone restore staging file from a previous interrupted restore.");
+                else
+                    logger.LogWarning("Failed to delete leftover standalone-staging file");
             }
 
             // A DEK rotation row stuck in Committing proves its transaction rolled back (the re-wrap and the state
@@ -90,7 +92,7 @@ public static class BlindNodeStartupTasks
             var stuckDek = await dekStateRepo.GetByStateAsync(DekRotationState.Committing);
             foreach (var row in stuckDek)
             {
-                var commit = await eventLogRepo.GetByIdAsync(row.EventId);
+                var commit = Guid.TryParse(row.EventId, out var commitId) ? await eventLogRepo.GetByIdAsync(commitId) : null;
                 var isLocallyOriginated = commit != null
                     && commit.NodeId.ToString().Equals(localNodeIdStr, StringComparison.OrdinalIgnoreCase);
                 if (!isLocallyOriginated)

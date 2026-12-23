@@ -66,9 +66,14 @@ public class RemoteAccountTokenRotationRaceTests : SyncTestFixture
         public Task DeleteAsync(Guid id) => inner.DeleteAsync(id);
     }
 
+    private sealed class HandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
     private RemoteAccountService CreateService(IRemoteAccountRepository accounts, SessionService session) => new(
         accounts, new RemoteSubscriptionRepository(Factory), new FolderRepository(Factory, new CallerScopeHolder()),
-        NodeRepo, Clock, session, new HttpClient(new TokenHandler()), new CallerScopeHolder());
+        NodeRepo, Clock, session, new HandlerFactory(new TokenHandler()), new CallerScopeHolder());
 
     [Fact]
     public async Task TokenWrittenBetweenRotationCommitAndSwap_IsResealedUnderTheNewKey_AndSurvivesRestart()

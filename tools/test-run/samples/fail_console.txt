@@ -1,0 +1,7 @@
+Test run for /work/Sample.Tests/bin/Debug/net10.0/Sample.Tests.dll (.NETCoreApp,Version=v10.0)
+  Failed Sample.Tests.AlphaTests.CaseTwo(value: 1) [20 ms]
+  Error Message:
+   Expected value to be 2, but found 1.
+Results File: /work/TestResults/run.trx
+
+Failed!  - Failed:     1, Passed:     2, Skipped:     0, Total:     3, Duration: 260 ms - Sample.Tests.dll (net10.0)

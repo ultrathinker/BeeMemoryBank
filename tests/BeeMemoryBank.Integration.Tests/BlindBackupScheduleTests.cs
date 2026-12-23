@@ -155,6 +155,31 @@ public class BlindJobManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Snapshot_ShowsFailedCurrentJob_BeforeItMovesToHistory()
+    {
+        var logger = new GateOnErrorLogger();
+        var m = new BlindJobManager(_dir, logger);
+        var done = m.TryStart("backup", (_, _) => Task.CompletedTask)!;
+        await done.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var failed = m.TryStart("backup", (_, _) => throw new InvalidOperationException("restic failed"))!;
+        await logger.AtBoundary.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            var snap = m.Snapshot();
+            snap.Should().NotBeEmpty();
+            snap[0].Id.Should().Be(failed.Id, "polling must see the current job even between State=Failed and history commit");
+            snap[0].State.Should().Be("failed");
+            snap[0].Detail.Should().NotBeNullOrEmpty();
+        }
+        finally
+        {
+            logger.Release.Set();
+            await failed.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
     public async Task Wipe_WaitsForASnapshotListingThatGotInFirst_AndNoneGetsInAfter()
     {
         var m = NewManager();

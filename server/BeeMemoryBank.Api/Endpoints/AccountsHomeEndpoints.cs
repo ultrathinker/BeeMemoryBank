@@ -40,7 +40,7 @@ public static class AccountsHomeEndpoints
             {
                 return Results.Json(new ErrorResponse(ex.Message), statusCode: 409);
             }
-        });
+        }).RequireNetworkStanding();
 
         var sharedGroup = app.MapGroup("/api/shared-doors").WithTags("SharedDoors")
             .RequireInternalKey().RequireNonAgent().RequireSuperadmin();

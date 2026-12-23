@@ -36,17 +36,17 @@ public class OsAutoUnlockModel(ApiClient api) : AdminPageModel(api)
             Api.GetVaultStatusAsync().ContinueWith(t => VaultStatus = t.Result));
     }
 
-    public async Task<IActionResult> OnPostEnableAutoUnlockAsync()
+    public async Task<IActionResult> OnPostEnableAutoUnlockAsync(string? password)
     {
-        var (ok, err) = await Api.EnableAutoUnlockAsync();
+        var (ok, err) = await Api.EnableAutoUnlockAsync(password ?? "");
         return ok
             ? Back(msg: $"OS auto-unlock enabled. Anyone with access to this {OsName} account can now open the vault without a password.")
             : Back(err: err ?? "Failed to enable OS auto-unlock.");
     }
 
-    public async Task<IActionResult> OnPostDisableAutoUnlockAsync()
+    public async Task<IActionResult> OnPostDisableAutoUnlockAsync(string? password)
     {
-        var (ok, err) = await Api.DisableAutoUnlockAsync();
+        var (ok, err) = await Api.DisableAutoUnlockAsync(password ?? "");
         return ok
             ? Back(msg: "OS auto-unlock disabled. The vault will no longer unlock automatically on startup.")
             : Back(err: err ?? "Failed to disable OS auto-unlock.");

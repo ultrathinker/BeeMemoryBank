@@ -14,7 +14,7 @@ namespace BeeMemoryBank.Api.Services;
 /// from before that stay there until <see cref="MigrateLegacyBatchAsync"/> seals them. The AAD binds
 /// a title to its conversation id, so a sealed title cannot be moved onto another row.
 /// </remarks>
-public sealed class ChatConversationRepository(ChatDbConnectionFactory factory, ChatDataProtector protector)
+public sealed class ChatConversationRepository(ChatDbConnectionFactory factory, ChatDataProtector protector, Core.Interfaces.IUserRepository users)
     : ChatRepositoryBase(factory)
 {
     private const string Cols = @"id AS Id, user_id AS UserId, title AS Title,
@@ -34,16 +34,20 @@ public sealed class ChatConversationRepository(ChatDbConnectionFactory factory, 
     /// </summary>
     internal const string LegacyTitlePredicate = "title_key_v IS NULL AND title != ''";
 
+    // Every user-scoped statement asks for the person as well as the account id: after a restore the id may name somebody else (ChatOwnership).
+    private Task<string> PersonOfAsync(int userId) => ChatOwnership.PersonOfAsync(users, userId);
+
     /// <summary>User-scoped read. Returns null when the conversation does not exist OR is
     /// owned by a different user — so the conversation/message endpoints can enforce "a user must
     /// never see another user's conversations" with a single lookup. chat.db has
     /// no ACL system of its own, so this filter is the only boundary.</summary>
     public async Task<Models.ChatConversation?> GetByIdForUserAsync(Guid id, int userId)
     {
+        var person = await PersonOfAsync(userId);
         using var conn = OpenConnection();
         var row = await conn.QuerySingleOrDefaultAsync<ConversationRow>(
-            $"SELECT {Cols} FROM chat_conversation WHERE id = @id AND user_id = @userId",
-            new { id, userId });
+            $"SELECT {Cols} FROM chat_conversation WHERE id = @id AND user_id = @userId AND person_id = @person",
+            new { id, userId, person });
         return row is null ? null : (await OpenTitlesAsync([row]))[0];
     }
 
@@ -51,10 +55,11 @@ public sealed class ChatConversationRepository(ChatDbConnectionFactory factory, 
     /// titles then read as <see cref="LockedTitlePlaceholder"/>.</summary>
     public async Task<List<Models.ChatConversation>> ListByUserAsync(int userId)
     {
+        var person = await PersonOfAsync(userId);
         using var conn = OpenConnection();
         var rows = (await conn.QueryAsync<ConversationRow>(
-            $"SELECT {Cols} FROM chat_conversation WHERE user_id = @userId ORDER BY updated_at DESC",
-            new { userId })).ToList();
+            $"SELECT {Cols} FROM chat_conversation WHERE user_id = @userId AND person_id = @person ORDER BY updated_at DESC",
+            new { userId, person })).ToList();
         return await OpenTitlesAsync(rows);
     }
 
@@ -62,14 +67,15 @@ public sealed class ChatConversationRepository(ChatDbConnectionFactory factory, 
     public async Task CreateAsync(Models.ChatConversation conversation)
     {
         var (ciphertext, iv) = await SealTitleAsync(conversation.Id, conversation.Title);
+        var person = await PersonOfAsync(conversation.UserId);
         using var conn = OpenConnection();
         await conn.ExecuteAsync(
             @"INSERT INTO chat_conversation
-              (id, user_id, title, title_ciphertext, title_iv, title_key_v, created_at, updated_at)
-              VALUES (@Id, @UserId, '', @ciphertext, @iv, @version, @CreatedAt, @UpdatedAt)",
+              (id, user_id, person_id, title, title_ciphertext, title_iv, title_key_v, created_at, updated_at)
+              VALUES (@Id, @UserId, @person, '', @ciphertext, @iv, @version, @CreatedAt, @UpdatedAt)",
             new
             {
-                conversation.Id, conversation.UserId, conversation.CreatedAt, conversation.UpdatedAt,
+                conversation.Id, conversation.UserId, person, conversation.CreatedAt, conversation.UpdatedAt,
                 ciphertext, iv, version = ChatDataProtector.ChatKeyVersion
             });
     }
@@ -139,10 +145,11 @@ public sealed class ChatConversationRepository(ChatDbConnectionFactory factory, 
     /// ever has the flag (see SetHomePinnedAsync); LIMIT 1 is a belt-and-braces guard.</summary>
     public async Task<Guid?> GetHomePinnedIdAsync(int userId)
     {
+        var person = await PersonOfAsync(userId);
         using var conn = OpenConnection();
         return await conn.QuerySingleOrDefaultAsync<Guid?>(
-            "SELECT id FROM chat_conversation WHERE user_id = @userId AND is_home_pinned = 1 LIMIT 1",
-            new { userId });
+            "SELECT id FROM chat_conversation WHERE user_id = @userId AND person_id = @person AND is_home_pinned = 1 LIMIT 1",
+            new { userId, person });
     }
 
     /// <summary>Pins one conversation to the user's homepage. ONE atomic UPDATE flips the flag
@@ -152,21 +159,23 @@ public sealed class ChatConversationRepository(ChatDbConnectionFactory factory, 
     /// verified ownership of <paramref name="conversationId"/>.</summary>
     public async Task SetHomePinnedAsync(int userId, Guid conversationId)
     {
+        var person = await PersonOfAsync(userId);
         using var conn = OpenConnection();
         await conn.ExecuteAsync(
             @"UPDATE chat_conversation
               SET is_home_pinned = CASE WHEN id = @conversationId THEN 1 ELSE 0 END
-              WHERE user_id = @userId",
-            new { userId, conversationId });
+              WHERE user_id = @userId AND person_id = @person",
+            new { userId, person, conversationId });
     }
 
     /// <summary>Clears the user's home pin ("Close chat"). Never deletes any data.</summary>
     public async Task ClearHomePinAsync(int userId)
     {
+        var person = await PersonOfAsync(userId);
         using var conn = OpenConnection();
         await conn.ExecuteAsync(
-            "UPDATE chat_conversation SET is_home_pinned = 0 WHERE user_id = @userId AND is_home_pinned = 1",
-            new { userId });
+            "UPDATE chat_conversation SET is_home_pinned = 0 WHERE user_id = @userId AND person_id = @person AND is_home_pinned = 1",
+            new { userId, person });
     }
 
     private async Task<(byte[] ciphertext, byte[] iv)> SealTitleAsync(Guid id, string title)

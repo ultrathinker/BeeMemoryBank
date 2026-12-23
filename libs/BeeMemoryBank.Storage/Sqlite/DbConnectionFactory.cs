@@ -66,6 +66,12 @@ public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, I
         _purpose = DbPurposes.Vault;
     }
 
+    /// <summary>
+    /// A factory of its own over another database file of the same vault (a staging copy that is to be migrated before it replaces this one): keyed
+    /// with the same page key when sealed, plain otherwise. The caller disposes it, which closes its pooled handles.
+    /// </summary>
+    public DbConnectionFactory ForStagingCopy(string path) => new(path, _keys, _purpose);
+
     private string? _tempFilePath;
 
     /// <summary>

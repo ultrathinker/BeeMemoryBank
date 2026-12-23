@@ -185,7 +185,8 @@ public sealed class OpenAiChatClient : IModelProtocolClient
             ToolCalls: toolCalls,
             Model: doc.Model ?? call.Model,
             PromptTokens: doc.Usage?.PromptTokens,
-            CompletionTokens: doc.Usage?.CompletionTokens);
+            CompletionTokens: doc.Usage?.CompletionTokens,
+            FinishReason: choice.FinishReason);
     }
 
     /// <summary>
@@ -199,6 +200,9 @@ public sealed class OpenAiChatClient : IModelProtocolClient
     /// token is forwarded into both the send and every line read. A client disconnect (passed in as the request's <c>RequestAborted</c>)
     /// therefore aborts the upstream call - no wasted tokens/billing. A final usage chunk is asked for only where the provider takes
     /// <c>stream_options</c> (<see cref="ProviderWireOptions.StreamUsage"/>); the counts stay null when none arrives.</para>
+    ///
+    /// <para>An <c>error</c> frame is a <see cref="ProviderHttpException"/>; a stream that ends with neither <c>[DONE]</c> nor a finish reason
+    /// broke off (an <see cref="IOException"/>, like a dropped connection). Neither is an answer.</para>
     /// </summary>
     public async Task<ToolCompletionResult> StreamWithToolsAsync(ModelCall call, IReadOnlyList<ChatToolMessage> messages,
         IReadOnlyList<ChatToolDefinition>? tools, Func<string, CancellationToken, ValueTask> onTextDelta, CancellationToken ct)
@@ -235,6 +239,8 @@ public sealed class OpenAiChatClient : IModelProtocolClient
         // Accumulate per-index, then materialize at [DONE].
         var toolCallsByIndex = new SortedDictionary<int, AccumulatedToolCall>();
         string? resolvedModel = null;
+        string? finishReason = null;
+        var done = false;
         // Captured from the final usage chunk (stream_options.include_usage). Null until/if it arrives.
         int? promptTokens = null;
         int? completionTokens = null;
@@ -252,7 +258,10 @@ public sealed class OpenAiChatClient : IModelProtocolClient
 
             var streamPayload = line.Substring("data:".Length).TrimStart(' ');
             if (streamPayload == "[DONE]")
+            {
+                done = true;
                 break;
+            }
 
             StreamChunk? chunk;
             try
@@ -265,6 +274,8 @@ public sealed class OpenAiChatClient : IModelProtocolClient
                 continue;
             }
             if (chunk is null) continue;
+            if (chunk.Error is { ValueKind: JsonValueKind.Object or JsonValueKind.String } error)
+                throw StreamFailure(call, streamPayload, error);
             if (!string.IsNullOrEmpty(chunk.Model))
                 resolvedModel = chunk.Model;
 
@@ -279,6 +290,7 @@ public sealed class OpenAiChatClient : IModelProtocolClient
             if (chunk.Choices is null || chunk.Choices.Count == 0)
                 continue;
 
+            finishReason = chunk.Choices[0].FinishReason is { Length: > 0 } fr ? fr : finishReason;
             var delta = chunk.Choices[0].Delta;
             if (delta is null) continue;
 
@@ -314,6 +326,11 @@ public sealed class OpenAiChatClient : IModelProtocolClient
             }
         }
 
+        if (finishReason == "error")
+            throw new ProviderHttpException(500, $"{call.Target.Name} completion failed mid-stream.");
+        if (!done && finishReason is null)
+            throw new IOException($"The answer of {call.Target.Name} ended before it was complete.");
+
         // Materialize the assembled turn.
         List<ResolvedToolCall>? toolCalls = null;
         if (toolCallsByIndex.Count > 0)
@@ -345,7 +362,21 @@ public sealed class OpenAiChatClient : IModelProtocolClient
             ToolCalls: toolCalls,
             Model: resolvedModel ?? call.Model,
             PromptTokens: promptTokens,
-            CompletionTokens: completionTokens);
+            CompletionTokens: completionTokens,
+            FinishReason: finishReason);
+    }
+
+    // An error inside the stream: the status is the frame's own code when it is one (the router then treats it as it would the same
+    // answer to the request), else a server error. The message is never read: it can quote what was sent.
+    private ProviderHttpException StreamFailure(ModelCall call, string frame, JsonElement error)
+    {
+        var status = error.ValueKind == JsonValueKind.Object && error.TryGetProperty("code", out var code)
+                     && code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var n) && n is >= 400 and <= 599
+            ? n
+            : 500;
+        var word = ProviderWire.ErrorCode(frame, "type") ?? ProviderWire.ErrorCode(frame, "code");
+        _logger.LogWarning("{Provider} streaming completion: error {Status} {Word} inside the stream", call.Target.Name, status, word);
+        return new ProviderHttpException(status, $"{call.Target.Name} completion failed mid-stream (HTTP {status}).");
     }
 
     // Accumulator for one streaming tool call (keyed by the delta's `index`).
@@ -710,6 +741,8 @@ public sealed class OpenAiChatClient : IModelProtocolClient
         // Present (with an empty/absent choices array) on the final usage chunk when stream_options.include_usage was requested (some
         // providers send it unasked). Nullable — a provider can omit it.
         [JsonPropertyName("usage")] public Usage? Usage { get; set; }
+        // A failure after the headers: {"error": {...}} in a frame, with or without choices.
+        [JsonPropertyName("error")] public JsonElement? Error { get; set; }
     }
 
     private sealed class StreamChoice

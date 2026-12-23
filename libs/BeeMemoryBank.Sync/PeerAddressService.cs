@@ -33,6 +33,9 @@ public enum PeerAddressOutcome
 
     /// <summary>Another peer has this address.</summary>
     InUse,
+
+    /// <summary>The row carries the change on this node only: this node has no administrator's right, so nothing was published.</summary>
+    SavedHereOnly,
 }
 
 /// <param name="Outcome">What happened.</param>
@@ -40,7 +43,7 @@ public enum PeerAddressOutcome
 /// <param name="Entry">The peer's row (as it is now), when there is one.</param>
 public sealed record PeerAddressResult(PeerAddressOutcome Outcome, string Message, WhitelistEntry? Entry = null)
 {
-    public bool Succeeded => Outcome is PeerAddressOutcome.Changed or PeerAddressOutcome.Unchanged;
+    public bool Succeeded => Outcome is PeerAddressOutcome.Changed or PeerAddressOutcome.Unchanged or PeerAddressOutcome.SavedHereOnly;
 }
 
 /// <summary>
@@ -95,8 +98,10 @@ public sealed class PeerAddressService(
     IAuditLogRepository audit,
     IHttpClientFactory httpFactory,
     ILogger<PeerAddressService> logger,
-    IPeerStateResetter? peerState = null)
+    IPeerStateResetter? peerState = null,
+    IDbConnectionFactory? db = null)
 {
+    private async Task<string?> RefusingPeerAsync() => db is null ? null : await OwnAdminRights.RefusingPeerAsync(db);
     /// <summary>The named client the probe uses: it follows no redirect and pins like every client that dials a sync peer (<c>AddNodeSync</c>).</summary>
     public const string HttpClientName = "bmb-address-probe";
 
@@ -165,12 +170,16 @@ public sealed class PeerAddressService(
 
         var before = PeerAddressPolicy.Fingerprint(entry.ApiAddress);
 
+        // Without an administrator's right the others would refuse the event: the address is this device's own until an administrator's
+        // change arrives, which outranks it (the row keeps the version it had).
+        var refusing = await RefusingPeerAsync();
         // Log first: the event mints the version the row has to carry, so that a peer's concurrent address change is judged against what this node announced.
-        var version = await events.LogWhitelistUpdateAsync(nodeId, address, null);
+        RowVersion? version = refusing is not null ? null : await events.LogWhitelistUpdateAsync(nodeId, address, null);
         entry.ApiAddress = address;
         entry.UpdatedAt = DateTime.UtcNow;
         // The address takes the event's version, nothing else (each field of the row has its own: WhitelistConcerns).
-        entry.StampLocal(version, WhitelistEventConcerns.ForLocalUpdate(nodeId, version.SourceNodeId, address, null));
+        if (version is { } published)
+            entry.StampLocal(published, WhitelistEventConcerns.ForLocalUpdate(nodeId, published.SourceNodeId, address, null));
         await whitelist.UpdateAsync(entry);
 
         // What the loop learned about the old address does not count for the new one, and the new one is tried at once (this signals a sync too).
@@ -189,6 +198,8 @@ public sealed class PeerAddressService(
             logger.LogWarning(ex, "The audit line of the address change of {NodeId} could not be written", nodeId);
         }
 
+        if (refusing is not null)
+            return new(PeerAddressOutcome.SavedHereOnly, "Saved on this device only. " + OwnAdminRights.Explain(refusing), entry);
         return new(PeerAddressOutcome.Changed, unverified ? "Saved. Nothing answers there yet." : "Address updated.", entry);
     }
 
@@ -233,9 +244,11 @@ public sealed class PeerAddressService(
             return new(PeerAddressOutcome.Unchanged, "The row already says this.", entry);
 
         var before = entry.ApiAddress;
+        var refusing = await RefusingPeerAsync();
         // Log first: the event mints the version the row has to carry, and it names the address the row will store, not the one that came in.
-        var version = await events.LogWhitelistUpdateAsync(entry.NodeId, address, proof.DisplayName, proof.IsSuperadmin, proof.TlsSpki, proof.TlsTrust,
-            proof.Ownership, proof.OwnerPersonId, proof.OwnerLabel);
+        // Without an administrator's right nothing is published and the row keeps its versions (see ChangeAsync).
+        RowVersion? version = refusing is not null ? null : await events.LogWhitelistUpdateAsync(entry.NodeId, address, proof.DisplayName,
+            proof.IsSuperadmin, proof.TlsSpki, proof.TlsTrust, proof.Ownership, proof.OwnerPersonId, proof.OwnerLabel);
         entry.ApiAddress = address;
         if (proof.DisplayName is not null) entry.DisplayName = proof.DisplayName;
         if (proof.IsSuperadmin is { } superadmin) entry.IsSuperadmin = superadmin;
@@ -251,8 +264,9 @@ public sealed class PeerAddressService(
         entry.TlsTrust = trust;
         entry.UpdatedAt = DateTime.UtcNow;
         // The fields the event names take its version, as on every node that receives it.
-        entry.StampLocal(version, WhitelistEventConcerns.ForLocalUpdate(entry.NodeId, version.SourceNodeId, address, proof.DisplayName,
-            proof.IsSuperadmin, proof.TlsSpki, proof.TlsTrust, proof.Ownership, proof.OwnerPersonId, proof.OwnerLabel));
+        if (version is { } published)
+            entry.StampLocal(published, WhitelistEventConcerns.ForLocalUpdate(entry.NodeId, published.SourceNodeId, address, proof.DisplayName,
+                proof.IsSuperadmin, proof.TlsSpki, proof.TlsTrust, proof.Ownership, proof.OwnerPersonId, proof.OwnerLabel));
         await whitelist.UpdateAsync(entry);
 
         // What the loop learned about the old address (or the old pairing) does not count for the new one, and the new one is tried at once.
@@ -262,6 +276,8 @@ public sealed class PeerAddressService(
             await AuditAsync(entry, moved ? "peer_address_changed" : "peer_repaired", via,
                 moved ? $"Address of {entry.DisplayName} changed by {actor} (host {PeerAddressPolicy.Fingerprint(before)} -> {PeerAddressPolicy.Fingerprint(address)})"
                     : $"Pairing of {entry.DisplayName} renewed by {actor}");
+        if (refusing is not null)
+            return new(PeerAddressOutcome.SavedHereOnly, "Saved on this device only. " + OwnAdminRights.Explain(refusing), entry);
         return new(PeerAddressOutcome.Changed, "Updated.", entry);
     }
 
@@ -275,6 +291,8 @@ public sealed class PeerAddressService(
     /// <param name="rawAddress">The address as it came in; null or blank leaves the row without one.</param>
     public async Task<PeerAddressResult> AdmitAsync(WhitelistEntry entry, string? rawAddress, string actor, string via, Func<WhitelistEntry, Task>? write = null)
     {
+        // An add is for the whole network; nothing is logged that the others would refuse.
+        if (await RefusingPeerAsync() is { } refusing) return new(PeerAddressOutcome.Refused, OwnAdminRights.Explain(refusing));
         string? address = null;
         if (!string.IsNullOrWhiteSpace(rawAddress))
         {

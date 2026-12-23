@@ -77,6 +77,7 @@ public sealed class AdminRestoreDialogTests : IAsyncLifetime
         var html = WebUtility.HtmlDecode(await AdminPageAsync());
 
         html.Should().Contain("This node becomes a new node.");
+        html.Should().Contain("may not know that a superadmin was removed meanwhile");
         html.Should().Contain("new identity");
         html.Should().Contain("new node id and a new signing key");
         html.Should().Contain("forgets");

@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BeeMemoryBank.Api.Services.BlindBackup;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace BeeMemoryBank.Integration.Tests;
 
@@ -17,8 +18,21 @@ public class BlindResticPasswordGuardTests : IAsyncLifetime
     private const string Old = "the-repository-password";
     private const string Other = "another-password";
 
-    private readonly BlindNodeFactory _factory = new();
+    private readonly BlindNodeFactory _factory = new()
+    {
+        TestServices = DropScheduleHostedService
+    };
     private readonly string _root = Path.Combine(Path.GetTempPath(), "bmb_guard_" + Guid.NewGuid().ToString("N"));
+
+    private static void DropScheduleHostedService(IServiceCollection services)
+    {
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            if (services[i].ServiceType == typeof(IHostedService) &&
+                services[i].ImplementationType == typeof(BlindBackupScheduleService))
+                services.RemoveAt(i);
+        }
+    }
 
     public Task InitializeAsync() => _factory.InitializeNodeAsync(displayName: "GuardNode");
 

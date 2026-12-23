@@ -1,4 +1,5 @@
 using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.Storage.Sqlite;
 
 namespace BeeMemoryBank.Api.Services;
 
@@ -39,7 +40,7 @@ public sealed class ApiStateResetHook(ChatDbConnectionFactory chatDbConnFactory,
         syncTokens.Clear();
 
         using var chatConn = chatDbConnFactory.CreateConnection();
-        using var chatTx = chatConn.BeginTransaction();
+        using var chatTx = chatConn.BeginWriteTransaction();
         foreach (var chatTable in new[] { "chat_attachment", "chat_message", "chat_conversation", "chat_api_key", "chat_provider_key" }
                      .Concat(BeeMemoryBank.Api.Dream.DreamSchema.ResetTables))
         {

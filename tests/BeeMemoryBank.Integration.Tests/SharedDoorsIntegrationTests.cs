@@ -20,7 +20,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.Integration.Tests;
 
-[Collection("DerivationCounter")]
+[Collection(HeavyOperationCollection.Name)]
 public class SharedDoorsIntegrationTests
     : IClassFixture<SealedNodeTemplate>, IAsyncLifetime
 {
@@ -751,6 +751,55 @@ public class SharedDoorsIntegrationTests
         finally
         {
             Array.Clear(homeSeed);
+        }
+    }
+
+    [Fact]
+    public async Task OutOfProcessPasswordChange_IsDetectedAndPublishedOnNextAnnouncerCycle()
+    {
+        // First cycle publishes the baseline list if not yet published.
+        var announcer = _homeFactory.Services.GetRequiredService<NodeStateAnnouncer>();
+        await announcer.TickAsync(DateTime.UtcNow);
+
+        long countBefore;
+        long aliceSlotId;
+        byte[] newSalt = RandomNumberGenerator.GetBytes(32);
+        byte[] newDoorPubKey = RandomNumberGenerator.GetBytes(32);
+        using (var scope = _homeFactory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<IDbConnectionFactory>();
+            using var conn = db.CreateConnection();
+            countBefore = await conn.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM tbl_event WHERE event_type = @t", new { t = EventTypes.SuperadminDoorsSet });
+            aliceSlotId = await conn.ExecuteScalarAsync<long>(
+                "SELECT key_slot_id FROM tbl_user WHERE username = 'bob'");
+
+            // Simulate another process (CLI password reset) updating the door material directly in the DB
+            // without calling the running node's in-process ISuperadminDoorsNotifier.
+            await conn.ExecuteAsync(
+                "UPDATE tbl_key_slot SET salt = @salt, door_public_key = @pub WHERE slot_id = @slotId",
+                new { salt = newSalt, pub = newDoorPubKey, slotId = aliceSlotId });
+
+            var afterCliCount = await conn.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM tbl_event WHERE event_type = @t", new { t = EventTypes.SuperadminDoorsSet });
+            afterCliCount.Should().Be(countBefore, "CLI process itself does not publish");
+        }
+
+        // Next regular announcer cycle detects the digest change and publishes a new superadmin_doors_set event.
+        await announcer.TickAsync(DateTime.UtcNow);
+
+        using (var scope = _homeFactory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<IDbConnectionFactory>();
+            using var conn = db.CreateConnection();
+            var countAfter = await conn.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM tbl_event WHERE event_type = @t", new { t = EventTypes.SuperadminDoorsSet });
+            countAfter.Should().Be(countBefore + 1, "the running accounts node publishes on its next cycle");
+
+            var peers = await scope.ServiceProvider.GetRequiredService<IWhitelistRepository>().GetAllActiveAsync();
+            var selfId = (await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync())!.NodeId;
+            var msg = AccountsHomeService.FormatPasswordChangeMessage(peers, isAccountsHome: true, selfId, includeEvictionNote: false, publisherCanRunNow: false);
+            msg.Should().Contain("next cycle").And.NotContain("on this node only");
         }
     }
 }

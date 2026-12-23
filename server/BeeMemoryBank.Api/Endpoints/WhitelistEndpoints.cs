@@ -54,7 +54,7 @@ public static class WhitelistEndpoints
             // events go out or when the peer reports, so a node with no address (never pulled from: a phone) showed the time of its last event, and in a
             // quiet network nothing at all (once "739772d ago", before pre-2000 times were treated as never).
             var identity = await nodeRepo.GetAsync();
-            var pulls = (await syncRepo.GetAllAsync()).ToDictionary(p => p.RemoteNodeId, p => (DateTime?)p.UpdatedAt);
+            var pulls = (await syncRepo.GetAllAsync()).ToDictionary(p => p.RemoteNodeId, p => p.PulledAt);
             var pushes = (await pushRepo.GetAllAsync()).ToDictionary(p => p.RemoteNodeId);
             var headSeq = await eventLogRepo.GetMaxSequenceAsync();
             var entries = new List<SyncStatusEntry>();
@@ -99,7 +99,7 @@ public static class WhitelistEndpoints
             var backfill = new WhitelistRevokeBackfill(dbFactory, nodeRepo, eventLogger, repo);
             var healed = await backfill.RunIfNeededAsync();
             return Results.Ok(new { healed });
-        }).RequireNonAgent();
+        }).RequireNonAgent().RequireNetworkStanding();
 
         // GET /api/whitelist — list active entries (no unlock required)
         group.MapGet("/", async (HttpContext ctx, IWhitelistRepository repo) =>
@@ -150,8 +150,18 @@ public static class WhitelistEndpoints
             if (entry == null || entry.Status != "A")
                 return Results.NotFound(new ErrorResponse($"Node {nodeId} not found in whitelist"));
 
+            // CanGenerateEmbeddings is this node's own; the name is every node's.
+            var refused = await RefusalAsync(ctx);
+            if (refused is not null && req.DisplayName != null && req.DisplayName != entry.DisplayName)
+                return refused;
             if (req.DisplayName != null) entry.DisplayName = req.DisplayName;
             if (req.CanGenerateEmbeddings.HasValue) entry.CanGenerateEmbeddings = req.CanGenerateEmbeddings.Value;
+            if (refused is not null)
+            {
+                entry.UpdatedAt = DateTime.UtcNow;
+                await repo.UpdateAsync(entry);
+                return Results.Ok(WhitelistEntryResponse.From(entry));
+            }
 
             // Tell the mesh, and stamp the row with the version that event published — the same
             // shape the /superadmin and /address handlers below already use. The event IS the
@@ -165,7 +175,7 @@ public static class WhitelistEndpoints
             await repo.UpdateAsync(entry);
             eventLogger.SignalSync();
             return Results.Ok(WhitelistEntryResponse.From(entry));
-        });
+        }).RequireNonAgent();
 
         // PUT /api/whitelist/{nodeId}/superadmin — promote or demote a peer
         group.MapPut("/{nodeId:guid}/superadmin", async (
@@ -197,6 +207,8 @@ public static class WhitelistEndpoints
 
             if (entry.IsSuperadmin == req.IsSuperadmin)
                 return Results.Ok(WhitelistEntryResponse.From(entry));
+            if (await RefusalAsync(ctx) is { } refused)
+                return refused;
 
             // Tell the rest of the mesh FIRST, and write the row with the version that event
             // carried. Each node enforces the flag from its OWN whitelist row — EventApplier checks
@@ -244,6 +256,8 @@ public static class WhitelistEndpoints
             var entry = await repo.GetByNodeIdAsync(nodeId, includeDeleted: true);
             if (entry == null || entry.Status != "A")
                 return Results.NotFound(new ErrorResponse($"Node {nodeId} not found in whitelist"));
+            if (await RefusalAsync(ctx) is { } refused)
+                return refused;
 
             var actor = ctx.Request.Headers["X-User-Id"].FirstOrDefault() ?? "system";
             var accountsHomeSvc = ctx.RequestServices.GetService<BeeMemoryBank.Vault.SharedDoors.AccountsHomeService>();
@@ -275,6 +289,8 @@ public static class WhitelistEndpoints
         {
             if (!session.IsUnlocked)
                 return Results.Json(new ErrorResponse("Session is locked"), statusCode: 403);
+            if (await RefusalAsync(ctx) is { } refused)
+                return refused;
 
             var localIdentity = await nodeIdentityRepo.GetAsync();
             var actor = ctx.Request.Headers["X-User-Id"].FirstOrDefault() ?? "system";
@@ -358,6 +374,7 @@ public static class WhitelistEndpoints
             return result.Outcome switch
             {
                 PeerAddressOutcome.NotFound => Results.NotFound(new ErrorResponse(result.Message)),
+                PeerAddressOutcome.SavedHereOnly => Results.Ok(WhitelistEntryResponse.From(result.Entry!) with { Notice = result.Message }),
                 _ when result.Succeeded => Results.Ok(WhitelistEntryResponse.From(result.Entry!)),
                 _ => Results.BadRequest(new ErrorResponse(result.Message)),
             };
@@ -403,6 +420,8 @@ public static class WhitelistEndpoints
             if (BlindNodeId.IsBlind(nodeId))
                 return Results.BadRequest(new ErrorResponse(
                     "A blind node is called by the certificate pinned in its pair code. Add it again from its pair code to change that."));
+            if (await RefusalAsync(ctx) is { } refused)
+                return refused;
 
             var actor = ctx.Request.Headers["X-User-Id"].FirstOrDefault() ?? "system";
             var mode = req.Trust?.Trim().ToLowerInvariant();
@@ -517,7 +536,7 @@ public static class WhitelistEndpoints
 
             await repo.SetAutoAcceptRestoreAsync(nodeId.ToString(), req.AutoAccept);
             return Results.Ok(new { success = true, autoAccept = req.AutoAccept });
-        });
+        }).RequireNonAgent();
 
         // PUT /api/whitelist/{nodeId}/auto-accept-dek-rotation — toggle auto-accept DEK rotation
         group.MapPut("/{nodeId:guid}/auto-accept-dek-rotation", async (
@@ -551,7 +570,7 @@ public static class WhitelistEndpoints
 
             await repo.SetAutoAcceptDekRotationAsync(nodeId.ToString(), req.AutoAccept);
             return Results.Ok(new { success = true, autoAccept = req.AutoAccept });
-        });
+        }).RequireNonAgent();
 
         // DELETE /api/whitelist/{nodeId} — revoke access (requires unlock)
         group.MapDelete("/{nodeId:guid}", async (
@@ -569,6 +588,15 @@ public static class WhitelistEndpoints
             if (entry == null || entry.Status != "A")
                 return Results.NotFound(new ErrorResponse($"Node {nodeId} not found in whitelist"));
 
+            // The others would refuse this node's revoke: the device is cut off here, nothing is published, and the answer says so.
+            var db = ctx.RequestServices.GetRequiredService<IDbConnectionFactory>();
+            if (await OwnAdminRights.RefusingPeerAsync(db) is { } refusing)
+            {
+                await OwnAdminRights.RevokeHereAsync(repo, nodeId);
+                await CleanupRevokedPeerAsync(ctx.RequestServices, nodeId, peerState);
+                return Results.Ok(new { notice = "Removed from this device only. " + OwnAdminRights.Explain(refusing) });
+            }
+
             // Log first: the revoke's version is what a later whitelist_add is compared against,
             // and an add issued BEFORE this revoke must lose that comparison.
             var version = await eventLogger.LogWhitelistRevokeAsync(nodeId);
@@ -578,7 +606,7 @@ public static class WhitelistEndpoints
                 await notifier.NotifyChangedAsync(immediate: true);
 
             return Results.NoContent();
-        });
+        }).RequireNonAgent();
     }
 
     internal static async Task CleanupRevokedPeerAsync(IServiceProvider sp, Guid nodeId, IPeerStateResetter? peerState = null)
@@ -603,6 +631,20 @@ public static class WhitelistEndpoints
             .OrderBy(u => u.Id)
             .FirstOrDefault();
     }
+
+    /// <summary>
+    /// A change of a peer's row is for the whole network: from a node the others do not see as a superadmin they would refuse it, so it
+    /// is not made at all and the answer says where to make it.
+    /// </summary>
+    internal static async Task<IResult?> RefusalAsync(HttpContext ctx) =>
+        await OwnAdminRights.RefusingPeerAsync(ctx.RequestServices.GetRequiredService<IDbConnectionFactory>()) is { } peer
+            ? Results.Json(new ErrorResponse(OwnAdminRights.Explain(peer)), statusCode: 409)
+            : null;
+
+    /// <summary>For an endpoint that adds or removes a device or moves the accounts: refused where the network would not take it.</summary>
+    internal static RouteHandlerBuilder RequireNetworkStanding(this RouteHandlerBuilder builder) =>
+        builder.AddEndpointFilter(async (context, next) =>
+            await RefusalAsync(context.HttpContext) is { } refused ? refused : await next(context));
 
     private sealed record ReviewOwnershipSkippedItem(Guid NodeId, string Reason);
 

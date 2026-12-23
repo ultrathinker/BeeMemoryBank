@@ -1,203 +1,93 @@
 using System.Text.Json;
 using BeeMemoryBank.Api.Helpers;
-using BeeMemoryBank.Core.Embeddings;
-using BeeMemoryBank.Embeddings;
-using BeeMemoryBank.Core.Models;
-using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.Api.Tools;
 
 namespace BeeMemoryBank.Api.Services;
 
 public sealed partial class ChatToolDispatcher
 {
-    // ── READ tools ──────────────────────────────────────────────────────────
+    // ── READ tools: the bodies are BeeMemoryBank.Api.Tools (shared with MCP), the answers ChatToolAnswers ────────────
 
-    // Mirrors BeeSearchTools.Search / SearchEndpoints GET /api/search (metadata path).
+    // The most rows one answer can show is far below this: more are never read from the database.
+    private const int ListPage = 500;
+
     private async Task<string> SearchAsync(JsonElement args)
     {
-        var keywords = args.TryGetProperty("keywords", out var kw) ? kw.GetString() : null;
+        var keywords = Text(args, "keywords");
         if (string.IsNullOrWhiteSpace(keywords))
             return ErrorJson("keywords is required");
 
-        var results = await searchService.SearchAsync(keywords!);
-        return JsonSerializer.Serialize(new
-        {
-            folders = results.Folders.Select(f => new { path = f.Path, name = f.Name }),
-            articles = results.Articles.Select(a => new { id = a.Id, title = a.Title, treePath = a.TreePath })
-        }, JsonOpts);
+        return ChatToolAnswers.Search(await Searches.ByTitleAsync(keywords, Number(args, "limit")));
     }
 
-    // Mirrors BeeReadTools.ListArticles / ArticleEndpoints GET /api/articles.
+    private async Task<string> SearchContentAsync(JsonElement args)
+    {
+        var keywords = Text(args, "keywords");
+        if (string.IsNullOrWhiteSpace(keywords))
+            return ErrorJson("keywords is required");
+
+        var mode = Text(args, "mode");
+        if (!SearchTool.TryParseMode(mode, out var parsed))
+            return ErrorJson($"invalid mode '{mode}'. Valid values: hybrid, keyword, semantic.");
+
+        return ChatToolAnswers.Search(await Searches.InContentAsync(keywords, parsed, Number(args, "limit")));
+    }
+
+    private SearchTool Searches => new(searchService, hybridSearchService, session);
+
     private async Task<string> ListArticlesAsync(JsonElement args)
     {
-        var treePath = args.TryGetProperty("treePath", out var tp) ? tp.GetString() : null;
-        var articles = await articleService.ListAsync(treePath);
-        return JsonSerializer.Serialize(articles.Select(a => new
-        {
-            id = a.Id, title = a.Title, treePath = a.TreePath,
-            status = a.Status, createdAt = a.CreatedAt, updatedAt = a.UpdatedAt
-        }), JsonOpts);
+        var treePath = Text(args, "treePath");
+        var limit = Number(args, "limit") is { } l ? Math.Max(1, l) : (int?)null;
+        var offset = Math.Max(0, Number(args, "offset") ?? 0);
+
+        var page = await articleService.ListAsync(treePath, null, Math.Min(limit ?? ListPage, ListPage), offset);
+        var total = await articleService.CountAsync(treePath);
+        return ChatToolAnswers.List(page, total, offset, limit);
     }
 
-    // Mirrors BeeReadTools.GetTree (articleService.ListAsync + folderRepo.GetAllActiveAsync, both
-    // scope-filtered by the ambient CallerScope).
     private async Task<string> GetTreeAsync(JsonElement args)
     {
-        var path = args.TryGetProperty("path", out var p) ? p.GetString() : null;
-
-        var articles = await articleService.ListAsync(path);
-        var folders = await folderRepo.GetAllActiveAsync();
-
-        var articlesByPath = articles
-            .GroupBy(a => a.TreePath)
-            .ToDictionary(g => g.Key, g => g.Select(a => new { id = a.Id, title = a.Title }).ToList());
-
-        var folderMeta = folders.ToDictionary(f => f.Path, f => f);
-        var allPaths = new HashSet<string>(folders.Select(f => f.Path));
-        foreach (var a in articles) allPaths.Add(a.TreePath);
-
-        var filteredPaths = path != null
-            ? allPaths.Where(p => p == path || p.StartsWith(path.TrimEnd('/') + "/", StringComparison.Ordinal))
-            : allPaths;
-
-        var byPath = filteredPaths.OrderBy(p => p).Select(p =>
-        {
-            folderMeta.TryGetValue(p, out var meta);
-            return new
-            {
-                path = p,
-                isSystem = meta?.IsSystem ?? false,
-                isRemote = meta?.RemoteSubscriptionId.HasValue ?? false,
-                articles = articlesByPath.TryGetValue(p, out var arts) ? arts.Cast<object>().ToList() : new List<object>()
-            };
-        });
-
-        return JsonSerializer.Serialize(new { paths = byPath }, JsonOpts);
+        var tree = await treeService.GetTreePathsAsync(
+            Text(args, "path"), Number(args, "depth"), Number(args, "limit"), Number(args, "offset") ?? 0);
+        return ChatToolAnswers.Tree(tree);
     }
 
-    // Shares BeeReadTools.GetArticle's gate order via ArticleContentPolicy:
-    // metadata (scope-filtered) -> protected check -> session-lock check -> explicit folder-ACL
-    // re-check -> decrypt. Content is withheld — never an exception — for every reason a caller
-    // might not get it, so a locked vault or a denied folder degrades to a clear tool result.
+    private ArticleReadTool Reads => new(articleService, session, folderAccess, conceptTags, versionRepo);
+
     private async Task<string> GetArticleAsync(JsonElement args, HttpContext ctx)
     {
-        if (!args.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var id))
+        if (!Guid.TryParse(Text(args, "id"), out var id))
             return ErrorJson("id (GUID) is required");
 
         // Default true; only an explicit JSON false disables the content read.
-        var includeContent = true;
-        if (args.TryGetProperty("content", out var cEl) && cEl.ValueKind == JsonValueKind.False)
-            includeContent = false;
+        var includeContent = !(args.TryGetProperty("content", out var cEl) && cEl.ValueKind == JsonValueKind.False);
 
-        var (userId, agentId, isSuperadmin) = CallerIdentity.Extract(ctx);
-        var gate = await ArticleContentPolicy.ResolveAsync(
-            id, includeContent, userId, agentId, isSuperadmin, articleService, session, folderAccess);
+        var view = await Reads.GetAsync(id, includeContent, CallerIdentity.Extract(ctx));
+        if (view.Status == ArticleContentPolicy.Status.NotFound)
+            return ErrorJson(view.Deleted is null ? $"article {id} not found" : $"article {id} was deleted");
 
-        if (gate.Status == ArticleContentPolicy.Status.NotFound)
-            return ErrorJson($"article {id} not found");
-
-        var article = gate.Article!;
-        var tags = await conceptTagService.GetByArticleIdAsync(id);
-        var (relatedCount, relatedStrength) = await conceptTagService.GetRelatedTagSummaryAsync(id);
-
-        return gate.Status switch
-        {
-            // Protected articles: second-layer (passphrase) encryption. No passphrase in the chat
-            // path (and none ever will be) — body stays opaque.
-            ArticleContentPolicy.Status.Protected => JsonSerializer.Serialize(new
-            {
-                id = article.Id, title = article.Title, treePath = article.TreePath,
-                tags, relatedCount, relatedStrength,
-                content = (string?)null,
-                isProtected = true,
-                notice = "This article is password-protected (second-layer encryption). Its body can only be unlocked by a human in the web/mobile UI.",
-                createdAt = article.CreatedAt, updatedAt = article.UpdatedAt
-            }, JsonOpts),
-
-            ArticleContentPolicy.Status.Locked => JsonSerializer.Serialize(new
-            {
-                id = article.Id, title = article.Title, treePath = article.TreePath,
-                tags, relatedCount, relatedStrength,
-                content = (string?)null,
-                isLocked = true,
-                notice = "The vault is locked. Unlock it to read article content; metadata is still available."
-            }, JsonOpts),
-
-            ArticleContentPolicy.Status.AccessDenied => JsonSerializer.Serialize(new
-            {
-                id = article.Id, title = article.Title, treePath = article.TreePath,
-                tags, relatedCount, relatedStrength,
-                content = (string?)null,
-                accessDenied = true,
-                notice = "You don't have permission to read this article's content."
-            }, JsonOpts),
-
-            ArticleContentPolicy.Status.Ok when includeContent => JsonSerializer.Serialize(new
-            {
-                id = article.Id, title = article.Title, treePath = article.TreePath,
-                tags, relatedCount, relatedStrength,
-                content = gate.Content,
-                createdAt = article.CreatedAt, updatedAt = article.UpdatedAt
-            }, JsonOpts),
-
-            _ => JsonSerializer.Serialize(new // Ok, metadata only (content=false)
-            {
-                id = article.Id, title = article.Title, treePath = article.TreePath,
-                tags, relatedCount, relatedStrength,
-                createdAt = article.CreatedAt, updatedAt = article.UpdatedAt
-            }, JsonOpts)
-        };
+        // No passphrase in the chat path (and none ever will be): a protected body stays opaque.
+        var answer = ArticleReadTool.ToJson(view, includeContent,
+            "This article is password-protected (second-layer encryption). Its body can only be unlocked by a human in the web/mobile UI.",
+            files: null, ChatToolLimits.Json);
+        return view.Content is { } body
+            ? ChatToolAnswers.Article(answer, body, Number(args, "offset") ?? 0)
+            : answer.ToJsonString(ChatToolLimits.Json);
     }
 
-    // Mirrors BeeSearchTools.SearchContent / POST /api/search/hybrid.
-    // Degrades to title-only search (with a notice) when locked or when ranked/semantic search is
-    // unavailable, rather than failing outright; an unrecognized mode value is a hard error.
-    private async Task<string> SearchContentAsync(JsonElement args)
+    // ── arguments ──────────────────────────────────────────────────────────
+
+    private static string? Text(JsonElement args, string name) =>
+        args.ValueKind == JsonValueKind.Object && args.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString()
+            : null;
+
+    // A number, or the text of one (models send both).
+    private static int? Number(JsonElement args, string name)
     {
-        var keywords = args.TryGetProperty("keywords", out var kw) ? kw.GetString() : null;
-        if (string.IsNullOrWhiteSpace(keywords))
-            return ErrorJson("keywords is required");
-
-        var modeArg = args.TryGetProperty("mode", out var m) ? m.GetString() : null;
-        var parsedMode = SearchMode.Hybrid;
-        if (!string.IsNullOrEmpty(modeArg) && !Enum.TryParse(modeArg, ignoreCase: true, out parsedMode))
-            return ErrorJson($"invalid mode '{modeArg}'. Valid values: hybrid, keyword, semantic.");
-
-        var titleMatches = await searchService.SearchAsync(keywords!);
-
-        string? notice = null;
-        List<Article> ranked;
-        if (!session.IsUnlocked)
-        {
-            ranked = [];
-            notice = "Vault is locked — searched titles/metadata only (body search skipped).";
-        }
-        else
-        {
-            try
-            {
-                ranked = await hybridSearchService.SearchAsync(keywords!, parsedMode);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ModelUnavailableException)
-            {
-                ranked = [];
-                notice = parsedMode == SearchMode.Semantic
-                    ? "Meaning-based search is unavailable on this node — searched titles/metadata only."
-                    : "Ranked content search is unavailable — searched titles/metadata only.";
-            }
-        }
-
-        var seenIds = new HashSet<Guid>(ranked.Select(a => a.Id));
-        var merged = new List<Article>(ranked);
-        foreach (var a in titleMatches.Articles)
-        {
-            if (seenIds.Add(a.Id)) merged.Add(a);
-        }
-
-        return JsonSerializer.Serialize(new
-        {
-            folders = titleMatches.Folders.Select(f => new { path = f.Path, name = f.Name }),
-            articles = merged.Select(a => new { id = a.Id, title = a.Title, treePath = a.TreePath }),
-            notice
-        }, JsonOpts);
+        if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(name, out var v)) return null;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)) return n;
+        return v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out var parsed) ? parsed : null;
     }
 }

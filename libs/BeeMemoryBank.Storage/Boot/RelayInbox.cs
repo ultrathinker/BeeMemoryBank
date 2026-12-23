@@ -29,7 +29,7 @@ public sealed class RelayInbox : IRelayInbox
     {
         using var connection = _factory.Open();
         // IMMEDIATE: the sequence is computed from the table, two writers must not compute the same one.
-        using var transaction = connection.BeginTransaction(deferred: false);
+        using var transaction = connection.BeginWriteTransaction();
         try
         {
             var eventId = evt.EventId.ToString("D");
@@ -121,7 +121,7 @@ public sealed class RelayInbox : IRelayInbox
     {
         if (eventIds.Count == 0) return;
         using var connection = _factory.Open();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = connection.BeginWriteTransaction();
         foreach (var id in eventIds)
             await connection.ExecuteAsync("DELETE FROM tbl_relay_event WHERE event_id = @id", new { id = id.ToString("D") }, transaction);
         transaction.Commit();
@@ -163,7 +163,7 @@ public sealed class RelayInbox : IRelayInbox
     {
         if (hashes.Count == 0) return;
         using var connection = _factory.Open();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = connection.BeginWriteTransaction();
         foreach (var hash in hashes)
             await connection.ExecuteAsync("DELETE FROM tbl_relay_blob WHERE hash = @hash", new { hash }, transaction);
         transaction.Commit();
@@ -201,7 +201,7 @@ public sealed class RelayInbox : IRelayInbox
                 cancellationToken: ct))).ToHashSet(StringComparer.Ordinal);
         if (tables.Count == 0) return;
 
-        using var transaction = connection.BeginTransaction();
+        using var transaction = connection.BeginWriteTransaction();
         if (tables.Contains("tbl_relay_report"))
         {
             await connection.ExecuteAsync(

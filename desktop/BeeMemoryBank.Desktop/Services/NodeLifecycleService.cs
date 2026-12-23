@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using BeeMemoryBank.AppPaths;
+using BeeMemoryBank.Hosting;
 
 namespace BeeMemoryBank.Desktop.Services;
 
@@ -56,6 +57,12 @@ public sealed record NodeLifecycleResult
         => new() { Success = false, ErrorMessage = message, RecoveredVaultDir = recoveredVaultDir };
 }
 
+public sealed class NodeProcessExitedEventArgs(int? exitCode, string? failureReason = null) : EventArgs
+{
+    public int? ExitCode { get; } = exitCode;
+    public string? FailureReason { get; } = failureReason;
+}
+
 /// <summary>
 /// Hosts (spawns) or attaches to a BeeMemoryBank.Node (bmbd) process for a given data
 /// directory, and stops it again. Extracted verbatim from MainWindow.HostOrAttachAsync /
@@ -76,6 +83,47 @@ public sealed class NodeLifecycleService : INodeLifecycleService
     // no handle to it at all (see StartOrAttachAsync) and StopAsync must leave it untouched.
     private bool _ownsProcess;
     private StreamWriter? _hostedStdin;
+    private readonly object _exitLock = new();
+    private EventHandler? _exitHandler;
+    private bool _intentionalStop;
+    private string? _activeDataDir;
+    private int? _lastUnexpectedExitCode;
+    private string? _lastUnexpectedFailureReason;
+
+    private const string FailureFileName = "node.failure.txt";
+    private const int MaxFailureReasonLength = 2000;
+
+    /// <summary>
+    /// True while a hosted node started by this service is still tracked as running (false after
+    /// it exits unexpectedly or after <see cref="StopAsync"/>).
+    /// </summary>
+    public bool HasRunningHostedNode
+    {
+        get
+        {
+            lock (_exitLock)
+            {
+                return _nodeProcess != null && _ownsProcess && !_intentionalStop;
+            }
+        }
+    }
+
+    public int? LastUnexpectedExitCode
+    {
+        get { lock (_exitLock) return _lastUnexpectedExitCode; }
+    }
+
+    public string? LastUnexpectedFailureReason
+    {
+        get { lock (_exitLock) return _lastUnexpectedFailureReason; }
+    }
+
+    /// <summary>
+    /// Raised (on a thread-pool thread) when a hosted node process exits unexpectedly after
+    /// startup succeeded. Not raised for attached external nodes, startup failures, or
+    /// intentional stops via <see cref="StopAsync"/>.
+    /// </summary>
+    public event EventHandler<NodeProcessExitedEventArgs>? HostedNodeExited;
 
     // Set when StartOrAttachAsync attached to a node it did not start; cleared by a hosted start and by StopAsync.
     private volatile bool _attachedExternal;
@@ -228,15 +276,23 @@ public sealed class NodeLifecycleService : INodeLifecycleService
             if (!attached)
             {
                 _attachedExternal = false;
+                _lastUnexpectedExitCode = null;
+                _lastUnexpectedFailureReason = null;
+                _activeDataDir = dataDir;
                 progress?.Report("Locating BeeMemoryBank.Node executable...");
                 var nodeExePath = TestOnly_NodeExePathOverride ?? ResolveNodeExePath();
 
                 progress?.Report("Starting background node service...");
 
-                // Clean up any stale runtime.json to avoid parsing old files
+                // Clean up any stale runtime.json / node.failure.txt to avoid parsing old files
                 if (File.Exists(runtimeJsonPath))
                 {
                     try { File.Delete(runtimeJsonPath); } catch { }
+                }
+                var failureFilePath = Path.Combine(dataDir, FailureFileName);
+                if (File.Exists(failureFilePath))
+                {
+                    try { File.Delete(failureFilePath); } catch { }
                 }
 
                 // bmbd's own --auto mode discovers the sibling api/ and web/ folders and
@@ -367,12 +423,19 @@ public sealed class NodeLifecycleService : INodeLifecycleService
                 // Start polling for .runtime.json
                 progress?.Report("Waiting for node services to start (up to 60s)...");
                 var stopwatch = Stopwatch.StartNew();
+                var startedUtc = DateTime.UtcNow;
 
-                while (stopwatch.Elapsed < TestOnly_ReadinessTimeout && !ct.IsCancellationRequested)
+                // Past the ceiling only while the node's Api says it is still starting (a long copy or migration): StartupHeartbeat.
+                var apiReadyFile = Path.Combine(dataDir, "api.ready");
+                while (!ct.IsCancellationRequested
+                       && (stopwatch.Elapsed < TestOnly_ReadinessTimeout || StartupHeartbeat.StillWaitedFor(apiReadyFile, startedUtc)))
                 {
                     if (proc.HasExited)
                     {
-                        throw new Exception($"Node process exited prematurely with code {proc.ExitCode}. Check bmbd logs.");
+                        var failureReason = ReadLastFailureReason(dataDir);
+                        throw new Exception(string.IsNullOrEmpty(failureReason)
+                            ? $"Node process exited prematurely with code {proc.ExitCode}. Check bmbd logs."
+                            : $"Node process stopped with code {proc.ExitCode}: {failureReason}");
                     }
 
                     if (File.Exists(runtimeJsonPath))
@@ -409,6 +472,8 @@ public sealed class NodeLifecycleService : INodeLifecycleService
                 {
                     throw new TimeoutException("Timed out waiting for BeeMemoryBank.Node services to become ready.");
                 }
+
+                AttachExitWatcher(proc);
             }
 
             return NodeLifecycleResult.Ok(frontUrl!, recoveredVaultDir);
@@ -492,17 +557,120 @@ public sealed class NodeLifecycleService : INodeLifecycleService
         }
     }
 
+    public static string? ReadLastFailureReason(string? dataDir)
+    {
+        if (string.IsNullOrWhiteSpace(dataDir)) return null;
+        try
+        {
+            var path = Path.Combine(dataDir, FailureFileName);
+            if (!File.Exists(path)) return null;
+            var text = File.ReadAllText(path).Trim();
+            if (text.Length == 0) return null;
+            return text.Length > MaxFailureReasonLength ? text[..MaxFailureReasonLength] : text;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void AttachExitWatcher(Process proc)
+    {
+        var dataDir = _activeDataDir;
+        EventHandler exitHandler = (_, _) =>
+        {
+            bool shouldNotify = false;
+            int? exitCode = null;
+            string? failureReason = null;
+            lock (_exitLock)
+            {
+                if (ReferenceEquals(_nodeProcess, proc) && _ownsProcess && !_intentionalStop)
+                {
+                    shouldNotify = true;
+                    _nodeProcess = null;
+                    _hostedStdin = null;
+                    _ownsProcess = false;
+                    _exitHandler = null;
+                    try { exitCode = proc.ExitCode; } catch { }
+                    failureReason = ReadLastFailureReason(dataDir);
+                    _lastUnexpectedExitCode = exitCode;
+                    _lastUnexpectedFailureReason = failureReason;
+                }
+            }
+            if (shouldNotify)
+            {
+                try { proc.Dispose(); } catch { }
+                HostedNodeExited?.Invoke(this, new NodeProcessExitedEventArgs(exitCode, failureReason));
+            }
+        };
+
+        bool alreadyExited = false;
+        int? immediateExitCode = null;
+        string? immediateFailureReason = null;
+        lock (_exitLock)
+        {
+            _intentionalStop = false;
+            _lastUnexpectedExitCode = null;
+            _lastUnexpectedFailureReason = null;
+            _exitHandler = exitHandler;
+            try
+            {
+                proc.EnableRaisingEvents = true;
+                proc.Exited += exitHandler;
+                if (proc.HasExited)
+                {
+                    alreadyExited = true;
+                    _nodeProcess = null;
+                    _hostedStdin = null;
+                    _ownsProcess = false;
+                    _exitHandler = null;
+                    try { immediateExitCode = proc.ExitCode; } catch { }
+                    immediateFailureReason = ReadLastFailureReason(dataDir);
+                    _lastUnexpectedExitCode = immediateExitCode;
+                    _lastUnexpectedFailureReason = immediateFailureReason;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Error subscribing to node process exit: {ex.Message}");
+            }
+        }
+
+        if (alreadyExited)
+        {
+            try { proc.Dispose(); } catch { }
+            _ = Task.Run(() => HostedNodeExited?.Invoke(this, new NodeProcessExitedEventArgs(immediateExitCode, immediateFailureReason)));
+        }
+    }
+
     private async Task StopCoreAsync(TimeSpan gracefulTimeout, CancellationToken ct)
     {
-        var proc = _nodeProcess;
-        var stdin = _hostedStdin;
-        var owned = _ownsProcess;
+        Process? proc;
+        StreamWriter? stdin;
+        bool owned;
+        EventHandler? exitHandler;
 
-        // Clear references up front so a concurrent/re-entrant StopAsync is a no-op.
-        _nodeProcess = null;
-        _hostedStdin = null;
-        _ownsProcess = false;
+        // Clear references up front under the exit lock so a concurrent/re-entrant StopAsync
+        // is a no-op and an intentional stop can never raise HostedNodeExited.
+        lock (_exitLock)
+        {
+            _intentionalStop = true;
+            proc = _nodeProcess;
+            stdin = _hostedStdin;
+            owned = _ownsProcess;
+            exitHandler = _exitHandler;
+            _nodeProcess = null;
+            _hostedStdin = null;
+            _ownsProcess = false;
+            _exitHandler = null;
+            _activeDataDir = null;
+        }
         _attachedExternal = false;
+
+        if (proc != null && exitHandler != null)
+        {
+            try { proc.Exited -= exitHandler; } catch { }
+        }
 
         if (proc == null || !owned)
         {
@@ -603,12 +771,17 @@ public sealed class NodeLifecycleService : INodeLifecycleService
         }
     }
 
-    internal void TestOnly_SetHosted(Process proc, StreamWriter stdin)
+    internal void TestOnly_SetHosted(Process proc, StreamWriter stdin, string? dataDir = null)
     {
-        _nodeProcess = proc;
-        _hostedStdin = stdin;
-        _ownsProcess = true;
-        _attachedExternal = false;
+        lock (_exitLock)
+        {
+            _nodeProcess = proc;
+            _hostedStdin = stdin;
+            _ownsProcess = true;
+            _attachedExternal = false;
+            _activeDataDir = dataDir;
+        }
+        AttachExitWatcher(proc);
     }
 
     internal void TestOnly_SetAttached(Process proc)

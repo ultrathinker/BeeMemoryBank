@@ -179,7 +179,7 @@ public sealed class NodeSealedStartTests
         // The files that were there are byte for byte what they were; the node adds only its own bookkeeping (the file the network front writes).
         var after = Hashes();
         after.Where(f => before.ContainsKey(f.Key)).ToDictionary(f => f.Key, f => f.Value).Should().BeEquivalentTo(before, "the orchestrator opens no database and writes nothing into the folder");
-        after.Keys.Except(before.Keys).Should().BeSubsetOf(["network.listening.json", ".runtime.json", "node.status.json"], "nothing but its own bookkeeping appears");
+        after.Keys.Except(before.Keys).Should().BeSubsetOf(["network.listening.json", "network.listening.json.tmp", ".runtime.json", "node.status.json"], "nothing but its own bookkeeping appears");
     }
 
     [Fact]
@@ -195,6 +195,6 @@ public sealed class NodeSealedStartTests
         (await WaitForAsync(() => File.Exists(ReadyFile))).Should().BeTrue(node.Output);
         var after = Hashes();
         after.Where(f => before.ContainsKey(f.Key)).ToDictionary(f => f.Key, f => f.Value).Should().BeEquivalentTo(before, "no file is deleted, moved, renamed or changed");
-        after.Keys.Except(before.Keys).Should().BeSubsetOf(["network.listening.json", ".runtime.json", "node.status.json"], "nothing but its own bookkeeping appears");
+        after.Keys.Except(before.Keys).Should().BeSubsetOf(["network.listening.json", "network.listening.json.tmp", ".runtime.json", "node.status.json"], "nothing but its own bookkeeping appears");
     }
 }

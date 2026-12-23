@@ -130,37 +130,42 @@ public static class DekRewrapper
         Report(progress, DekRotationFlowStep.ReWrappingPerItem, 20,
             isInitiator ? "Re-wrapping article bodies..." : "Auto-accept: re-wrapping article bodies...");
 
+        // The keys this node has left behind. A row can still be under one of them: it arrived late, from a node that had not
+        // rotated yet. Its readers open it with them, so the rotation moves it to the new key rather than leave it on an old one.
         using var conn = connFactory.CreateConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
+        // Copied once the transaction is open: opening it is what can fail here, and it must leave no copy of a key behind.
+        var retired = sessionService.GetCandidateDeks()
+            .Where(k => !k.AsSpan().SequenceEqual(oldDek) && !k.AsSpan().SequenceEqual(newDek)).ToList();
         try
         {
-            tally.Add(ReWrapTableAsync(conn, tx, "tbl_article_body", "article_id", "encrypted_dek", "dek_iv", oldDek, newDek, logger: logger));
+            tally.Add(ReWrapTableAsync(conn, tx, "tbl_article_body", "article_id", "encrypted_dek", "dek_iv", oldDek, newDek, logger: logger, retiredDeks: retired));
             Report(progress, DekRotationFlowStep.ReWrappingPerItem, 35,
                 isInitiator ? "Re-wrapping article versions..." : "Auto-accept: re-wrapping article versions...");
 
             // aadIdColumn = "article_id": version/conflict rows are keyed by their own GUID but
             // carry a copy of the ARTICLE's wrapped DEK, so the AAD is the article's.
             tally.Add(ReWrapTableAsync(conn, tx, "tbl_article_version", "id", "encrypted_dek", "dek_iv", oldDek, newDek,
-                aadIdColumn: "article_id", logger: logger));
+                aadIdColumn: "article_id", logger: logger, retiredDeks: retired));
             Report(progress, DekRotationFlowStep.ReWrappingPerItem, 50,
                 isInitiator ? "Re-wrapping conflict versions..." : "Auto-accept: re-wrapping conflict versions...");
 
             tally.Add(ReWrapTableAsync(conn, tx, "tbl_conflict_version", "id", "encrypted_dek", "dek_iv", oldDek, newDek,
-                aadIdColumn: "article_id", logger: logger));
+                aadIdColumn: "article_id", logger: logger, retiredDeks: retired));
             Report(progress, DekRotationFlowStep.ReWrappingPerItem, 65,
                 isInitiator ? "Re-wrapping media..." : "Auto-accept: re-wrapping media...");
 
-            tally.Add(ReWrapTableAsync(conn, tx, "tbl_media", "id", "encrypted_dek", "dek_iv", oldDek, newDek, logger: logger));
+            tally.Add(ReWrapTableAsync(conn, tx, "tbl_media", "id", "encrypted_dek", "dek_iv", oldDek, newDek, logger: logger, retiredDeks: retired));
 
             Report(progress, DekRotationFlowStep.ReWrappingPerItem, 70,
                 isInitiator ? "Re-wrapping projection matrix..." : "Auto-accept: re-wrapping projection matrix...");
 
-            ReWrapProjectionMatrix(conn, tx, oldDek, newDek, tally, logger);
+            ReWrapProjectionMatrix(conn, tx, oldDek, newDek, tally, logger, retired);
 
             Report(progress, DekRotationFlowStep.ReWrappingPerItem, 72,
                 isInitiator ? "Re-wrapping node data keys..." : "Auto-accept: re-wrapping node data keys...");
 
-            ReWrapNodeDataKeys(conn, tx, oldDek, newDek, tally, logger);
+            ReWrapNodeDataKeys(conn, tx, oldDek, newDek, tally, logger, retired);
 
             // Keep the key being retired, sealed under the new one (after the pass above, so it is
             // not re-wrapped twice): a body that arrives under it later, from a peer that was
@@ -176,7 +181,7 @@ public static class DekRewrapper
             Report(progress, DekRotationFlowStep.ReWrappingPerItem, 74,
                 isInitiator ? "Re-encrypting remote-account tokens..." : "Auto-accept: re-encrypting remote-account tokens...");
 
-            ReEncryptRemoteAccountTokens(conn, tx, oldDek, newDek, tally, logger);
+            ReEncryptRemoteAccountTokens(conn, tx, oldDek, newDek, tally, logger, retired);
 
             Report(progress, DekRotationFlowStep.InvalidatingAgents, 75,
                 isInitiator ? "Sealing the doors of those who stay to the new master key..." : "Auto-accept: sealing the doors of those who stay to the new master key...");
@@ -236,7 +241,7 @@ public static class DekRewrapper
             // does not depend on the DEK, so they are left untouched. Same never-roll-back rule as
             // the per-row rewrap: a seed that opens under neither key cannot be fixed here, and
             // aborting would only make the node unrecoverable.
-            ReWrapNodeIdentitySeed(conn, tx, oldDek, newDek, tally, logger);
+            ReWrapNodeIdentitySeed(conn, tx, oldDek, newDek, tally, logger, retired);
 
             // The next metadata key, in this very transaction (see createNextMetadataKey): a rotation that commits has its key.
             if (isInitiator && createNextMetadataKey)
@@ -325,6 +330,7 @@ public static class DekRewrapper
         }
         catch
         {
+            foreach (var key in retired) Array.Clear(key);
             tx.Rollback();
             // Rule 3 on failure: the rewrite drops the pending rows of a rotation that did not happen.
             await SlotDoors.RewriteAsync(mirror, logger);
@@ -336,6 +342,7 @@ public static class DekRewrapper
             throw;
         }
 
+        foreach (var key in retired) Array.Clear(key);
         sessionService.SwapMasterDek(newDek);
         // Do NOT clear newDek — ownership transferred to SessionService.
         Array.Clear(oldDek, 0, oldDek.Length);
@@ -492,7 +499,7 @@ public static class DekRewrapper
     /// </summary>
     internal static void ReWrapProjectionMatrix(
         System.Data.IDbConnection conn, System.Data.IDbTransaction tx, byte[] oldDek, byte[] newDek,
-        RewrapTally tally, Microsoft.Extensions.Logging.ILogger? logger = null)
+        RewrapTally tally, Microsoft.Extensions.Logging.ILogger? logger = null, IReadOnlyList<byte[]>? retiredDeks = null)
     {
         // Nodes that have never run semantic search have no row at all — nothing to do.
         var rows = conn.Query<dynamic>(
@@ -521,6 +528,11 @@ public static class DekRewrapper
                     Array.Clear(already, 0, already.Length);
                     continue;
                 }
+
+                plainMatrix = FirstOpened(retiredDeks, key => TryUnwrapVersioned(enc, iv, key));
+            }
+            if (plainMatrix == null)
+            {
 
                 // Readable under neither key. Do not throw: a throw here propagates out of the
                 // rotation transaction and rolls the whole thing back on every retry — the
@@ -572,7 +584,7 @@ public static class DekRewrapper
     /// </summary>
     internal static void ReWrapNodeDataKeys(
         System.Data.IDbConnection conn, System.Data.IDbTransaction tx, byte[] oldDek, byte[] newDek,
-        RewrapTally tally, Microsoft.Extensions.Logging.ILogger? logger = null)
+        RewrapTally tally, Microsoft.Extensions.Logging.ILogger? logger = null, IReadOnlyList<byte[]>? retiredDeks = null)
     {
         var rows = conn.Query<NodeDataKeyRow>(
             $"SELECT key_name AS Name, wrapped_key AS Wrapped, iv AS Iv FROM {NodeDataKeyEnvelope.TableName}",
@@ -590,6 +602,10 @@ public static class DekRewrapper
                     continue;
                 }
 
+                dataKey = FirstOpened(retiredDeks, key => NodeDataKeyEnvelope.TryUnwrap(row.Name, row.Wrapped, row.Iv, key));
+            }
+            if (dataKey is null)
+            {
                 tally.Unreadable++;
                 tally.UnreadableExamples.Add($"{NodeDataKeyEnvelope.TableName}:{row.Name}");
                 logger?.LogError(
@@ -624,7 +640,7 @@ public static class DekRewrapper
     /// </summary>
     internal static void ReEncryptRemoteAccountTokens(
         System.Data.IDbConnection conn, System.Data.IDbTransaction tx, byte[] oldDek, byte[] newDek,
-        RewrapTally tally, Microsoft.Extensions.Logging.ILogger? logger = null)
+        RewrapTally tally, Microsoft.Extensions.Logging.ILogger? logger = null, IReadOnlyList<byte[]>? retiredDeks = null)
     {
         var rows = conn.Query<RemoteTokenRow>(
             "SELECT id AS Id, encrypted_token AS Token, token_iv AS Iv FROM tbl_remote_account",
@@ -641,6 +657,10 @@ public static class DekRewrapper
                     continue;
                 }
 
+                token = FirstOpened(retiredDeks, key => RemoteAccountService.TryOpenToken(row.Token, row.Iv, key));
+            }
+            if (token is null)
+            {
                 tally.Unreadable++;
                 tally.UnreadableExamples.Add($"tbl_remote_account:{row.Id}");
                 logger?.LogError(
@@ -685,7 +705,8 @@ public static class DekRewrapper
     /// </summary>
     internal static void ReWrapNodeIdentitySeed(
         System.Data.IDbConnection conn, System.Data.IDbTransaction tx,
-        byte[] oldDek, byte[] newDek, RewrapTally tally, Microsoft.Extensions.Logging.ILogger? logger = null)
+        byte[] oldDek, byte[] newDek, RewrapTally tally, Microsoft.Extensions.Logging.ILogger? logger = null,
+        IReadOnlyList<byte[]>? retiredDeks = null)
     {
         var row = conn.QuerySingleOrDefault(
             @"SELECT node_id AS NodeId, ed25519_private_key AS Pk,
@@ -740,8 +761,16 @@ public static class DekRewrapper
             }
             catch (System.Security.Cryptography.CryptographicException)
             {
-                MarkUnreadable("opened under neither the old nor the new master key");
-                return;
+                seed = FirstOpened(retiredDeks, key =>
+                {
+                    try { return NodeIdentityVault.GetDecryptedPrivateKey(storedPk, storedIv, 1, nodeId, key); }
+                    catch (System.Security.Cryptography.CryptographicException) { return null; }
+                });
+                if (seed is null)
+                {
+                    MarkUnreadable("opened under no master key this node knows");
+                    return;
+                }
             }
         }
 
@@ -816,7 +845,8 @@ public static class DekRewrapper
         byte[] oldDek,
         byte[] newDek,
         string? aadIdColumn = null,
-        Microsoft.Extensions.Logging.ILogger? logger = null)
+        Microsoft.Extensions.Logging.ILogger? logger = null,
+        IReadOnlyList<byte[]>? retiredDeks = null)
     {
         var tally = new RewrapTally();
         aadIdColumn ??= pkColumn;
@@ -878,7 +908,11 @@ public static class DekRewrapper
                         continue;
                     }
 
-                    // Readable under neither key. Nothing this routine can do will help, and it is
+                    plainDek = FirstOpened(retiredDeks, key => TryUnwrap(encDek, dekIv, key, aad));
+                }
+                if (plainDek == null)
+                {
+                    // Readable under no key this node knows. Nothing this routine can do will help, and it is
                     // the operator who has to know: name the row so it can be found.
                     tally.Unreadable++;
                     tally.UnreadableExamples.Add($"{tableName}:{pk}");
@@ -937,6 +971,13 @@ public static class DekRewrapper
         {
             return null;
         }
+    }
+
+    private static T? FirstOpened<T>(IReadOnlyList<byte[]>? keys, Func<byte[], T?> open) where T : class
+    {
+        foreach (var key in keys ?? [])
+            if (open(key) is { } opened) return opened;
+        return null;
     }
 
     private static byte[]? TryUnwrap(byte[] encDek, byte[] dekIv, byte[] candidateDek, byte[]? aad)

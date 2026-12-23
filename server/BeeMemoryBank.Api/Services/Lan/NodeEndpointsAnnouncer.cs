@@ -103,9 +103,8 @@ public sealed class NodeEndpointsPublisher(
             ActorType = "system",
             ActorName = identity.DisplayName,
         };
-        evt.Signature = BeeMemoryBank.Crypto.NodeIdentityVault.SignWithIdentityOrGetDek(
-            identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-            identity.NodeId, session.GetMasterDek, EventSignature.BuildPayload(evt));
+        evt.Signature = await BeeMemoryBank.Crypto.NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+            identity, nodeRepo, session.GetMasterDek, EventSignature.BuildPayload(evt));
         if (NodeEndpointsRules.Validate(payload.Endpoints, out var refusal) is null)
             throw new InvalidOperationException($"This node's endpoints break the announcement's rules: {refusal}.");
         if ((leafPin is not null && !BeeMemoryBank.Sync.Blind.Spki.IsWellFormed(leafPin)) || (caKey is not null && !NodeEndpointsRules.IsWellFormedCaKey(caKey)))

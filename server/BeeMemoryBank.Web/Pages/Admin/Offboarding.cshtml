@@ -16,6 +16,7 @@
             cancelled once it has started.
         </p>
     </details>
+    <p class="text-sm">On a shared server of this network: <a href="@(AdminRoutes.ServerCheck)">look through this server for the check of a removal</a>.</p>
 }
 
 @if (Model.Process is { } p)
@@ -87,6 +88,41 @@
         }
     </div>
 
+    @if (p.Servers is { Count: > 0 } servers)
+    {
+        <div class="card mt-md" id="servers">
+            <h3 style="margin-top:0;">Check every shared server</h3>
+            <p class="text-muted text-sm">
+                The master key changes only after each shared server is checked. What a server reports by itself could come from a stolen copy of its identity
+                key, so sign in on each one, open <strong>Admin &gt; People being removed &gt; look through this server</strong> there, look through it, and type here the identity fingerprint that
+                page shows.
+            </p>
+            <ul>
+                @foreach (var server in servers)
+                {
+                    <li style="margin-bottom:10px;" data-server="@server.NodeId">
+                        <strong>@server.NodeName</strong>
+                        <sl-badge variant="@(server.State == "clean" ? "success" : server.State == "changed" ? "danger" : server.State == "waiting" ? "warning" : "neutral")" pill>@server.State</sl-badge>
+                        <div class="text-muted text-sm">@server.Why</div>
+                        @if (server.State == "clean" && server.CheckedAt is { } at)
+                        {
+                            <div class="text-muted text-sm">Checked by @server.CheckedBy on @at.ToLocalTime().ToString("g").</div>
+                        }
+                        @if (server.CanConfirm && p.Open && p.DrivenHere)
+                        {
+                            <form data-busy="short" method="post" asp-page-handler="CheckServer" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:4px;">
+                                <input type="hidden" name="id" value="@p.ProcessId" />
+                                <input type="hidden" name="nodeId" value="@server.NodeId" />
+                                <sl-input name="fingerprint" size="small" label="Fingerprint shown on that server" required autocomplete="off" style="min-width:34em;"></sl-input>
+                                <sl-button type="submit" variant="primary" size="small">This server is clean</sl-button>
+                            </form>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+
     @if (p.Review.Count > 0)
     {
         <div class="card mt-md">
@@ -123,7 +159,7 @@
                                             <sl-button type="submit" variant="danger" size="small" outline>Remove (delete account)</sl-button>
                                         </form>
                                     }
-                                    else
+                                    else if (item.Kind != "access")
                                     {
                                         <form data-busy="short" method="post" asp-page-handler="Decide" style="display:inline;">
                                             <input type="hidden" name="id" value="@p.ProcessId" />

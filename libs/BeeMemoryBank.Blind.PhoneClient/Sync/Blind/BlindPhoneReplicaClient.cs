@@ -693,7 +693,7 @@ public sealed partial class BlindPhoneReplicaClient(
         using var conn = (SqliteConnection)factory.CreateConnection();
         conn.Execute("PRAGMA foreign_keys = OFF");
         conn.Execute($"ATTACH DATABASE '{sourceDb.Replace("'", "''")}' AS snap");
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         try
         {
             foreach (var table in SnapshotTables.Replicated.Concat(["tbl_hard_delete_audit"]))

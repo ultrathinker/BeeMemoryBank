@@ -19,6 +19,7 @@ using Dapper;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BeeMemoryBank.Integration.Tests;
@@ -47,7 +48,7 @@ public sealed class BlindHubWorld : IAsyncLifetime
     {
         CaLeaf = Pki.IssueServer("localhost");
         SelfSigned = TestPki.SelfSigned("localhost");
-        Hub = await BlindHubHost.StartAsync(CaLeaf, "Hub", Password);
+        Hub = await BlindHubHost.StartAsync(CaLeaf, "Hub", Password, DropSyncScheduler);
 
         Pc = new AdminNodeFactory(new TlsTrustAnchors(Pki.Anchors));
         PcClient = Pc.CreateClient();
@@ -128,11 +129,23 @@ public sealed class BlindHubWorld : IAsyncLifetime
             base.ConfigureWebHost(builder);
             builder.ConfigureTestServices(services =>
             {
+                DropSyncScheduler(services);
                 services.AddSingleton(anchors);
                 // The hub of these tests is on the loopback interface, which the shipped address rule refuses (see
                 // HubProbeAddressGuardTests, which runs the shipped rule); everything else about the probe is production's.
                 services.AddSingleton(new HubTrustProbe(anchors, HubProbeAddressGuardTests.AnyAddress));
             });
+        }
+    }
+
+    internal static void DropSyncScheduler(IServiceCollection services)
+    {
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            var d = services[i];
+            if (d.ServiceType == typeof(IHostedService) &&
+                (d.ImplementationType == typeof(SyncScheduler) || d.ImplementationFactory is Func<IServiceProvider, SyncScheduler>))
+                services.RemoveAt(i);
         }
     }
 }
@@ -610,7 +623,7 @@ public sealed class BlindHubTests(BlindHubWorld world)
         producer.Ed25519PublicKey.Should().Equal(world.HubIdentity.Ed25519PublicKey, "the package says who produced it, and it was signed by that key");
 
         // The copy that syncs: an event the hub authored arrives over the same kind of connection.
-        using var syncing = new BlindNodeFactory();
+        using var syncing = new BlindNodeFactory { TestServices = BlindHubWorld.DropSyncScheduler };
         _ = syncing.Services;
         var phoneB = await PhoneOfAsync(syncing);
         var callB = await PairAsync(phoneB);

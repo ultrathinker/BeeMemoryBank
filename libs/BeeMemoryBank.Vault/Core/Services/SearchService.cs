@@ -37,7 +37,7 @@ public class SearchService(
     private const string MethodSearchWebContent = nameof(SearchWebContentAsync);
 
     /// <summary>
-    /// How many index_pending articles the web content search will scan individually before giving
+    /// How many articles waiting to be indexed the web content search will scan individually before giving
     /// up on the restricted fallback and running the ordinary linear scan instead.
     ///
     /// <para>Two failure modes sit on either side of this number. Below it, scanning the backlog
@@ -68,7 +68,7 @@ public class SearchService(
     /// order, so capping at the top <c>MaxContentResults</c> keeps the most relevant results and
     /// drops only the long, never-viewed tail.</para>
     /// <para>This is a result-count bound, NOT a relaxation of the index-completeness invariant the
-    /// <c>index_pending</c> check enforces: the top-K returned are still complete and correct with
+    /// pending-article check enforces: the top-K returned are still complete and correct with
     /// respect to what the index and the pending-fallback know — there are just at most this many of
     /// them. 500 comfortably exceeds any realistic paged-search depth (10 pages of 50) while keeping
     /// the hydrated set two orders of magnitude below the pathological case.</para>
@@ -88,7 +88,7 @@ public class SearchService(
     // search query has no reason to be long. Throwing an ArgumentException is deliberate: the
     // global exception handler maps it to 400 for REST callers, and MCP callers get the usual
     // tool-error surface.
-    private const int MaxQueryLength = 1000;
+    public const int MaxQueryLength = 1000;
 
     private static void ThrowIfQueryTooLong(string query)
     {
@@ -134,8 +134,18 @@ public class SearchService(
         var articles = await articlesTask;
         MergeById(articles, await byIdTask);
 
-        return new SearchResults(await foldersTask, articles);
+        return WithBacklog(new SearchResults(await foldersTask, articles), await CountWaitingAsync());
     }
+
+    private Task<int> CountWaitingAsync() => articleRepo.CountIndexPendingUnscopedAsync(indexBuilder.Generation);
+
+    // Every answer says that the index is behind; how far, only to a caller whose folder rules hide nothing, because the
+    // count is of the whole bank.
+    private SearchResults WithBacklog(SearchResults results, int waiting) => results with
+    {
+        IndexBuilding = waiting > 0,
+        IndexPending = scopeHolder.Scope.BuildReadAclPredicate("p", "waiting") is null ? waiting : null,
+    };
 
     private static void MergeById(List<Article> into, List<Article> extra)
     {
@@ -176,7 +186,10 @@ public class SearchService(
         return result;
     }
 
-    private async Task<SearchResults> SearchWithContentUncachedAsync(string query)
+    private async Task<SearchResults> SearchWithContentUncachedAsync(string query) =>
+        WithBacklog(await ScanAllBodiesAsync(query), await CountWaitingAsync());
+
+    private async Task<SearchResults> ScanAllBodiesAsync(string query)
     {
         var foldersTask = folderRepo.SearchAsync(query);
         var metadataTask = articleRepo.SearchAsync(query);
@@ -352,6 +365,9 @@ public class SearchService(
             Array.Clear(b);
     }
 
+    // Widening upper bound when ACL-restricted or protected rows sit ahead of visible matches.
+    private const int MaxIndexedWideningWidth = 2000;
+
     /// <summary>
     /// Ranked full-text search over <see cref="BeeMemoryBank.Search.Indexing.IndexBuilder"/>'s
     /// in-memory inverted index. Usable on its own, and the primary source
@@ -362,11 +378,11 @@ public class SearchService(
     /// <para>
     /// <b>No completeness guarantee.</b> <c>PendingIndexProcessor</c> indexes articles into
     /// <paramref name="indexBuilder"/>'s backing <c>IndexBuilder</c> progressively in the background
-    /// (<c>index_pending</c>), so at any given moment some articles may not yet be reflected in it.
+    /// (<c>tbl_search_state</c>), so at any given moment some articles may not yet be reflected in it.
     /// Used alone as a primary search path, it could return *fewer* correct results than the
     /// always-complete-but-slower linear scan. <see cref="SearchWebContentAsync"/> closes that gap:
-    /// it consults <c>IArticleRepository.GetIndexPendingIdsUnscopedAsync</c> (backed by the indexed
-    /// <c>index_pending</c> column) and only trusts this method's results alone once that backlog is
+    /// it consults <c>ISearchStateRepository.GetIndexPendingIdsUnscopedAsync</c> (the articles the index of this
+    /// generation is behind on) and only trusts this method's results alone once that backlog is
     /// empty, falling back to a linear scan restricted to the still-pending ids otherwise. This
     /// method has no opinion on completeness and simply returns whatever the index currently knows,
     /// which is why it is also directly usable (e.g. by <c>HybridSearchService</c>'s MCP-facing
@@ -377,12 +393,10 @@ public class SearchService(
     /// <b>Pipeline.</b> Tokenizes+stems <paramref name="query"/> with the exact same
     /// <see cref="ITokenizer"/>/<see cref="IStemmer"/> pipeline <c>IndexBuilder</c> uses at ingestion
     /// (required -- this index stores stemmed terms and matches by exact stem, no prefix/wildcard),
-    /// asks <c>IndexBuilder.SearchRanked</c> for a BM25-ranked candidate list, hydrates full
-    /// <see cref="Article"/> rows for those ids, then applies <see cref="ICallerScope.FilterArticles"/>
-    /// -- the same folder-scope ACL enforcement every other read in this codebase uses, not a
-    /// bespoke check reimplemented inside the index engine. Results are returned in
-    /// descending-score order (re-sorted after ACL filtering, since neither <c>GetByIdsAsync</c> nor
-    /// <c>FilterArticles</c> is required to preserve input order).
+    /// widens <c>IndexBuilder.SearchRanked</c> candidate pools (20 → 200 → <see cref="MaxIndexedWideningWidth"/>,
+    /// starting at <paramref name="topK"/> when larger), hydrates only newly seen ids, skips
+    /// <c>Protected</c> rows, and applies <see cref="ICallerScope.FilterArticles"/> before trimming
+    /// to <paramref name="topK"/> so restricted callers receive visible matches in rank order.
     /// </para>
     /// <para>
     /// <b>No snippets.</b> Returns ranked rows only; no body is decrypted to build a matched-text
@@ -392,6 +406,10 @@ public class SearchService(
     public async Task<List<Article>> SearchIndexedContentAsync(string query, int topK = 20)
     {
         ThrowIfQueryTooLong(query);
+        if (topK <= 0)
+        {
+            return [];
+        }
 
         List<string> stemmedTerms = TokenizeAndStemQuery(query);
         if (stemmedTerms.Count == 0)
@@ -399,27 +417,69 @@ public class SearchService(
             return [];
         }
 
-        IReadOnlyList<(Guid ArticleId, float Score)> ranked = indexBuilder.SearchRanked(stemmedTerms, topK);
-        if (ranked.Count == 0)
+        // Widen the candidate pool (20, 200, 2000; starting at topK when larger) until topK
+        // visible, non-protected articles are collected or the index has no more matches. Only newly
+        // revealed article ids are hydrated on each step.
+        int maxWidth = Math.Max(topK, MaxIndexedWideningWidth);
+        int width = Math.Max(topK, 20);
+        var seenIds = new HashSet<Guid>();
+        var results = new List<Article>(topK);
+
+        while (results.Count < topK)
         {
-            return [];
+            IReadOnlyList<(Guid ArticleId, float Score)> ranked = indexBuilder.SearchRanked(stemmedTerms, width);
+            if (ranked.Count == 0)
+            {
+                break;
+            }
+
+            var batchIds = new List<Guid>(ranked.Count);
+            foreach (var (articleId, _) in ranked)
+            {
+                // Keep the first (best) rank if a document appears live in two sealed segments.
+                if (seenIds.Add(articleId))
+                {
+                    batchIds.Add(articleId);
+                }
+            }
+
+            if (batchIds.Count > 0)
+            {
+                List<Article> articles = await articleRepo.GetByIdsAsync(batchIds);
+                if (articles.Count > 0)
+                {
+                    var byId = articles.ToDictionary(a => a.Id);
+                    var ordered = new List<Article>(articles.Count);
+                    foreach (var id in batchIds)
+                    {
+                        if (byId.TryGetValue(id, out var article) && !article.Protected)
+                        {
+                            ordered.Add(article);
+                        }
+                    }
+
+                    // Folder-scope ACL filtering runs before cutting to topK.
+                    List<Article> filtered = scopeHolder.Scope.FilterArticles(ordered);
+                    foreach (var article in filtered)
+                    {
+                        results.Add(article);
+                        if (results.Count >= topK)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (ranked.Count < width || width >= maxWidth)
+            {
+                break;
+            }
+
+            width = width >= maxWidth / 10 ? maxWidth : width * 10;
         }
 
-        List<Article> articles = await articleRepo.GetByIdsAsync(ranked.Select(r => r.ArticleId).ToList());
-        List<Article> filtered = scopeHolder.Scope.FilterArticles(articles);
-
-        // Preserve SearchRanked's descending-score order across the GetByIdsAsync/FilterArticles
-        // round-trip, neither of which is documented to preserve input order. An article ranked
-        // twice (the same document live in two sealed segments, e.g. after a merge whose
-        // persistence was lost) keeps its first, best rank instead of failing the whole search.
-        var rankByArticleId = new Dictionary<Guid, int>(ranked.Count);
-        for (int index = 0; index < ranked.Count; index++)
-        {
-            rankByArticleId.TryAdd(ranked[index].ArticleId, index);
-        }
-        filtered.Sort((a, b) => rankByArticleId[a.Id].CompareTo(rankByArticleId[b.Id]));
-
-        return filtered;
+        return results;
     }
 
     /// <summary>
@@ -477,7 +537,7 @@ public class SearchService(
         // product one, not a technical one -- a locked session must not surface ANY result that was
         // ever derived from a body's plaintext, full stop, so the same guard applies here too.
         if (!session.IsUnlocked)
-            return new SearchResults(folderResults, metadataResults);
+            return WithBacklog(new SearchResults(folderResults, metadataResults), await CountWaitingAsync());
 
         var matchedIds = new HashSet<Guid>(metadataResults.Select(a => a.Id));
 
@@ -495,7 +555,7 @@ public class SearchService(
                 contentMatches.Add(a);
         }
 
-        // The completeness check: index_pending flags exactly which active articles
+        // The completeness check: the search state says exactly which active articles
         // PendingIndexProcessor has not yet folded into the index. Zero means the ranked results
         // above are already the complete answer and nothing else runs.
         //
@@ -505,13 +565,14 @@ public class SearchService(
         // why the fallback below has to stay genuinely cheap rather than merely rare: it is on the
         // hot path most of the day, not an edge case.
         //
-        // The cap is the other half. After TriggerFullRebuildAsync every article is pending at
+        // The cap is the other half. After a restart or TriggerFullRebuildAsync every article is pending at
         // once, and a "restricted" scan over all of them is the full-vault scan this method exists
         // to avoid — with the added failure of a Dapper `IN` list past SQLite's parameter limit.
         // Past the cap the honest answer is the linear path, which has a bounded-channel pipeline
         // built for exactly that size of job. Asking for one more than the cap is what makes
         // "there are more than this" answerable without reading them.
-        List<Guid> pendingIds = await articleRepo.GetIndexPendingIdsUnscopedAsync(MaxRestrictedFallbackIds + 1);
+        var generation = indexBuilder.Generation;
+        List<Guid> pendingIds = await articleRepo.GetIndexPendingIdsUnscopedAsync(generation, MaxRestrictedFallbackIds + 1);
 
         if (pendingIds.Count > MaxRestrictedFallbackIds)
             return await SearchWithContentUncachedAsync(query);
@@ -523,7 +584,7 @@ public class SearchService(
         }
 
         metadataResults.AddRange(contentMatches);
-        return new SearchResults(folderResults, metadataResults);
+        return WithBacklog(new SearchResults(folderResults, metadataResults), pendingIds.Count);
     }
 
     /// <summary>
@@ -531,11 +592,11 @@ public class SearchService(
     /// ONLY the articles <paramref name="pendingIds"/> names (further narrowed to what the caller
     /// can actually see, and to what the ranked-index pass hasn't already matched), never the whole
     /// active-body set the way <see cref="SearchWithContentUncachedAsync"/> does. This is the
-    /// difference that keeps a query cheap while a handful of rows are still index_pending, instead
+    /// difference that keeps a query cheap while a handful of rows are still pending, instead
     /// of silently degrading back to a full-vault scan the moment even one row is behind.
     /// </summary>
     /// <param name="pendingIds">
-    /// The GLOBAL, unscoped index_pending backlog from <c>GetIndexPendingIdsUnscopedAsync</c> -- may
+    /// The GLOBAL, unscoped backlog from <c>GetIndexPendingIdsUnscopedAsync</c> -- may
     /// include articles this caller cannot see at all, which is why this method still resolves its
     /// own caller-visible id set below before touching any ciphertext (same principle
     /// <see cref="SearchWithContentUncachedAsync"/> already applies to its own, much larger, scan).

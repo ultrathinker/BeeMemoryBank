@@ -21,7 +21,7 @@ public class ProjectionMatrixRepository(DbConnectionFactory factory) : BaseRepos
     public async Task SaveAsync(ProjectionMatrixStore matrix)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         await conn.ExecuteAsync("DELETE FROM tbl_projection_matrix", transaction: tx);
         await conn.ExecuteAsync(
             @"INSERT INTO tbl_projection_matrix (encrypted_matrix, iv, created_at)

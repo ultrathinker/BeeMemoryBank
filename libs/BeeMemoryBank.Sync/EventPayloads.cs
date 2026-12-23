@@ -247,10 +247,20 @@ public record DekRotationCommitPayload(
 );
 
 /// <summary>Payload for physical/hard deletion of articles or folders.</summary>
+/// <remarks>
+/// <c>entity_identifier</c> is the article id, or the folder path for a live folder, or the folder row's id for a deleted
+/// folder: a node that knows only the first three fields purges by the path it is given, and must not be given the path of a
+/// deleted folder, which a live folder can have too. The remaining fields are optional and absent on an article purge.
+/// </remarks>
 public record HardDeleteEventPayload(
     [property: JsonPropertyName("entity_type")]       string EntityType,
     [property: JsonPropertyName("entity_identifier")] string EntityIdentifier,
-    [property: JsonPropertyName("deleted_at")]        DateTime DeletedAt
+    [property: JsonPropertyName("deleted_at")]        DateTime DeletedAt,
+    [property: JsonPropertyName("folder_path"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]   string? FolderPath = null,
+    [property: JsonPropertyName("folder_status"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderStatus = null,
+    [property: JsonPropertyName("folder_ids"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]    IReadOnlyList<Guid>? FolderIds = null,
+    [property: JsonPropertyName("article_ids"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]   IReadOnlyList<Guid>? ArticleIds = null,
+    [property: JsonPropertyName("dead_folders"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]  IReadOnlyList<BeeMemoryBank.Core.Models.HardDeletedFolderVersion>? DeadFolders = null
 );
 
 /// <summary>
@@ -292,7 +302,13 @@ public record ArticleEventPayload(
     // accidental overwrite. EventApplier therefore only writes the flag when it HasValue.
     [property: JsonPropertyName("protected")]       bool? Protected = null,
     [property: JsonPropertyName("protection_hint")] string? ProtectionHint = null,
-    [property: JsonPropertyName("ciphertext_sha256")] string? CiphertextSha256 = null
+    [property: JsonPropertyName("ciphertext_sha256")] string? CiphertextSha256 = null,
+    // The version of the article the author edited (ArticleVersionToken): lets a receiver tell an edit made on top of its
+    // text from one made in parallel. Absent from a sender of release 2.12 or older: "not known", never "parallel".
+    [property: JsonPropertyName("base_version")] string? BaseVersion = null,
+    // Password protection was switched on, or the password changed: the receiver drops the article's earlier texts.
+    // An ordinary edit of a protected article does not set it. Older receivers ignore both members.
+    [property: JsonPropertyName("protection_reset")] bool? ProtectionReset = null
 );
 
 /// <summary>Payload for soft-deleting an article.</summary>

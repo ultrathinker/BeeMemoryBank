@@ -17,9 +17,9 @@ namespace BeeMemoryBank.Api.Services.Providers;
 /// <list type="bullet">
 /// <item><b>Mapping.</b> The leading system messages become the top-level <c>system</c> blocks; a system message later in the conversation
 /// (the attachment manifest, a vision model's description) stays where it is, as text of the user turn it belongs to. Turns of one role in a
-/// row are merged. OpenAI-style tool calls become <c>tool_use</c> blocks, tool results <c>tool_result</c> blocks of one user turn; a call
-/// that has no result (the loop paused on a write before it) gets an "was not run" result, because the API refuses a <c>tool_use</c> left
-/// unanswered. Images from data URLs become base64 image blocks.</item>
+/// row are merged. OpenAI-style tool calls become <c>tool_use</c> blocks, tool results <c>tool_result</c> blocks of one user turn (a call
+/// that never ran has an error result, given it by <see cref="ChatConversationNormalizer"/> for every provider). Images from data URLs
+/// become base64 image blocks.</item>
 /// <item><b>No sampling fields.</b> With <see cref="ApiVersion"/> a request with <c>temperature</c>, <c>top_p</c> or <c>top_k</c> is refused on
 /// every model, so none is ever sent (Dream's temperature 0 is dropped here). <c>max_tokens</c> is required: the caller's, else
 /// <see cref="ProviderWire.DefaultMaxOutputTokens"/>.</item>
@@ -274,7 +274,8 @@ public sealed partial class AnthropicMessagesClient : IModelProtocolClient
             Model: model ?? call.Model,
             PromptTokens: Prompt(input, cacheCreation, cacheRead),
             CompletionTokens: output,
-            ProviderState: thinking ? new ProviderTurnState(Protocol, call.Target.ProviderId, call.Model, JsonSerializer.SerializeToElement(content)) : null);
+            ProviderState: thinking ? new ProviderTurnState(Protocol, call.Target.ProviderId, call.Model, JsonSerializer.SerializeToElement(content)) : null,
+            FinishReason: FinishReason(stopReason));
     }
 
     public Task<ImageGenResult> GenerateImageAsync(ModelCall call, IReadOnlyList<ChatToolMessage> messages, CancellationToken ct) =>
@@ -367,31 +368,19 @@ public sealed partial class AnthropicMessagesClient : IModelProtocolClient
     private static JsonObject Text(string text) => new() { ["type"] = "text", ["text"] = text };
 
     /// <summary>
-    /// The conversation as <c>system</c> blocks and alternating <c>messages</c>. A turn's content is always a block array. A
-    /// <c>tool_use</c> left without a result gets one ("not run", an error) before anything else is said, results always come first in their
-    /// user turn, and a note (a later system message) or an unmatched tool result waits until the open calls are answered.
+    /// The conversation as <c>system</c> blocks and alternating <c>messages</c>. A turn's content is always a block array. The messages come
+    /// in the order every provider accepts (<see cref="ChatConversationNormalizer"/>): each call followed by its answers, notes after them.
     /// </summary>
     private (JsonArray System, JsonArray Messages) MapMessages(ModelCall call, IReadOnlyList<ChatToolMessage> messages)
     {
         var system = new JsonArray();
         var turns = new List<(string Role, JsonArray Content)>();
-        var open = new List<string>();
-        var waiting = new List<string>();
         var leading = true;
 
         void Add(string role, JsonNode block)
         {
             if (turns.Count > 0 && turns[^1].Role == role) turns[^1].Content.Add(block);
             else turns.Add((role, new JsonArray { block }));
-        }
-
-        void CloseOpen()
-        {
-            foreach (var id in open)
-                Add("user", new JsonObject { ["type"] = "tool_result", ["tool_use_id"] = id, ["content"] = "This tool call was not run.", ["is_error"] = true });
-            open.Clear();
-            foreach (var note in waiting) Add("user", Text(note));
-            waiting.Clear();
         }
 
         foreach (var m in messages)
@@ -401,39 +390,29 @@ public sealed partial class AnthropicMessagesClient : IModelProtocolClient
                 case "system":
                     if (string.IsNullOrWhiteSpace(m.Content)) break;
                     if (leading) system.Add(Text(m.Content));
-                    else if (open.Count > 0) waiting.Add(m.Content);
                     else Add("user", Text(m.Content));
                     break;
 
                 case "tool":
                 {
                     leading = false;
-                    var id = WireId(m.ToolCallId);
-                    if (open.Remove(id))
-                        Add("user", new JsonObject { ["type"] = "tool_result", ["tool_use_id"] = id, ["content"] = m.Content ?? "" });
-                    else if (open.Count > 0)
-                        waiting.Add("[Result of an earlier tool call]\n" + m.Content);
-                    else
-                        Add("user", Text("[Result of an earlier tool call]\n" + m.Content));
+                    var result = new JsonObject { ["type"] = "tool_result", ["tool_use_id"] = WireId(m.ToolCallId), ["content"] = m.Content ?? "" };
+                    if (m.NotRun) result["is_error"] = true;
+                    Add("user", result);
                     break;
                 }
 
                 case "assistant":
                 {
                     leading = false;
-                    CloseOpen();
                     foreach (var block in AssistantBlocks(call, m))
-                    {
-                        if ((string?)block["type"] == "tool_use" && (string?)block["id"] is { } useId) open.Add(useId);
                         Add("assistant", block);
-                    }
                     break;
                 }
 
                 default:
                 {
                     leading = false;
-                    CloseOpen();
                     foreach (var url in m.ImageDataUrls ?? [])
                     {
                         if (ProviderWire.TryParseDataUrl(url, out var mediaType, out var data))
@@ -450,7 +429,6 @@ public sealed partial class AnthropicMessagesClient : IModelProtocolClient
                 }
             }
         }
-        CloseOpen();
 
         if (turns.Count == 0)
             throw new ArgumentException("At least one message besides the system prompt is required.", nameof(messages));
@@ -508,7 +486,8 @@ public sealed partial class AnthropicMessagesClient : IModelProtocolClient
         string? StopReason, ProviderTurnState? State)
     {
         public ToolCompletionResult ToResult() =>
-            new(Text, ToolCalls.Count == 0 ? null : ToolCalls, Model, PromptTokens, CompletionTokens, State);
+            new(Text, ToolCalls.Count == 0 ? null : ToolCalls, Model, PromptTokens, CompletionTokens, State,
+                AnthropicMessagesClient.FinishReason(StopReason));
     }
 
     private Turn ParseMessage(ModelCall call, string body)

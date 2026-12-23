@@ -1,8 +1,11 @@
+using System.Data;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using BeeMemoryBank.Api.Services.Providers;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.Infrastructure.AutoUnlock;
 using BeeMemoryBank.Storage.Boot;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Vault.Sealed;
@@ -29,6 +32,15 @@ public sealed partial class OffboardingService
     private static readonly Regex ByUser = new(@"\bby user #?(\d+)\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex Promoted = new(@"\brole changed from \S+ to superadmin\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex OpenedByUser = new(@"the slot of user '.*' \(#(\d+)\)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>The kinds of the review items for what the person left in place: an AI provider they approved, a password they set, folder access they
+    /// changed (looked at, never "removed" here: it is changed on the Users page).</summary>
+    public const string AiProviderKind = "ai-provider";
+    public const string PasswordKind = "password";
+    public const string AccessKind = "access";
+
+    /// <summary>The kind of the review item for "start unlocked after a restart" on this node.</summary>
+    public const string StartUnlockedKind = "start-unlocked";
 
     /// <summary>The kind of the review item that names the accounts node: kept or not, it is never "removed" here.</summary>
     public const string AccountsHomeKind = "accounts-home";
@@ -92,6 +104,11 @@ public sealed partial class OffboardingService
                 if (decision == "remove" && item.Kind == AccountsHomeKind)
                     throw new OffboardingRefusedException("The accounts node is not removed in the review. Make another node the accounts node " +
                         "(Admin > Devices, Accounts node), or remove that node with its own item; then decide this item again.", 400);
+                if (decision == "remove" && item.Kind == AccessKind)
+                    throw new OffboardingRefusedException("Access is not taken back in the review: change it on the Users page (or Roles), then mark " +
+                        "this item as looked at (keep).", 400);
+                if (decision == "remove" && item.Id == $"{PasswordKind}:{actorUserId}")
+                    throw new OffboardingRefusedException("That is your own password: change it on your profile, and the item goes away.", 400);
                 if (decision == "keep" && item.DefaultRemove && string.IsNullOrEmpty(reason))
                     throw new OffboardingRefusedException($"Say why '{item.Label}' stays: it was pre-selected for removal.", 400);
                 if (reason is { Length: > MaxReasonLength })
@@ -102,6 +119,12 @@ public sealed partial class OffboardingService
                         throw new OffboardingRefusedException("Removing another superadmin starts their removal: say what happens to their account and confirm with your password.", 400);
                     joined.Add((item, d.Target));
                 }
+                // "Remove" decided after the review was done is carried out: the step that does it is open again.
+                if (decision == "remove" && item.Kind != "superadmin" && record.Progress.S3Done) record.Progress.S3Done = false;
+                // A provider that stays is the deciding administrator's from here on: nothing that takes back what the person approved touches it.
+                if (decision == "keep" && item.Kind == AiProviderKind && actor is not null)
+                    await sp.GetRequiredService<ChatProviderRepository>().SetApproverAsync(Guid.Parse(item.Id[(AiProviderKind.Length + 1)..]), actor.Id,
+                        actor.PersonId);
                 item.Decision = decision;
                 item.Reason = reason;
                 item.DecidedBy = who;
@@ -116,7 +139,7 @@ public sealed partial class OffboardingService
             // this node and was pre-selected. The one superadmin item it takes is the deciding administrator's own: it can only be kept (nobody
             // removes themselves), and the administrator is the one looking.
             if (acceptDefaults)
-                foreach (var item in record.Review!.Where(i => i.Decision is null && !NeedsOwnDecision(i)))
+                foreach (var item in record.Review!.Where(i => i.Decision is null && !NeedsOwnDecision(i) && i.Id != $"{PasswordKind}:{actorUserId}"))
                 {
                     item.Decision = item.DefaultRemove ? "remove" : "keep";
                     item.DecidedBy = who;
@@ -160,7 +183,7 @@ public sealed partial class OffboardingService
 
     /// <summary>An item "decide as pre-selected" leaves open: every superadmin, and an accounts node pre-selected for a look.</summary>
     public static bool NeedsOwnDecision(OffboardingReviewItem item) =>
-        item.Kind == "superadmin" || (item.Kind == AccountsHomeKind && item.DefaultRemove);
+        item.Kind is "superadmin" or AccessKind || (item.Kind == AccountsHomeKind && item.DefaultRemove);
 
     /// <summary>
     /// The review follows the network while the process is open: when the devices, the accounts, the accounts node, the
@@ -228,10 +251,13 @@ public sealed partial class OffboardingService
     {
         using var conn = connFactory.CreateConnection();
         var parts = new List<string>();
+        using (var scope = scopes.CreateScope())
+            foreach (var p in await scope.ServiceProvider.GetRequiredService<ChatProviderRepository>().ListAsync())
+                parts.Add($"{p.Id}|{p.ApprovedAt}|{p.ApprovedByPerson}");
         foreach (var sql in new[]
                  {
                      "SELECT node_id || '|' || ownership || '|' || COALESCE(owner_person_id, '') || '|' || is_superadmin FROM tbl_whitelist WHERE status = 'A' ORDER BY node_id",
-                     "SELECT id || '|' || role || '|' || person_id || '|' || is_active || '|' || COALESCE(account_state, '') FROM tbl_user ORDER BY id",
+                     "SELECT id || '|' || role || '|' || person_id || '|' || is_active || '|' || COALESCE(account_state, '') || '|' || password_set_by FROM tbl_user ORDER BY id",
                      "SELECT COALESCE(node_id, '') FROM tbl_accounts_home",
                      "SELECT slot_id || '|' || slot_type || '|' || COALESCE(owner_user_id, '') FROM tbl_key_slot ORDER BY slot_id",
                      "SELECT id || '|' || status || '|' || COALESCE(owner_user_id, '') || '|' || (encrypted_dek IS NOT NULL) FROM tbl_agent ORDER BY id",
@@ -304,26 +330,33 @@ public sealed partial class OffboardingService
     private async Task ApplyRemovalAsync(IServiceProvider sp, OffboardingRecord record, OffboardingReviewItem item, CancellationToken ct)
     {
         var id = item.Id[(item.Kind.Length + 1)..];
+        // Whether what is removed can hold the master key: a full copy, a door of this node.
+        var holdsKey = false;
         try
         {
             switch (item.Kind)
             {
                 case "device":
                     await RevokeDeviceAsync(sp, Guid.Parse(id));
+                    holdsKey = !BlindNodeId.IsBlind(Guid.Parse(id));
                     break;
                 case "slot":
                 {
                     var slotId = int.Parse(id, CultureInfo.InvariantCulture);
                     if ((await sp.GetRequiredService<IKeySlotRepository>().GetAllAsync()).Any(s => s.SlotId == slotId))
+                    {
                         await sp.GetRequiredService<KeyManagementService>().RemoveSlotAsync(slotId, $"removal {record.ProcessId:D}");
+                        holdsKey = true;
+                    }
                     break;
                 }
                 case "agent":
                 {
                     var agentId = int.Parse(id, CultureInfo.InvariantCulture);
                     var agents = sp.GetRequiredService<IAgentRepository>();
-                    if (await agents.GetByIdAsync(agentId) is not null)
+                    if (await agents.GetByIdAsync(agentId) is { } leaving)
                     {
+                        holdsKey = leaving.EncryptedDek is not null;
                         var mirror = sp.GetService<IUnlockMaterialMirror>();
                         if (mirror != null) await mirror.RetireDoorAsync(BootDoorKinds.Agent, agentId, ct);
                         await agents.DeleteAsync(agentId);
@@ -331,6 +364,22 @@ public sealed partial class OffboardingService
                     }
                     break;
                 }
+                case AiProviderKind:
+                    await sp.GetRequiredService<ChatProviderRepository>().WithdrawApprovalAsync(Guid.Parse(id));
+                    break;
+                case PasswordKind:
+                {
+                    var userId = int.Parse(id, CultureInfo.InvariantCulture);
+                    var account = await sp.GetRequiredService<IUserRepository>().GetByIdAsync(userId);
+                    // Changed since by somebody else (or gone): nothing of theirs is left to stop.
+                    if (account is { IsActive: true, IsBeingRemoved: false }
+                        && (string.Equals(account.PasswordSetBy, record.PersonId.ToString("D"), StringComparison.OrdinalIgnoreCase) || account.PasswordSetAt is null))
+                        await sp.GetRequiredService<UserService>().RequireNewPasswordAsync(userId, ct);
+                    break;
+                }
+                case StartUnlockedKind:
+                    if (sp.GetService<ServerAutoUnlockService>() is { } startUnlocked) await startUnlocked.DisableAsync(ct);
+                    break;
                 case "invite":
                 {
                     var invites = sp.GetRequiredService<IBlindInviteRepository>();
@@ -357,6 +406,7 @@ public sealed partial class OffboardingService
             }
             item.Applied = true;
             if (item.Kind == "device") item.RemovedOnce = true;
+            if (holdsKey && record.Progress.S4CommitId is not null) record.Progress.KeyStaleAt = DateTime.UtcNow;
             item.Why = item.Why.Replace(" (could not be removed yet)", "", StringComparison.Ordinal);
             await AuditAsync(sp, "offboarding_item_removed", record.ProcessId, $"'{Printable(item.Label)}' removed.");
         }
@@ -365,6 +415,58 @@ public sealed partial class OffboardingService
             if (!item.Why.EndsWith(" (could not be removed yet)", StringComparison.Ordinal)) item.Why += " (could not be removed yet)";
             logger.LogWarning("An item of removal {Process} could not be removed now ({Failure}).", record.ProcessId, ex.GetType().Name);
         }
+    }
+
+    private static readonly Regex ByActor = new(@"\s*by user #?\w+\s*$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex RoleChange = new(@"\brole changed from \S+ to \S+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// One entry per account and per role whose folder access <paramref name="userId"/> (anybody when null) changed, from the audit log (which is
+    /// pruned after 90 days by default): the changes themselves, and the local account ids of who made them.
+    /// </summary>
+    private static async Task<List<(string Id, string Label, string What, IReadOnlyList<int> Actors)>> AccessChangesAsync(
+        IServiceProvider sp, IDbConnection conn, int? userId)
+    {
+        var changes = new Dictionary<(string Type, string Entity), List<string>>();
+        var actors = new Dictionary<(string Type, string Entity), SortedSet<int>>();
+        foreach (var (type, entity, action, details) in await conn.QueryAsync<(string, string, string, string?)>(
+                     @"SELECT entity_type, entity_id, action, details FROM tbl_audit_log
+                        WHERE action IN ('role_created', 'role_updated', 'role_access_mode_changed', 'role_rule_added', 'role_rule_changed', 'role_rule_removed',
+                                         'user_updated', 'user_access_mode_changed', 'user_rule_added', 'user_rule_changed', 'user_rule_removed')
+                        ORDER BY id"))
+        {
+            if (details is null || ByUser.Match(details) is not { Success: true } by
+                || !int.TryParse(by.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var actor)
+                || (userId is { } wanted && actor != wanted)) continue;
+            string what;
+            if (action == "user_updated")
+            {
+                if (RoleChange.Match(details) is not { Success: true } change) continue;
+                what = change.Value;
+            }
+            else what = ByActor.Replace(details, "");
+            var key = (type, entity);
+            if (!changes.TryGetValue(key, out var list)) { changes[key] = list = []; actors[key] = []; }
+            list.Add(what);
+            actors[key].Add(actor);
+        }
+
+        var result = new List<(string, string, string, IReadOnlyList<int>)>();
+        foreach (var ((type, entity), list) in changes)
+        {
+            string label;
+            if (type == "user")
+            {
+                if (!int.TryParse(entity, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)
+                    || await sp.GetRequiredService<IUserRepository>().GetByIdAsync(id) is not { IsActive: true } account)
+                    continue;
+                label = $"Folder access of {account.DisplayName} ({account.Username})";
+            }
+            else label = $"Folder access of the role '{entity}'";
+            var said = $"{Printable(string.Join("; ", list.TakeLast(5)))}{(list.Count > 5 ? $" (and {list.Count - 5} earlier)" : "")}";
+            result.Add(($"{AccessKind}:{type}:{entity}", label, said, actors[(type, entity)].ToList()));
+        }
+        return result;
     }
 
     /// <summary>
@@ -543,6 +645,60 @@ public sealed partial class OffboardingService
         foreach (var agentId in createdAgents)
             if (await sp.GetRequiredService<IAgentRepository>().GetByIdAsync(agentId) is { } agent)
                 Add($"agent:{agentId}", "agent", $"AI agent '{agent.Name}'", "Made by this person.", true);
+
+        // "Start unlocked after a restart": a file on this server opens the vault. The node writes a new secret into its own file when the master key
+        // changes; a file the operator supplies stays as it is.
+        if (sp.GetService<ServerAutoUnlockService>() is { } startUnlocked
+            && (await sp.GetRequiredService<IKeySlotRepository>().GetAllAsync()).Any(s => s.SlotType == ServerAutoUnlockService.SlotType))
+        {
+            var operatorFile = startUnlocked.ConfiguredKeyFilePath is not null;
+            Add($"{StartUnlockedKind}:node", StartUnlockedKind, "Start unlocked after a restart (this server)",
+                operatorFile
+                    ? "The key file is yours and stays as it is: a copy of it opens every later copy of this server's data. Remove switches the option " +
+                      "off; switch it on again with a new secret."
+                    : "The node writes a new secret into its key file when the master key changes. Remove switches the option off.",
+                operatorFile);
+        }
+
+        // AI providers the person approved, or whose approver is not on record: note text goes to their address. The built-in one is fixed.
+        foreach (var provider in await sp.GetRequiredService<ChatProviderRepository>().ListAsync())
+        {
+            if (provider.IsBuiltIn || provider.ApprovedAt is null) continue;
+            var theirs = string.Equals(provider.ApprovedByPerson, record.PersonId.ToString("D"), StringComparison.OrdinalIgnoreCase)
+                         || (provider.ApprovedByPerson is null && provider.ApprovedBy is { } by && by == person);
+            var unknown = provider.ApprovedByPerson is null && provider.ApprovedBy is null;
+            if (!theirs && !unknown) continue;
+            Add($"{AiProviderKind}:{provider.Id:D}", AiProviderKind, $"AI provider '{provider.Name}' at {ProviderUrl.DisplayHost(provider.BaseUrl)}",
+                (theirs ? "Approved by this person." : "Who approved it is not on record.") +
+                " Notes and chats may be sent to it. Remove withdraws the approval.", true);
+        }
+
+        // Accounts whose password this person set: they know it. Recorded with the account; before that was recorded, only the audit log says.
+        var resetBefore = new HashSet<int>();
+        if (person is { } actor)
+            foreach (var (entityId, details) in await conn.QueryAsync<(string, string?)>(
+                         "SELECT entity_id, details FROM tbl_audit_log WHERE action = 'user_password_admin_reset'"))
+                if (details is not null && ByUser.Match(details) is { Success: true } by && by.Groups[1].Value == actor.ToString(CultureInfo.InvariantCulture)
+                    && int.TryParse(entityId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var target))
+                    resetBefore.Add(target);
+        foreach (var u in await sp.GetRequiredService<IUserRepository>().ListActiveAsync())
+        {
+            if (u.Id == person || u.IsBeingRemoved || u.Replicated) continue;
+            var set = string.Equals(u.PasswordSetBy, record.PersonId.ToString("D"), StringComparison.OrdinalIgnoreCase)
+                      || (u.PasswordSetAt is null && resetBefore.Contains(u.Id));
+            if (!set) continue;
+            var agents = (await conn.QueryAsync<string>("SELECT name FROM tbl_agent WHERE status = 'A' AND owner_user_id = @id ORDER BY id", new { id = u.Id }))
+                .ToList();
+            Add($"{PasswordKind}:{u.Id}", PasswordKind, $"Password of {u.DisplayName} ({u.Username})",
+                "This person set it, so they can sign in as this account. Remove stops the password, with the account's sessions, remote tokens and " +
+                "recovery keys" + (agents.Count == 0 ? "" : $", and revokes its AI agents ({Printable(string.Join(", ", agents))})") +
+                ", until an administrator sets a new password.", true);
+        }
+
+        // Folder access the person changed: rules and access modes of accounts and roles, roles they made or edited, roles they gave.
+        if (person is { } changer)
+            foreach (var (id, label, what, _) in await AccessChangesAsync(sp, conn, changer))
+                Add(id, AccessKind, label, $"This person changed it: {what}. Look at it on the Users page (or Roles), then keep.", false);
 
         // Open invitations to blind copies.
         foreach (var (inviteId, label, createdBy) in await conn.QueryAsync<(string, string, string)>(

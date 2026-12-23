@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Api.Helpers;
@@ -14,7 +15,8 @@ public partial class ZipExportService(
     MediaService mediaService,
     ConceptTagService conceptTagService,
     IFolderRepository folderRepo,
-    CallerScopeHolder scopeHolder)
+    CallerScopeHolder scopeHolder,
+    string dataPath)
 {
     private ICallerScope Scope => scopeHolder.Scope;
 
@@ -36,15 +38,10 @@ public partial class ZipExportService(
     private const string ProtectedExportNotice =
         "🔒 This article is password-protected (second-layer encryption) and was not included in this export.\n";
 
-    private static readonly string TempBase = Path.Combine(Path.GetTempPath(), "bmb-downloads");
+    private string NewTempPath() => SnapshotStaging.NewExportFile(dataPath);
 
-    private static string EnsureTempDir()
-    {
-        Directory.CreateDirectory(TempBase);
-        return TempBase;
-    }
-
-    private static string NewTempPath() => Path.Combine(EnsureTempDir(), Guid.NewGuid().ToString("N") + ".tmp");
+    private static FileStream OpenTempZipStream(string zipPath)
+        => new(zipPath, FileMode.Open, FileAccess.Write, FileShare.None);
 
     public async Task<(string filePath, string fileName)> ExportArticleAsync(Guid articleId, bool withImages, CancellationToken ct)
     {
@@ -64,38 +61,54 @@ public partial class ZipExportService(
         if (mediaList.Count == 0 || !withImages)
         {
             var mdPath = NewTempPath();
-            await File.WriteAllTextAsync(mdPath, content, Encoding.UTF8, ct);
-            return (mdPath, $"{slug}.md");
-        }
-
-        var zipPath = NewTempPath();
-        
-        var usedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var mediaMap = new Dictionary<Guid, string>();
-        foreach (var m in mediaList)
-            mediaMap[m.Id] = GetUniqueName(usedFileNames, m.FileName);
-
-        var rewritten = RewriteMediaRefs(content, "attachments", mediaMap);
-
-        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create, Encoding.UTF8))
-        {
-            var mdEntry = zip.CreateEntry($"{slug}.md", CompressionLevel.Optimal);
-            using (var writer = new StreamWriter(mdEntry.Open(), Encoding.UTF8))
-                await writer.WriteAsync(rewritten.AsMemory(), ct);
-
-            foreach (var m in mediaList)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                var mediaContent = await mediaService.GetContentAsync(m.Id);
-                if (mediaContent == null) continue;
-
-                var imageEntry = zip.CreateEntry($"attachments/{mediaMap[m.Id]}", CompressionLevel.Optimal);
-                using var imageStream = imageEntry.Open();
-                await imageStream.WriteAsync(mediaContent.Value.data, ct);
+                await File.WriteAllTextAsync(mdPath, content, Encoding.UTF8, ct);
+                return (mdPath, $"{slug}.md");
+            }
+            catch
+            {
+                SnapshotStaging.TryCleanupFile(mdPath);
+                throw;
             }
         }
 
-        return (zipPath, $"{slug}.zip");
+        var zipPath = NewTempPath();
+        try
+        {
+            var usedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var mediaMap = new Dictionary<Guid, string>();
+            foreach (var m in mediaList)
+                mediaMap[m.Id] = GetUniqueName(usedFileNames, m.FileName);
+
+            var rewritten = RewriteMediaRefs(content, "attachments", mediaMap);
+
+            await using (var fs = OpenTempZipStream(zipPath))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false, Encoding.UTF8))
+            {
+                var mdEntry = zip.CreateEntry($"{slug}.md", CompressionLevel.Optimal);
+                using (var writer = new StreamWriter(mdEntry.Open(), Encoding.UTF8))
+                    await writer.WriteAsync(rewritten.AsMemory(), ct);
+
+                foreach (var m in mediaList)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var mediaContent = await mediaService.GetContentAsync(m.Id);
+                    if (mediaContent == null) continue;
+
+                    var imageEntry = zip.CreateEntry($"attachments/{mediaMap[m.Id]}", CompressionLevel.Optimal);
+                    using var imageStream = imageEntry.Open();
+                    await imageStream.WriteAsync(mediaContent.Value.data, ct);
+                }
+            }
+
+            return (zipPath, $"{slug}.zip");
+        }
+        catch
+        {
+            SnapshotStaging.TryCleanupFile(zipPath);
+            throw;
+        }
     }
 
     public async Task<(string filePath, string fileName)> ExportFolderAsync(string path, bool withImages, CancellationToken ct)
@@ -113,10 +126,16 @@ public partial class ZipExportService(
 
         var folderName = path.Split('/').LastOrDefault("folder");
         var zipPath = NewTempPath();
-
-        await BuildZipAsync(zipPath, filtered, folders, withImages, path, folderName, ct);
-
-        return (zipPath, $"{FileNameHelper.SanitizeFileName(folderName)}.zip");
+        try
+        {
+            await BuildZipAsync(zipPath, filtered, folders, withImages, path, folderName, ct);
+            return (zipPath, $"{FileNameHelper.SanitizeFileName(folderName)}.zip");
+        }
+        catch
+        {
+            SnapshotStaging.TryCleanupFile(zipPath);
+            throw;
+        }
     }
 
     public async Task<(string filePath, string fileName)> ExportAllAsync(bool withImages, CancellationToken ct)
@@ -130,11 +149,17 @@ public partial class ZipExportService(
 
         var zipPath = NewTempPath();
         var dateStamp = DateTime.UtcNow.ToString("yyyy-MM-dd");
-
-        // No single folder identity to preserve for a root/"export all" export.
-        await BuildZipAsync(zipPath, filtered, folders, withImages, "", sourceFolderName: null, ct);
-
-        return (zipPath, $"BeeMemoryBank-{dateStamp}.zip");
+        try
+        {
+            // No single folder identity to preserve for a root/"export all" export.
+            await BuildZipAsync(zipPath, filtered, folders, withImages, "", sourceFolderName: null, ct);
+            return (zipPath, $"BeeMemoryBank-{dateStamp}.zip");
+        }
+        catch
+        {
+            SnapshotStaging.TryCleanupFile(zipPath);
+            throw;
+        }
     }
 
     /// <summary>All active, ACL-visible folders at <paramref name="rootPath"/> or nested under it.</summary>
@@ -162,7 +187,8 @@ public partial class ZipExportService(
         // and therefore need an explicit marker to survive the round trip.
         var articleDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create, Encoding.UTF8);
+        await using var fs = OpenTempZipStream(zipPath);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false, Encoding.UTF8);
         foreach (var article in articles)
         {
             ct.ThrowIfCancellationRequested();

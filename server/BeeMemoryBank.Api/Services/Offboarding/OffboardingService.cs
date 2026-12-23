@@ -73,6 +73,8 @@ public sealed partial class OffboardingService(
             throw new OffboardingRefusedException("Say what happens to the account at the end: deleted, or an ordinary user.", 400);
         if (!session.IsUnlocked)
             throw new OffboardingRefusedException("Unlock this node first: a removal needs the master key in memory.");
+        if (await BeeMemoryBank.Sync.OwnAdminRights.RefusingPeerAsync(connFactory) is { } refusing)
+            throw new OffboardingRefusedException(BeeMemoryBank.Sync.OwnAdminRights.Explain(refusing));
 
         await Gate.WaitAsync(ct);
         Guid processId;

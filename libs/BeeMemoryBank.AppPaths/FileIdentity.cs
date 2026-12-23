@@ -1,10 +1,20 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
+// Compiled into AppPaths and (BMB_STORAGE_COPY, for DatabaseFileReader) into Storage, which has no reference to AppPaths.
+#if BMB_STORAGE_COPY
+namespace BeeMemoryBank.Storage.DatabaseFiles;   // not imported by anybody who imports AppPaths: the two copies never clash
+#else
 namespace BeeMemoryBank.AppPaths;
+#endif
 
 /// <summary>Who a file is, whatever its name: the volume and the file index, and how many names the file has.</summary>
-public readonly record struct FileIdentityInfo(ulong Volume, ulong Index, uint LinkCount)
+#if BMB_STORAGE_COPY
+internal
+#else
+public
+#endif
+readonly record struct FileIdentityInfo(ulong Volume, ulong Index, uint LinkCount)
 {
     /// <summary>True when both describe the same file (two names of one file share volume and index).</summary>
     public bool IsSameFileAs(FileIdentityInfo other) => Volume == other.Volume && Index == other.Index;
@@ -16,7 +26,12 @@ public readonly record struct FileIdentityInfo(ulong Volume, ulong Index, uint L
 /// finding is another name of a live database (a hard link) and that a live file has a second name; a wipe through such a name would
 /// overwrite the live database. Null when the identity cannot be read - callers fail closed.
 /// </summary>
-public static class FileIdentity
+#if BMB_STORAGE_COPY
+internal
+#else
+public
+#endif
+static class FileIdentity
 {
     /// <summary>
     /// True where the identity is read through libc <c>stat</c>/<c>fstat</c>. .NET answers false to <c>IsLinux()</c> on Android although its libc
@@ -117,12 +132,24 @@ public static class FileIdentity
         if (arch is not (Architecture.X64 or Architecture.Arm64)) return null;
 
         var buffer = Marshal.AllocHGlobal(StatBufferSize);
-        try { return TryReadUnixStat(buffer, () => IsApplePhone() ? AppleStat(path, buffer) : Stat(path, buffer)); }
+        try
+        {
+            return TryReadUnixStat(buffer, () =>
+            {
+                if (IsApplePhone()) return AppleStat(path, buffer);
+                try { return Stat(path, buffer); }
+                catch (EntryPointNotFoundException) { return XStat(arch == Architecture.X64 ? 1 : 0, path, buffer); }
+            });
+        }
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
     [DllImport("libc", EntryPoint = "stat", SetLastError = true)]
     private static extern int Stat(string path, IntPtr buffer);
+
+    // glibc before 2.33 exports the versioned __xstat instead (see __fxstat above).
+    [DllImport("libc", EntryPoint = "__xstat", SetLastError = true)]
+    private static extern int XStat(int version, string path, IntPtr buffer);
 
     // The iPhone: the C library by its full path, the way .NET for iOS names it (arm64 Darwin has 64-bit inodes under the plain names).
     private const string AppleLibc = "/usr/lib/libc.dylib";

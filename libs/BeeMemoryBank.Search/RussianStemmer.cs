@@ -106,8 +106,18 @@ public sealed class RussianStemmer : IStemmer
         new SuffixRule("ы", MinRemainingLength),
         new SuffixRule("у", MinRemainingLength),
         new SuffixRule("ю", MinRemainingLength),
-        new SuffixRule("л", MinRemainingLength), // past tense masculine, e.g. читал -> чита
+        // The bare past-tense ending (masculine, one letter) is left out of the short-stem expansion: nouns that end in the same
+        // letter (the words for "file" and "table") keep their root instead of collapsing to another word ("hundred"), and
+        // their singular and plural forms then expand through the case/number endings above.
+        new SuffixRule("\u043b", MinRemainingLength, Inflectional: false),
     ];
+
+    internal IReadOnlyList<SuffixRule> SuffixRules => Rules;
+
+    internal string InflectionalBase(string normalizedToken) =>
+        string.IsNullOrEmpty(normalizedToken)
+            ? normalizedToken ?? string.Empty
+            : SuffixStripper.StripToFixedPoint(normalizedToken, Rules, inflectionalOnly: true);
 
     /// <inheritdoc />
     public string Stem(string? normalizedToken)

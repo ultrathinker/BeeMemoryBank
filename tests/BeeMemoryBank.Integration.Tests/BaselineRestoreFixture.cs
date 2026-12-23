@@ -59,6 +59,8 @@ public sealed class BaselineRestoreFixture : IAsyncLifetime
     public Guid HardDeletedArticle { get; private set; }
     public Guid SurvivingArticle { get; private set; }
     public Guid ArticleCreatedAfterBaseline { get; private set; }
+    /// <summary>The edit of <see cref="SurvivingArticle"/> made after the baseline; nothing later restates what it wrote.</summary>
+    public Guid EditOfSurvivingArticle { get; private set; }
     public string FinalDigest { get; private set; } = "";
     public Dictionary<Guid, string> Bodies { get; } = new();
 
@@ -379,6 +381,13 @@ public sealed class BaselineRestoreFixture : IAsyncLifetime
         var rows = new List<SyncEvent>();
         using (var scope = Source.Services.CreateScope())
             rows.AddRange(await scope.ServiceProvider.GetRequiredService<IEventLogRepository>().GetAllAfterSequenceAsync(Baseline.Manifest.ProducerLogHead, 100_000));
+        // An event that the source sealed itself names its type and article only in the source's own columns.
+        using (var conn = Source.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+            EditOfSurvivingArticle = Guid.Parse(await conn.QuerySingleAsync<string>(
+                @"SELECT event_id FROM tbl_event
+                  WHERE sequence_num > @head AND COALESCE(local_type, event_type) = @type
+                    AND COALESCE(local_article_id, article_id) = @article COLLATE NOCASE",
+                new { head = Baseline.Manifest.ProducerLogHead, type = EventTypes.ArticleUpdate, article = SurvivingArticle.ToString() }));
         foreach (var evt in rows)
         {
             if (!EventClasses.IsSealable(evt.EventType)) { Deltas.Add(evt); continue; }

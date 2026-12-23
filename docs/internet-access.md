@@ -334,12 +334,21 @@ use your own devices, skip it.
    `POST /api/auth/remote-token` (user name and password for a token that lasts 90 days),
    `GET /api/folders/accessible` (the folders the guest may read) and
    `GET /api/folders/by-path/snapshot` (the folder and its articles, polled every minute). Nothing else is needed.
-2. Be reachable under an `https://` **name**. The guest's node refuses `http://` (except `localhost`) and IP
-   addresses on private networks (10.x, 172.16-31.x, 192.168.x, 169.254.x and the like), so that it cannot be used to
-   probe the guest's own network.
+2. Be reachable under an `https://` **name**. The guest's node refuses `http://` (except `localhost`, `127.0.0.1` and `::1`) and IP
+   literals on private, shared `100.64/10`, link-local, unspecified/multicast/broadcast, IPv6 ULA/site-local, or
+   cloud-metadata ranges (10.x, 172.16-31.x, 192.168.x, 169.254.x, 100.64.x, 0.x, 224+, 240+, and cloud metadata
+   hostnames, plus wrapped IPv4-in-IPv6 forms including `64:ff9b:1::/48`, `::ffff:0:0:0/96`, and Teredo `2001::/32`).
+   Documentation and benchmarking literals (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `198.18.0.0/15`,
+   `2001:db8::/32`) are not refused. DNS names resolving to a home LAN or Tailscale address remain allowed by the mirror
+   client's policy (`PeerNetworkRules.IsAllowed`), while unspecified, link-local, cloud metadata, multicast, broadcast,
+   Teredo, and wrapped metadata/link-local addresses are always refused at connect time. Redirects and system proxies are
+   disabled so credentials and tokens stay on the configured host and cannot bypass the address check.
 3. Create the guest a user account and give it folder access rules: a guest who is not a superadmin sees only the
-   folders its account may read.
+   folders its account may read. Leave the new account on "Only the folders listed in their rules" (the default): it
+   sees nothing until you add an Allow rule, and removing its last rule later does not open the vault to it.
 4. Keep the vault unlocked: a locked node answers "Owner session is locked" and nothing is mirrored.
+
+An article the owner cannot read at that moment is sent without a text, and the guest's node keeps the copy it has.
 
 **What it means for security.** The first route takes a user name and password from anyone who can reach it, so you
 are putting a password check on the internet; the node rate-limits it (5 attempts per 5 minutes per client address,
@@ -357,6 +366,26 @@ written through the token. Do not add the block unless you want this.
 | "The other node limits sign-in attempts (5 in 5 minutes)…" | Too many attempts from this address: wait. |
 | "The other node is locked: its owner has to unlock it first." | Step 4. |
 | "This node could not reach the other node at that address…" | The name does not resolve, nothing answers, or TLS failed. |
+
+## Outgoing HTTP address policies
+
+The four outbound features below (and the peer and join clients described in `docs/sync.md`) open their sockets through
+`PeerSocketConnector`, resolve the host once per connection, validate every returned address, check the connected
+remote endpoint, disable redirects (`AllowAutoRedirect = false`), and disable system proxies (`UseProxy = false`) so
+a proxy cannot bypass the address check. (Separate handlers are used by the owner-configured S3 backup writer, the
+outbound `/api/sync/probe` call to a whitelisted peer, and loopback LAN-join notifications.)
+
+| Outgoing feature | Named client / helper | Policy | Loopback, LAN & Tailscale (`100.64/10`) | Why |
+|---|---|---|---|---|
+| **Model providers** (`ProviderEgress`) | `model-provider-public` / `model-provider-local` | `HostAddressPolicy.IsPublic` (public) or `PeerNetworkRules.IsAllowed` (local) | Refused for public providers (incl. `100.64/10` and IANA special-purpose ranges); allowed for providers explicitly marked local | Prevents a public provider URL or DNS rebind from reaching internal services, while letting local Ollama/LM Studio run on loopback, LAN or Tailscale. |
+| **Chat image fetch** (`ChatEndpoints.Attachments.cs`) | `ProviderEgress.PublicHandler` | `HostAddressPolicy.IsPublic` | Refused (incl. `100.64/10`, cloud metadata, and IANA special-purpose ranges) | Fetches CDN image URLs returned by a model; a model output must never reach internal services, Tailscale or metadata endpoints. |
+| **Node reachability probe** (`POST /api/sync/probe-relay`) | `probe-relay` | `HostAddressPolicy.IsPublic` (checked both before and at connect time) | Refused (incl. `100.64/10`, cloud metadata, and IANA special-purpose ranges) | An authenticated peer supplies the URL to probe; checking again at connect time closes DNS rebinding between the validator and the socket. (Typed peer joins use `no-redirect` with `PeerNetworkRules.IsAllowed` instead, because joining a node on a LAN or Tailscale is supported.) |
+| **Remote accounts / mirrors** (`RemoteAccountService`, `RemoteAccountSyncScheduler`) | `remote-account` | `PeerNetworkRules.IsAllowed` at connect time; private, shared `100.64/10`, link-local, unspecified/multicast/broadcast, ULA/site-local, cloud-metadata IP literals and metadata hostnames (incl. wrapped IPv4-in-IPv6 forms `64:ff9b:1::/48`, `::ffff:0:0:0/96`, Teredo `2001::/32`) refused by `ValidateBaseUrl`; documentation and benchmarking literals are not refused | DNS names resolving to home LAN, Tailscale (`100.64/10`) and loopback are allowed by policy (loopback literals too, including `http://`); private, shared `100.64/10`, link-local, unspecified/multicast/broadcast, ULA/site-local, and cloud-metadata IP literals are refused | Home-network and Tailscale mirrors addressed by name (e.g. MagicDNS) are a supported setup; link-local, cloud metadata, unspecified, multicast, broadcast, Teredo, and wrapped metadata/link-local targets remain refused at connect time, with redirects and proxies disabled so tokens are never re-sent or bounced past the check. |
+
+**Corporate proxies:** because `UseProxy = false` is set on all four clients above, a system proxy configured via
+`HTTP_PROXY` / `HTTPS_PROXY` is bypassed for these calls (a proxy resolves DNS and opens the socket itself, so the
+node's connect-time check would only judge the proxy). Previously, model providers, `probe-relay` and peer/hub clients
+already disabled proxies; chat image fetch and remote accounts did not.
 
 ## Before you open it
 

@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Security.Cryptography;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
@@ -84,7 +85,7 @@ public static class AgentDoors
         {
             bool named;
             using (var connection = db.CreateConnection())
-            using (var tx = connection.BeginTransaction())
+            using (var tx = connection.BeginWriteTransaction())
             {
                 named = await connection.ExecuteAsync(
                     "UPDATE tbl_agent SET dek_fp = @fp WHERE id = @id AND dek_fp IS NULL AND encrypted_dek = @old",

@@ -73,7 +73,7 @@
                 window.bmbTree.saveExpandedSet(window.bmbTree.expandedPaths);
 
                 if (!treeContainer) return;
-                var node = treeContainer.querySelector('.tree-node[data-path="' + folderPath + '"]');
+                var node = treeContainer.querySelector('.tree-node[data-path="' + CSS.escape(folderPath) + '"]');
                 if (!node) return;
                 var row = node.querySelector(':scope > .tree-node-row');
                 if (!row) return;
@@ -91,7 +91,7 @@
                         var ownerPath = el.getAttribute('data-owner-path');
                         if (ownerPath) {
                             window.bmbTree.expandedPaths.add(ownerPath);
-                            var pchev = treeContainer.querySelector('.tree-chevron[data-toggle-path="' + ownerPath + '"]');
+                            var pchev = treeContainer.querySelector('.tree-chevron[data-toggle-path="' + CSS.escape(ownerPath) + '"]');
                             if (pchev) pchev.classList.add('expanded');
                         }
                     }

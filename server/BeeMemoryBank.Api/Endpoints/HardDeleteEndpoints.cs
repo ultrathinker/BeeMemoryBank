@@ -31,8 +31,8 @@ public static class HardDeleteEndpoints
             if (!session.IsUnlocked)
                 return Results.Json(new ErrorResponse("Session is locked"), statusCode: 403);
 
-            var result = await svc.PreviewFolderAsync(req.Path, ctx.RequestAborted);
-            return Results.Ok(result);
+            var result = await svc.PreviewFolderAsync(req.FolderId, ctx.RequestAborted);
+            return result is null ? Results.Json(new ErrorResponse("Folder not found."), statusCode: 404) : Results.Ok(result);
         });
 
         group.MapPost("/article/{id:guid}", async (Guid id, HttpContext ctx, HardDeleteService svc, SessionService session) =>
@@ -53,10 +53,18 @@ public static class HardDeleteEndpoints
 
             var (userId, agentId, _) = CallerIdentity.Extract(ctx);
 
-            var result = await svc.DeleteFolderAsync(req.Path, userId, agentId, ctx.RequestAborted);
-            return Results.Ok(result);
-        }).SingleFlight("hard-delete-folder:{path}", "Deleting this folder for good", ctx =>
-            ctx.Arguments.OfType<HardDeleteFolderRequest>().FirstOrDefault() is { Path: { Length: > 0 } path } ? "hard-delete-folder:" + path.Trim('/').ToLowerInvariant() : null);
+            try
+            {
+                var result = await svc.DeleteFolderAsync(req.FolderId, req.Status, req.Token, userId, agentId, ctx.RequestAborted);
+                return Results.Ok(result);
+            }
+            catch (KeyNotFoundException) { return Results.Json(new ErrorResponse("Folder not found."), statusCode: 404); }
+            catch (HardDeletePreviewOutdatedException)
+            {
+                return Results.Json(new ErrorResponse("The folder changed since you looked at it, so nothing was deleted. Close this window and review it again."), statusCode: 409);
+            }
+        }).SingleFlight("hard-delete-folder:{folderId}", "Deleting this folder for good", ctx =>
+            ctx.Arguments.OfType<HardDeleteFolderRequest>().FirstOrDefault() is { } request && request.FolderId != Guid.Empty ? "hard-delete-folder:" + request.FolderId : null);
 
         group.MapPost("/restore/article/{id:guid}", async (Guid id, RestoreService svc, SessionService session, HttpContext ctx) =>
         {

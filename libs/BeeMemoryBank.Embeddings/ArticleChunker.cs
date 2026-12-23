@@ -19,10 +19,13 @@ public sealed class ArticleChunker
 {
     /// <summary>
     /// Content-token budget per chunk: <see cref="OnnxEmbeddingGenerator.MaxSequenceLength"/> minus
-    /// the [BOS]/[EOS] tokens <see cref="XlmRobertaTokenizer.Encode"/> always adds, so a chunk
-    /// built to this budget round-trips through <c>Generate</c> without truncation.
+    /// the [BOS]/[EOS] tokens <see cref="XlmRobertaTokenizer.Encode"/> always adds and the tokens of the model's
+    /// "passage: " prefix, so a chunk built to this budget round-trips through <c>Generate</c> without truncation.
     /// </summary>
-    public const int ChunkTokenBudget = OnnxEmbeddingGenerator.MaxSequenceLength - 2;
+    public const int ChunkTokenBudget = OnnxEmbeddingGenerator.MaxSequenceLength - 2 - PassagePrefixTokens;
+
+    // What "passage: " encodes to with the model's vocabulary (a test counts it).
+    internal const int PassagePrefixTokens = 2;
 
     /// <summary>Target token overlap between consecutive chunks, so a match straddling a chunk boundary is not lost.</summary>
     public const int ChunkOverlapTokens = 32;

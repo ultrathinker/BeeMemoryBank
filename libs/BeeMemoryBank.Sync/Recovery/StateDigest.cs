@@ -92,9 +92,10 @@ public sealed record StateDigestHistoryCheck(int DifferingBuckets, IReadOnlyList
 /// null) lets a comparison tell a history row re-sealed by a re-key campaign — its key entry differs and names
 /// the campaign — from one altered in place.</para>
 /// <para>Why separate: these rows are written by each node for itself — an article version by the node the
-/// edit was made on (ArticleService; the event applier writes none), a conflict copy by every node that
-/// applies an overwriting update, with its own id and clock, expiring on its own schedule — so the anchoring
-/// node's history and a blind node's legitimately differ. In the state buckets they would make almost every
+/// edit was made on and by every node that applies it (the text the edit replaced, or the one that lost), a
+/// conflict copy by every node that applies an overwriting update, each with its own id and clock, conflict
+/// copies expiring on their own schedule — so the anchoring node's history and a blind node's legitimately
+/// differ. In the state buckets they would make almost every
 /// real anchor mismatch. They carry no replicated version either, so they take no part in the cut. Compared
 /// on their own (<see cref="CompareHistory"/>) an altered or removed row is still detected, and reported
 /// as such, at the granularity of a bucket.</para>

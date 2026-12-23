@@ -66,6 +66,9 @@ else
         {
             <sl-badge variant="success" pill style="margin-bottom:12px;">enabled</sl-badge>
             <form data-busy="short" method="post" asp-page-handler="DisableAutoUnlock">
+                @Html.AntiForgeryToken()
+                <sl-input name="password" type="password" required password-toggle autocomplete="off" data-1p-ignore data-lpignore="true"
+                          label="Master password" style="margin-bottom:12px;max-width:360px;"></sl-input>
                 <sl-button type="submit" variant="danger" size="small" class="btn-confirm-click"
                            data-confirm="Disable OS auto-unlock? The vault will require a password on next unlock.">
                     <sl-icon slot="prefix" name="key"></sl-icon> Disable auto-unlock
@@ -76,6 +79,9 @@ else
         {
             <sl-badge variant="neutral" pill style="margin-bottom:12px;">not configured</sl-badge>
             <form data-busy="short" method="post" asp-page-handler="EnableAutoUnlock">
+                @Html.AntiForgeryToken()
+                <sl-input name="password" type="password" required password-toggle autocomplete="off" data-1p-ignore data-lpignore="true"
+                          label="Master password" style="margin-bottom:12px;max-width:360px;"></sl-input>
                 <sl-button type="submit" variant="primary" size="small" class="btn-confirm-click"
                            data-confirm="Enable OS auto-unlock?">
                     <sl-icon slot="prefix" name="key"></sl-icon> Enable auto-unlock

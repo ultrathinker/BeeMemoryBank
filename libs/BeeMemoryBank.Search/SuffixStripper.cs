@@ -11,7 +11,8 @@ namespace BeeMemoryBank.Search;
 internal readonly record struct SuffixRule(
     string Suffix,
     int MinRemainingLength,
-    Func<string, int, bool>? ExtraGuard = null);
+    Func<string, int, bool>? ExtraGuard = null,
+    bool Inflectional = true);
 
 /// <summary>
 /// Shared truncation loop used by both <see cref="EnglishStemmer"/> and <see cref="RussianStemmer"/>.
@@ -46,7 +47,7 @@ internal readonly record struct SuffixRule(
 /// </remarks>
 internal static class SuffixStripper
 {
-    public static string StripToFixedPoint(string word, IReadOnlyList<SuffixRule> rules)
+    public static string StripToFixedPoint(string word, IReadOnlyList<SuffixRule> rules, bool inflectionalOnly = false)
     {
         int len = word.Length;
         bool strippedAny = true;
@@ -57,6 +58,11 @@ internal static class SuffixStripper
 
             foreach (SuffixRule rule in rules)
             {
+                if (inflectionalOnly && !rule.Inflectional)
+                {
+                    continue;
+                }
+
                 int suffixLength = rule.Suffix.Length;
                 int remaining = len - suffixLength;
                 if (remaining < rule.MinRemainingLength)
@@ -81,5 +87,52 @@ internal static class SuffixStripper
         }
 
         return len == word.Length ? word : word.Substring(0, len);
+    }
+
+    /// <summary>
+    /// Collects <paramref name="token"/>, its inflectional base, and every
+    /// <c>base + inflectional suffix</c> whose full <paramref name="stemmer"/> stem equals
+    /// <paramref name="targetStem"/> (reusing the stemmer's own rule table without duplicating it).
+    /// </summary>
+    public static void ExpandInflections(
+        string token,
+        string baseStem,
+        string targetStem,
+        IReadOnlyList<SuffixRule> rules,
+        IStemmer stemmer,
+        List<string> into,
+        HashSet<string> seen)
+    {
+        void AddIfSameStem(string candidate)
+        {
+            if (seen.Add(candidate) && stemmer.Stem(candidate) == targetStem)
+            {
+                into.Add(candidate);
+            }
+        }
+
+        AddIfSameStem(token);
+        AddIfSameStem(baseStem);
+
+        foreach (SuffixRule rule in rules)
+        {
+            if (!rule.Inflectional)
+            {
+                continue;
+            }
+
+            string candidate = baseStem + rule.Suffix;
+            if (candidate.Length - rule.Suffix.Length < rule.MinRemainingLength)
+            {
+                continue;
+            }
+
+            if (rule.ExtraGuard is not null && !rule.ExtraGuard(candidate, candidate.Length))
+            {
+                continue;
+            }
+
+            AddIfSameStem(candidate);
+        }
     }
 }

@@ -499,4 +499,20 @@ public class NodeFrontTests : IAsyncDisposable
         public string[] Seen { get; set; } = [];
         public string? Passenger { get; set; }
     }
+
+    [Fact]
+    public async Task BuildFront_IgnoresUnhandledBackgroundServiceExceptions()
+    {
+        var dummyChildren = new Dictionary<string, ReadyFileInfo>
+        {
+            { "Api", new ReadyFileInfo(111, new[] { "http://127.0.0.1:5001" }, "BeeMemoryBank.Api", "1.0.0", DateTime.UtcNow) },
+            { "Web", new ReadyFileInfo(222, new[] { "http://127.0.0.1:5002" }, "BeeMemoryBank.Web", "1.0.0", DateTime.UtcNow) }
+        };
+
+        await using var app = Program.BuildFront(new[] { "--urls", "http://127.0.0.1:0" }, dummyChildren);
+        var hostOptions = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Hosting.HostOptions>>().Value;
+
+        hostOptions.BackgroundServiceExceptionBehavior.Should().Be(
+            Microsoft.Extensions.Hosting.BackgroundServiceExceptionBehavior.Ignore);
+    }
 }

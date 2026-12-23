@@ -71,7 +71,14 @@ public static class CliServiceProvider
         if (opened)
         {
             using var scope = services.CreateScope();
-            if (!sealedDir) await scope.ServiceProvider.GetRequiredService<MigrationRunner>().RunMigrationsAsync();
+            if (!sealedDir)
+            {
+                // A command of a newer version may run before the node does: the copy before the update is taken here too.
+                var migrator = scope.ServiceProvider.GetRequiredService<MigrationRunner>();
+                await new BeeMemoryBank.Vault.Upgrade.PreUpdateCopy(scope.ServiceProvider.GetService<ILogger<BeeMemoryBank.Vault.Upgrade.PreUpdateCopy>>())
+                    .RunAsync(scope.ServiceProvider.GetRequiredService<DbConnectionFactory>(), migrator);
+                await migrator.RunMigrationsAsync();
+            }
 
             // Restore Lamport clock from DB
             var maxTs = await scope.ServiceProvider

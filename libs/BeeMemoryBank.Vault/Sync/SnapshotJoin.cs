@@ -115,9 +115,9 @@ public static class SnapshotJoin
         using (var off = conn.CreateCommand()) { off.CommandText = "PRAGMA foreign_keys = OFF"; off.ExecuteNonQuery(); }
         try
         {
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             // Content first, in the reverse of the import order (tbl_blob, which the bodies address, goes last); then the node's own rows in FK order: tbl_user references tbl_key_slot.
-            foreach (var table in SnapshotTables.Replicated.Reverse().Concat(["tbl_hard_delete_audit"]))
+            foreach (var table in SnapshotTables.Replicated.Reverse().Concat(SnapshotTableImport.JoinState))
             {
                 if (!present.Contains(table)) continue;
                 using var del = conn.CreateCommand();

@@ -370,6 +370,7 @@ public static class JoinCommand
                 PasswordHash = UserService.HashPassword(password),
                 PasswordHint = passwordHint == null ? null : PasswordHintPolicy.NormalizeAndValidate(passwordHint, password, displayName),
                 Role = UserRoles.Superadmin,
+                AccessMode = AccessModes.Listed,
                 KeySlotId = localSlotId,
                 IsActive = true,
                 CreatedAt = now

@@ -26,24 +26,41 @@ public class StateAnchorScheduler(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(Tick);
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+        var outerFailures = 0;
+        while (!stoppingToken.IsCancellationRequested)
         {
-            // The anchor is built from the vault database (docs/design/step-b-spec.md 5.5).
-            await scopes.WaitUsableAsync(stoppingToken);
-
             try
             {
-                await PublishIfDueAsync(DateTime.UtcNow);
-            }
-            catch (VaultSealedException)
+            using var timer = new PeriodicTimer(Tick);
+            while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                logger.LogDebug("State anchor tick stopped: the database was closed");
+                // The anchor is built from the vault database (docs/design/step-b-spec.md 5.5).
+                await scopes.WaitUsableAsync(stoppingToken);
+
+                try
+                {
+                    await PublishIfDueAsync(DateTime.UtcNow);
+                }
+                catch (VaultSealedException)
+                {
+                    logger.LogDebug("State anchor tick stopped: the database was closed");
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "State anchor tick failed");
+                }
+                outerFailures = 0;
             }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "State anchor tick failed");
-            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            break;
+        }
+        catch (Exception ex)
+        {
+            if (!await BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(StateAnchorScheduler), ex, ++outerFailures, stoppingToken))
+                break;
+        }
         }
     }
 

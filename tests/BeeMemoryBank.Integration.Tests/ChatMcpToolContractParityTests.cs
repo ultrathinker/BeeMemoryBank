@@ -4,6 +4,11 @@ using System.Text.Json;
 using BeeMemoryBank.Api.Helpers;
 using BeeMemoryBank.Api.McpTools;
 using BeeMemoryBank.Api.Services;
+using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Core.Models;
+using BeeMemoryBank.Core.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
 
 namespace BeeMemoryBank.Integration.Tests;
@@ -44,18 +49,20 @@ public class ChatMcpToolContractParityTests
         ["bee_delete_article"] = typeof(BeeWriteTools),
     };
 
-    // MCP-only parameters that chat deliberately does NOT expose, curated explicitly so any OTHER
-    // (undocumented) name/type/required-ness drift still fails ParameterContract_MatchesBetweenMcpAndChat
-    // below. All are scale-oriented pagination/delta params (bee_list_articles.updatedAfter lets an
-    // agent fetch just what changed since its last call; bee_list_articles.limit/offset and
-    // bee_get_tree.depth/limit/offset page a huge result set instead of loading it all) added for
-    // large vaults -- chat's tool surface is deliberately smaller and has no use for any of them.
-    // If one of these is ever added to chat too, remove it from here so the name/type/required
-    // check below actually compares it.
+    // Parameters one surface has and the other deliberately does not, curated explicitly so any OTHER (undocumented) name, type or
+    // required-ness drift fails ParameterContract_MatchesBetweenMcpAndChat below. MCP only: 'updatedAfter' (an agent asking for what
+    // changed since its last call) and 'requestId' (an agent repeating a write after a timeout; the chat runs a write once, on Allow).
     private static readonly Dictionary<string, string[]> KnownMcpOnlyExtraParams = new(StringComparer.Ordinal)
     {
-        ["bee_list_articles"] = ["updatedAfter", "limit", "offset"],
-        ["bee_get_tree"] = ["depth", "limit", "offset"],
+        ["bee_list_articles"] = ["updatedAfter"],
+        ["bee_save_article"] = ["requestId"],
+        ["bee_append_to_article"] = ["requestId"],
+    };
+
+    // Chat only: 'offset' continues a long body. MCP continues any long answer with bee_continue, which the chat does not have.
+    private static readonly Dictionary<string, string[]> KnownChatOnlyExtraParams = new(StringComparer.Ordinal)
+    {
+        ["bee_get_article"] = ["offset"],
     };
 
     public static IEnumerable<object[]> SharedToolNames() =>
@@ -75,6 +82,9 @@ public class ChatMcpToolContractParityTests
         var mcpCore = mcpParams
             .Where(kv => !allowedExtra.Contains(kv.Key))
             .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+
+        foreach (var extra in KnownChatOnlyExtraParams.GetValueOrDefault(toolName, []))
+            chatParams.Remove(extra).Should().BeTrue($"{toolName} is documented here to carry a chat-only '{extra}' param");
 
         mcpCore.Keys.Should().BeEquivalentTo(chatParams.Keys,
             $"{toolName}'s parameter NAMES must match between MCP and chat (aside from the documented MCP-only extras) " +
@@ -256,5 +266,124 @@ public class ChatWriteToolLockGateUnitTests
         // fail-safe must be "true", not "false".
         ChatToolDispatcher.RequiresUnlockedSessionForCall("bee_insert_image_into_article", default, Registry)
             .Should().BeTrue();
+    }
+}
+
+/// <summary>
+/// The same call through MCP and through the built-in chat does the same thing to the bank and ends the same way: the two share each
+/// tool's body, and only word and bound the answer differently.
+/// </summary>
+public class ChatMcpToolBehaviourParityTests : IAsyncLifetime
+{
+    private const string Password = "toolBehaviourParityPassword";
+    private readonly BmbWebApplicationFactory _factory = new();
+    private IServiceScope _scope = null!;
+    private ArticleService _articles = null!;
+
+    public async Task InitializeAsync()
+    {
+        _factory.CreateClient().Dispose();
+        await _factory.InitializeNodeAsync(password: Password);
+        (await _factory.Services.GetRequiredService<SessionService>().UnlockAsync(Password)).Should().BeTrue();
+        _scope = _factory.Services.CreateScope();
+        _articles = _scope.ServiceProvider.GetRequiredService<ArticleService>();
+    }
+
+    public Task DisposeAsync()
+    {
+        _scope.Dispose();
+        _factory.Dispose();
+        return Task.CompletedTask;
+    }
+
+    private Task<string> Mcp<T>(string tool, params (string Name, object? Value)[] args) where T : notnull =>
+        McpToolInvoker.CallTextAsync(ActivatorUtilities.CreateInstance<T>(_scope.ServiceProvider), tool, args);
+
+    private async Task<string> Chat(string tool, object args)
+    {
+        var ctx = new DefaultHttpContext();
+        ctx.Items[ChatToolDispatcher.ChatWriteExecItemsKey] = true;
+        ctx.Items["CallerIdentity"] = new CallerIdentity(null, null, null, true);
+        var dispatcher = _scope.ServiceProvider.GetRequiredService<ChatToolDispatcher>();
+        return (await dispatcher.InvokeAsync(tool, JsonSerializer.SerializeToElement(args), ctx)).Json;
+    }
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private static List<string> Ids(JsonElement articles) => articles.EnumerateArray().Select(a => a.GetProperty("id").GetString()!).ToList();
+
+    [Fact]
+    public async Task TheReads_GiveTheSameArticles()
+    {
+        for (var i = 0; i < 3; i++) await _articles.CreateAsync($"Orchard {i}", "/Parity/Sub", ["fruit"], "body " + i);
+        var one = (await _articles.ListAsync("/Parity"))[0].Id;
+
+        var mcpSearch = Parse(await Mcp<BeeSearchTools>("bee_search", ("keywords", "Orchard")));
+        var chatSearch = Parse(await Chat("bee_search", new { keywords = "Orchard" }));
+        Ids(chatSearch.GetProperty("articles")).Should().Equal(Ids(mcpSearch.GetProperty("articles"))).And.HaveCount(3);
+        chatSearch.GetProperty("total").GetInt32().Should().Be(mcpSearch.GetProperty("total").GetInt32());
+
+        var mcpList = Parse(await Mcp<BeeReadTools>("bee_list_articles", ("treePath", "/Parity")));
+        var chatList = Parse(await Chat("bee_list_articles", new { treePath = "/Parity" }));
+        Ids(chatList.GetProperty("articles")).Should().Equal(Ids(mcpList));
+
+        var mcpTree = Parse(await Mcp<BeeReadTools>("bee_get_tree", ("path", "/Parity"), ("depth", null), ("limit", null), ("offset", 0)));
+        var chatTree = Parse(await Chat("bee_get_tree", new { path = "/Parity" }));
+        static List<string> Shape(JsonElement tree) => tree.GetProperty("paths").EnumerateArray()
+            .Select(p => p.GetProperty("path").GetString() + ":" + string.Join(",", Ids(p.GetProperty("articles")))).ToList();
+        Shape(chatTree).Should().Equal(Shape(mcpTree));
+
+        var mcpOne = Parse(await Mcp<BeeReadTools>("bee_get_article", ("id", one)));
+        var chatOne = Parse(await Chat("bee_get_article", new { id = one }));
+        chatOne.EnumerateObject().Select(p => p.Name).Should().Equal(mcpOne.EnumerateObject().Select(p => p.Name));
+        chatOne.GetProperty("content").GetString().Should().Be(mcpOne.GetProperty("content").GetString());
+        chatOne.GetProperty("version").GetString().Should().Be(mcpOne.GetProperty("version").GetString());
+    }
+
+    [Theory]
+    [InlineData("missing", "not found")]
+    [InlineData("readonly", "read-only")]
+    [InlineData("restricted", "not found")]
+    [InlineData("stale", "was changed after you read it")]
+    [InlineData("count", "found 2")]
+    public async Task AWriteRefusedOnOneSurface_IsRefusedOnTheOther_ForTheSameReason(string scenario, string reason)
+    {
+        var article = await _articles.CreateAsync("Refused", "/Parity", [], "bee bee");
+        var version = ArticleVersionToken.Of((await _articles.GetMetadataAsync(article.Id))!);
+        await _articles.AppendAsync(article.Id, "later");
+        var id = scenario == "missing" ? Guid.NewGuid() : article.Id;
+        var scopeHolder = _scope.ServiceProvider.GetRequiredService<CallerScopeHolder>();
+        if (scenario is "readonly" or "restricted")
+            scopeHolder.Scope = new HttpCallerScope(isSuperadmin: false,
+                denyPaths: scenario == "restricted" ? ["/Parity"] : [], allowPaths: [],
+                readOnlyPaths: scenario == "readonly" ? ["/Parity"] : []);
+
+        var expectedVersion = scenario == "stale" ? version : null;
+        var expectedCount = scenario == "count" ? 1 : (int?)null;
+        var mcp = await Mcp<BeeWriteTools>("bee_replace_in_article",
+            ("id", id), ("search", "bee"), ("replace", "wasp"), ("expectedVersion", expectedVersion), ("expectedCount", expectedCount));
+        var chat = Parse(await Chat("bee_replace_in_article",
+            new { id, search = "bee", replace = "wasp", expectedVersion, expectedCount }));
+
+        mcp.Should().Contain(reason);
+        chat.GetProperty("error").GetString().Should().Contain(reason);
+        scopeHolder.Scope = SystemCallerScope.Instance;
+        (await _articles.GetContentAsync(article.Id)).Should().Be("bee bee\n\nlater");
+    }
+
+    [Fact]
+    public async Task ASave_AndAnAppend_LeaveTheSameArticle()
+    {
+        await Mcp<BeeWriteTools>("bee_save_article", ("title", "Twin"), ("treePath", "/ViaMcp"), ("content", "text"), ("tags", new List<string> { "a" }));
+        await Chat("bee_save_article", new { title = "Twin", treePath = "/ViaChat", content = "text", tags = new[] { "a" } });
+        var viaMcp = (await _articles.ListAsync("/ViaMcp")).Single();
+        var viaChat = (await _articles.ListAsync("/ViaChat")).Single();
+
+        await Mcp<BeeWriteTools>("bee_append_to_article", ("id", viaMcp.Id), ("text", "more"));
+        await Chat("bee_append_to_article", new { id = viaChat.Id, text = "more" });
+
+        (await _articles.GetContentAsync(viaChat.Id)).Should().Be(await _articles.GetContentAsync(viaMcp.Id)).And.Be("text\n\nmore");
+        var tags = _scope.ServiceProvider.GetRequiredService<IConceptTagRepository>();
+        (await tags.GetByArticleIdAsync(viaChat.Id)).Should().Equal(await tags.GetByArticleIdAsync(viaMcp.Id));
     }
 }

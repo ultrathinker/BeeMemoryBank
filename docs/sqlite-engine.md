@@ -54,6 +54,14 @@ FTS5, WAL). The differences, from `PRAGMA compile_options` and the pragma defaul
 * `SQLITE_USE_URI`: a `Data Source` that starts with `file:` is read as a URI (no path of the product does).
 * The SQL function `sqlite3mc_version()` exists, and the cipher pragmas (`PRAGMA cipher`, `key`, `rekey`) are known; nothing is encrypted until a key is set, and the product sets none.
 
+## Write transactions
+
+Every write transaction of the bank is opened with `BeginWriteTransaction` (`SqliteTransactions`): `BEGIN IMMEDIATE`, then
+`SELECT 1 FROM sqlite_master LIMIT 1`. Without that read a statement can fail once with "no such table": another connection changed
+the schema, this pooled connection has not used the full-text table since it loaded it, foreign keys are on, and the statement
+updates a foreign key column of a row whose trigger writes the full-text table. A guard test (`WriteTransactionGuardTests`) fails
+on a transaction opened any other way; a single statement that changes `folder_id` or `tree_path` runs in such a transaction too.
+
 ## Encrypted databases (2.6.0)
 
 An encrypted ("sealed") node keeps `beememorybank.db` and `chat.db` as SQLCipher 4 files written by SQLite3MC: 4096-byte pages, each page
@@ -76,7 +84,9 @@ a factory (a staging copy, the re-key), through `SealedSqlite.OpenKeyed` or `DbC
   generation, and a connection taken from the pool is recognised as already keyed by its native handle object. A pooled keyed connection
   costs the same as a plain one (about 0.02 ms); a new physical connection pays for the key once.
 * `temp_store=MEMORY` on every keyed connection (a plain one keeps `FILE`), because SQLite3MC does not encrypt temporary files. A large
-  sort or `VACUUM` of an encrypted vault therefore uses memory instead of disk.
+  sort or `VACUUM` of an encrypted vault therefore uses memory instead of disk, which is why a running node does not
+  `VACUUM` an encrypted database in place (after a migration, after removing events, or in a snapshot's working copy). The offline
+  re-key and a reset of the node still do.
 * A wrong key, and a plain file opened with a key, both end in SQLite error 26 and become `VaultKeyMismatchException` (no inner
   exception, no key in the message). Nothing is retried without a key. A factory whose vault is closed throws `VaultSealedException`
   on `CreateConnection` and `OpenFile`: there is no plain fallback.

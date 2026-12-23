@@ -37,6 +37,7 @@
     <Compile Include="..\shared\KeyGraphWalker.cs" Link="Shared\KeyGraphWalker.cs" />
     <Compile Include="..\shared\SealedCorpus.cs" Link="Shared\SealedCorpus.cs" />
     <Compile Include="..\shared\PlatformFacts.cs" Link="Shared\PlatformFacts.cs" />
+    <Compile Include="..\shared\ExpectedMigrations.cs" Link="Shared\ExpectedMigrations.cs" />
   </ItemGroup>
 
   <ItemGroup>

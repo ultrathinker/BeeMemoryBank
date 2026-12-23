@@ -27,7 +27,7 @@ namespace BeeMemoryBank.Sync.Tests.Search;
 /// no encryption, no DB, no <see cref="PendingIndexProcessor"/>, no <see cref="SearchService"/>.
 /// SearchIndexLifecycleIntegrationTests.cs never runs concurrent load at all -- every test
 /// there is sequential. This test is the first to combine the real end-to-end write path (article
-/// create/update/delete -> index_pending -> PendingIndexProcessor -> IndexBuilder -> persisted
+/// create/update/delete -> search state behind -> PendingIndexProcessor -> IndexBuilder -> persisted
 /// segment) with sustained concurrent read load through the real public search entry point, sized
 /// to this project's stated ~20-concurrent-caller target.
 /// </para>
@@ -36,7 +36,7 @@ namespace BeeMemoryBank.Sync.Tests.Search;
 /// <b>Finding:</b> no new gap found. Across repeated runs (this test was run several times
 /// back-to-back per the flakiness check), no exception ever
 /// escaped either the writer or any of the 20 reader loops, the run never hung, and every article
-/// the writer confirmed as fully processed (index_pending cleared) before the stress window ended
+/// the writer confirmed as fully processed (recorded as indexed) before the stress window ended
 /// remained findable by <see cref="SearchService.SearchIndexedContentAsync"/> once the window
 /// closed.
 /// </para>
@@ -142,8 +142,8 @@ public class SustainedConcurrentLoadTests : IAsyncLifetime
 
                         await node.Processor.ProcessPendingAsync(CancellationToken.None);
 
-                        Article? reloaded = await node.ArticleRepo.GetByIdAsync(article.Id);
-                        if (reloaded is { IndexPending: false })
+                        var waiting = await node.ArticleRepo.GetIndexPendingIdsUnscopedAsync(node.Builder.Generation, 10_000);
+                        if (!waiting.Contains(article.Id))
                         {
                             confirmed.Add((term, article.Id));
                             queryablePool.Add(term);
@@ -260,7 +260,7 @@ public class SustainedConcurrentLoadTests : IAsyncLifetime
         {
             List<Article> finalResult = await node.SearchService.SearchIndexedContentAsync(term, topK: 5);
             finalResult.Select(a => a.Id).Should().Contain(articleId,
-                $"article {articleId} was confirmed fully processed (index_pending cleared) before the stress window ended -- it must remain findable by term '{term}'");
+                $"article {articleId} was confirmed fully processed (recorded as indexed) before the stress window ended -- it must remain findable by term '{term}'");
         }
     }
 
@@ -277,7 +277,8 @@ public class SustainedConcurrentLoadTests : IAsyncLifetime
         IArticleRepository ArticleRepo,
         ArticleService ArticleService,
         PendingIndexProcessor Processor,
-        SearchService SearchService);
+        SearchService SearchService,
+        IndexBuilder Builder);
 
     private async Task<TestNode> CreateNode()
     {
@@ -331,6 +332,6 @@ public class SustainedConcurrentLoadTests : IAsyncLifetime
         var queryCache = new SearchQueryCache();
         var searchService = new SearchService(articleRepo, bodyRepo, folderRepo, session, callerScopeHolder, queryCache, builder);
 
-        return new TestNode(articleRepo, articleService, processor, searchService);
+        return new TestNode(articleRepo, articleService, processor, searchService, builder);
     }
 }

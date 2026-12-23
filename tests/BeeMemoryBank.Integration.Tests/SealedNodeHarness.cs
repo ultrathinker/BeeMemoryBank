@@ -181,28 +181,47 @@ public sealed class PlainFileWatch : IDisposable
     private readonly Thread _thread;
     private readonly object _look = new();
     private readonly Action<string>? _midLook;
+    private readonly bool _allowControlDb;
+    private Exception? _watchError;
     private volatile bool _stop;
 
     public ConcurrentDictionary<string, byte> Seen { get; } = new();
     public ConcurrentBag<string> Plain { get; } = new();
     public ConcurrentBag<string> CanaryHits { get; } = new();
+    public Exception? WatchError => Volatile.Read(ref _watchError);
 
     /// <param name="midLook">Test seam: called with the file name while a look is half done (the plain header is recorded, the canary hits are not).</param>
-    public PlainFileWatch(IEnumerable<string> folders, IEnumerable<string> canaries, Action<string>? midLook = null)
+    /// <param name="allowControlDb">When true, a plain SQLite file named <c>control.db</c> is tolerated only if it contains exclusively <see cref="SnapshotTables.Control"/> tables.</param>
+    public PlainFileWatch(IEnumerable<string> folders, IEnumerable<string> canaries, Action<string>? midLook = null, bool allowControlDb = false)
     {
         _midLook = midLook;
+        _allowControlDb = allowControlDb;
         var dirs = folders.ToList();
         var list = canaries.ToList();
         using var started = new ManualResetEventSlim();
         _thread = new Thread(() =>
         {
             started.Set();
-            while (!_stop)
+            try
             {
-                foreach (var dir in dirs.Where(Directory.Exists))
-                    foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
-                        Look(file, list);
-                Thread.Sleep(1);
+                while (!_stop)
+                {
+                    foreach (var dir in dirs)
+                    {
+                        try
+                        {
+                            if (!Directory.Exists(dir)) continue;
+                            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                                Look(file, list);
+                        }
+                        catch (DirectoryNotFoundException) { }
+                    }
+                    Thread.Sleep(1);
+                }
+            }
+            catch (Exception ex)
+            {
+                Volatile.Write(ref _watchError, ex);
             }
         }) { IsBackground = true };
         _thread.Start();
@@ -220,7 +239,18 @@ public sealed class PlainFileWatch : IDisposable
             {
                 using var s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 var head = new byte[16];
-                if (s.ReadAtLeast(head, 16, throwOnEndOfStream: false) == 16 && head.AsSpan().SequenceEqual(Magic)) Plain.Add(name);
+                if (s.ReadAtLeast(head, 16, throwOnEndOfStream: false) == 16 && head.AsSpan().SequenceEqual(Magic))
+                {
+                    if (_allowControlDb && string.Equals(name, "control.db", StringComparison.Ordinal))
+                    {
+                        var allowed = IsAllowedControlDb(file);
+                        if (allowed == false) Plain.Add(name);
+                    }
+                    else
+                    {
+                        Plain.Add(name);
+                    }
+                }
                 _midLook?.Invoke(name);
                 s.Position = 0;
                 var all = new byte[s.Length];
@@ -229,6 +259,39 @@ public sealed class PlainFileWatch : IDisposable
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    // True = only SnapshotTables.Control tables; false = disallowed object or unreadable/corrupt db; null = transiently busy/locked.
+    private static bool? IsAllowedControlDb(string file)
+    {
+        try
+        {
+            using var conn = new SqliteConnection($"Data Source={file};Mode=ReadOnly;Pooling=False");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var type = reader.GetString(0);
+                var objName = reader.GetString(1);
+                if (type != "table" || !SnapshotTables.Control.Contains(objName, StringComparer.Ordinal))
+                    return false;
+            }
+            return true;
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6) // SQLITE_BUSY / SQLITE_LOCKED
+        {
+            return null;
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return null;
         }
     }
 
@@ -251,6 +314,8 @@ public sealed class PlainFileWatch : IDisposable
         Thread.Sleep(50);
         _stop = true;
         _thread.Join();
+        if (WatchError is { } err)
+            throw new InvalidOperationException("PlainFileWatch failed unexpectedly.", err);
     }
 
     public void Dispose() => Stop();

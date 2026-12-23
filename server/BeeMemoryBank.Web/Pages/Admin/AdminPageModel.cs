@@ -72,6 +72,19 @@ public abstract class AdminPageModel(ApiClient api) : PageModel
             : Back(err: "Failed to dismiss the recovery-key notice.");
     }
 
+    /// <summary>The copy of the database taken before an update, shown on the Software Updates page; its warning on the index too.</summary>
+    public PreUpdateCopyStateDto? PreUpdateCopy { get; protected set; }
+
+    /// <summary>The last update went on without a copy, and nobody dismissed that yet.</summary>
+    public PreUpdateCopyFailureDto? PreUpdateCopyWarning => PreUpdateCopy?.Failure is { Dismissed: false } missed ? missed : null;
+
+    protected async Task LoadPreUpdateCopyAsync() => PreUpdateCopy = await Api.GetPreUpdateCopyAsync();
+
+    protected async Task<IActionResult> DismissPreUpdateCopyNoticeAsync() =>
+        await Api.DismissPreUpdateCopyNoticeAsync()
+            ? Back(msg: "Warning dismissed. It will return if a later update cannot be copied either.")
+            : Back(err: "Failed to dismiss the warning.");
+
     protected async Task LoadPeerPendingRotationsAsync() => PeerPendingRotations = await Api.GetPeerPendingDekRotationsAsync() ?? [];
 
     protected async Task<IActionResult> DismissPasswordNoticeAsync()

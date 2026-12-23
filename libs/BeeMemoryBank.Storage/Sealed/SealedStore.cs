@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using BeeMemoryBank.Storage.DatabaseFiles;
 
 namespace BeeMemoryBank.Storage.Sealed;
 
@@ -17,11 +18,14 @@ public enum VaultStoreMode
 /// <summary>
 /// The answer of <see cref="VaultStoreFiles.Diagnose"/> (spec 2.5): the mode and, for Broken, a stable reason code
 /// (<c>db_without_boot</c>, <c>boot_beside_plain_db</c>, <c>boot_not_ours</c>, <c>db_missing_or_empty</c>, <c>db_not_page_aligned</c>,
-/// <c>seal_leftovers_no_journal</c>, <c>plain_companion</c>, <c>companion_unreadable</c>) and the names, relative to the data
+/// <c>seal_leftovers_no_journal</c>, <c>plain_companion</c>, <c>companion_unreadable</c>, <c>database_unavailable</c>) and the names, relative to the data
 /// directory, that the reason concerns. No content of any file.
 /// </summary>
 public sealed record VaultStoreDiagnosis(VaultStoreMode Mode, string? Reason, IReadOnlyList<string> Files)
 {
+    /// <summary>For <c>database_unavailable</c>: why the file could not be read, in words that are safe to show.</summary>
+    public string? Detail { get; init; }
+
     public static VaultStoreDiagnosis Of(VaultStoreMode mode) => new(mode, null, Array.Empty<string>());
 
     public static VaultStoreDiagnosis Broken(string reason, params string[] files) => new(VaultStoreMode.Broken, reason, files);
@@ -65,8 +69,23 @@ public static class VaultStoreFiles
 
     private static ReadOnlySpan<byte> JournalMagic => [0xD9, 0xD5, 0x05, 0xF9, 0x20, 0xA1, 0x63, 0xD7];
 
-    /// <summary>The mode of <see cref="Diagnose"/>. Called after the seal journal is resolved (spec 10.6) and before anything opens the database.</summary>
-    public static VaultStoreMode DetectMode(string dataPath) => Diagnose(dataPath).Mode;
+    /// <summary>
+    /// The mode of <see cref="Diagnose"/>. Called after the seal journal is resolved (spec 10.6) and before anything opens the database.
+    /// Throws <see cref="DatabaseUnavailableException"/> for a database file that cannot be read: such a folder has no known mode.
+    /// </summary>
+    public static VaultStoreMode DetectMode(string dataPath)
+    {
+        var diagnosis = Diagnose(dataPath);
+        return diagnosis.Reason == UnavailableReason
+            ? throw new DatabaseUnavailableException(diagnosis.Files[0], diagnosis.Detail ?? "it cannot be read")
+            : diagnosis.Mode;
+    }
+
+    /// <summary>The reason code of a database file that is busy or cannot be read.</summary>
+    public const string UnavailableReason = "database_unavailable";
+
+    private static VaultStoreDiagnosis Unavailable(string file, DatabaseHeader header) =>
+        VaultStoreDiagnosis.Broken(UnavailableReason, file) with { Detail = header.Reason };
 
     /// <summary>
     /// Classifies a data directory and, for Broken, says why and which files (spec 2.5). Reads at most the five companion files and the
@@ -85,9 +104,14 @@ public static class VaultStoreFiles
 
         if (File.Exists(boot))
         {
-            if (!HasSqliteMagic(boot) || ReadApplicationId(boot) != BootApplicationId) return VaultStoreDiagnosis.Broken("boot_not_ours", Boot);
+            var bootHeader = ReadHeader(boot);
+            if (bootHeader.State == DatabaseHeaderState.Unavailable) return Unavailable(Boot, bootHeader);
+            if (bootHeader.State != DatabaseHeaderState.Sqlite || bootHeader.ApplicationId != BootApplicationId)
+                return VaultStoreDiagnosis.Broken("boot_not_ours", Boot);
             if (!dbExists) return VaultStoreDiagnosis.Broken("db_missing_or_empty", Database);
-            if (HasSqliteMagic(db)) return VaultStoreDiagnosis.Broken("boot_beside_plain_db", Boot, Database);
+            var sealedHeader = ReadHeader(db);
+            if (sealedHeader.State == DatabaseHeaderState.Unavailable) return Unavailable(Database, sealedHeader);
+            if (sealedHeader.State == DatabaseHeaderState.Sqlite) return VaultStoreDiagnosis.Broken("boot_beside_plain_db", Boot, Database);
             // A sealed file is whole 4096-byte pages: a length that is not a multiple means a copy cut inside a page (spec 8.7.2).
             if (new FileInfo(db).Length % SqlCipherScheme.PageSize != 0) return VaultStoreDiagnosis.Broken("db_not_page_aligned", Database);
 
@@ -106,10 +130,17 @@ public static class VaultStoreFiles
             return VaultStoreDiagnosis.Of(VaultStoreMode.Sealed);
         }
 
-        // An encrypted database without its boot store cannot be opened by anyone: refuse rather than start empty beside it.
-        return dbExists && !HasSqliteMagic(db)
-            ? VaultStoreDiagnosis.Broken("db_without_boot", Database)
-            : VaultStoreDiagnosis.Of(VaultStoreMode.Plain);
+        if (!dbExists) return VaultStoreDiagnosis.Of(VaultStoreMode.Plain);
+
+        // An encrypted database without its boot store cannot be opened by anyone: refuse rather than start empty beside it. A file that
+        // could not be read says nothing about which of the two it is.
+        var header = ReadHeader(db);
+        return header.State switch
+        {
+            DatabaseHeaderState.Unavailable => Unavailable(Database, header),
+            DatabaseHeaderState.NotSqlite => VaultStoreDiagnosis.Broken("db_without_boot", Database),
+            _ => VaultStoreDiagnosis.Of(VaultStoreMode.Plain),
+        };
     }
 
     /// <summary>True when a file named <c>beememorybank.db.seal-old*</c> or <c>chat.db.seal-old*</c> (a replaced plain file or its sidecar) is in the directory.</summary>
@@ -139,23 +170,11 @@ public static class VaultStoreFiles
         try
         {
             if (!File.Exists(path)) return CompanionState.Absent;
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (fs.Length == 0) return CompanionState.Fine;
-            Span<byte> head = stackalloc byte[32];
-            var n = fs.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-            if (n >= 16 && head[..16].SequenceEqual(SqliteMagic)) return CompanionState.Plain;
-
-            if (n >= 32 && IsWalHeader(head, out var walPageSize))
-                return HoldsPlainPage(fs, first: 32, prefix: 24, pageSize: walPageSize, suffix: 0) ? CompanionState.Plain : CompanionState.Fine;
-
-            if (n >= 28 && head[..8].SequenceEqual(JournalMagic))
+            return DatabaseFileReader.WaitWhileBusy(() =>
             {
-                var sector = BinaryPrimitives.ReadUInt32BigEndian(head[20..]);
-                var page = BinaryPrimitives.ReadUInt32BigEndian(head[24..]);
-                if (IsPageSize(sector) && IsPageSize(page))
-                    return HoldsPlainPage(fs, first: sector, prefix: 4, pageSize: (int)page, suffix: 4) ? CompanionState.Plain : CompanionState.Fine;
-            }
-            return CompanionState.Fine;
+                using var fs = DatabaseFileReader.OpenRead(path);
+                return InspectStream(fs);
+            });
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -165,6 +184,26 @@ public static class VaultStoreFiles
         {
             return CompanionState.Unreadable;
         }
+    }
+
+    private static CompanionState InspectStream(FileStream fs)
+    {
+        if (fs.Length == 0) return CompanionState.Fine;
+        Span<byte> head = stackalloc byte[32];
+        var n = fs.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        if (n >= 16 && head[..16].SequenceEqual(SqliteMagic)) return CompanionState.Plain;
+
+        if (n >= 32 && IsWalHeader(head, out var walPageSize))
+            return HoldsPlainPage(fs, first: 32, prefix: 24, pageSize: walPageSize, suffix: 0) ? CompanionState.Plain : CompanionState.Fine;
+
+        if (n >= 28 && head[..8].SequenceEqual(JournalMagic))
+        {
+            var sector = BinaryPrimitives.ReadUInt32BigEndian(head[20..]);
+            var page = BinaryPrimitives.ReadUInt32BigEndian(head[24..]);
+            if (IsPageSize(sector) && IsPageSize(page))
+                return HoldsPlainPage(fs, first: sector, prefix: 4, pageSize: (int)page, suffix: 4) ? CompanionState.Plain : CompanionState.Fine;
+        }
+        return CompanionState.Fine;
     }
 
     private static bool IsPageSize(uint v) => v is >= 512 and <= 65536 && (v & (v - 1)) == 0;
@@ -238,33 +277,27 @@ public static class VaultStoreFiles
         return true;
     }
 
-    public static bool HasSqliteMagic(string path)
-    {
-        try
-        {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            Span<byte> header = stackalloc byte[16];
-            return fs.Read(header) == header.Length && header.SequenceEqual(SqliteMagic);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
+    /// <summary>The header of a database file, in three answers; see <see cref="DatabaseHeaderState"/>.</summary>
+    public static DatabaseHeader ReadHeader(string path) => DatabaseFileReader.ReadHeader(path);
 
-    /// <summary>Header bytes 68-71 (big-endian) of a plain SQLite file, or 0 when unreadable.</summary>
-    public static int ReadApplicationId(string path)
+    /// <summary>Closes kept descriptors of database files that no longer have a directory entry (Unix).</summary>
+    public static void ReleaseUnlinked() => DatabaseFileReader.ReleaseUnlinked();
+
+    /// <summary>
+    /// First 16 bytes are <c>SQLite format 3\0</c>. False for a missing or short file; a file that cannot be read throws
+    /// <see cref="DatabaseUnavailableException"/> and is never answered "not SQLite".
+    /// </summary>
+    public static bool HasSqliteMagic(string path) => Readable(path).State == DatabaseHeaderState.Sqlite;
+
+    /// <summary>Header bytes 68-71 (big-endian) of a plain SQLite file, or 0; throws like <see cref="HasSqliteMagic"/>.</summary>
+    public static int ReadApplicationId(string path) => Readable(path).ApplicationId;
+
+    private static DatabaseHeader Readable(string path)
     {
-        try
-        {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            Span<byte> header = stackalloc byte[72];
-            return fs.Read(header) == header.Length ? BinaryPrimitives.ReadInt32BigEndian(header[68..]) : 0;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
+        var header = ReadHeader(path);
+        return header.State == DatabaseHeaderState.Unavailable
+            ? throw new DatabaseUnavailableException(Path.GetFileName(path), header.Reason ?? "it cannot be read")
+            : header;
     }
 }
 

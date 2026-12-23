@@ -1,6 +1,7 @@
 using BeeMemoryBank.Api.Helpers;
 using BeeMemoryBank.Api.Middleware;
 using BeeMemoryBank.Api.Models;
+using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
@@ -21,25 +22,19 @@ public static class RemoteAuthEndpoints
     {
         app.MapPost("/api/auth/remote-token", async (
             RemoteTokenIssueRequest req,
-            IUserRepository userRepo,
-            IRemoteApiTokenRepository tokenRepo) =>
+            UserService userService,
+            IRemoteApiTokenRepository tokenRepo,
+            IAuditLogRepository auditRepo) =>
         {
             if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password))
                 return Results.BadRequest(new ErrorResponse("username and password are required"));
 
-            var user = await userRepo.GetByUsernameAsync(req.Username);
-            // A person being removed (2.12) gets nothing for the old password here either, as at sign-in: the same answer as for no account.
+            // Handles both local accounts (password_hash) and replicated accounts copied from the
+            // accounts node (key slot door), burning one Argon2id verification on missing/unusable
+            // accounts and checking IsBeingRemoved only after the derivation so response time does
+            // not reveal whether the username exists.
+            var user = await userService.AuthenticateAsync(req.Username, req.Password);
             if (user is null || !user.IsActive || user.IsBeingRemoved)
-            {
-                // Same Argon2id cost as a real account, so response time does not distinguish
-                // "no such user" / "deactivated" from "wrong password". See
-                // UserService.BurnPasswordVerification — this endpoint is reachable from other
-                // nodes by design, which makes the oracle remotely measurable.
-                UserService.BurnPasswordVerification(req.Password);
-                return Results.Json(new ErrorResponse("Invalid credentials"), statusCode: 401);
-            }
-
-            if (!UserService.VerifyPassword(req.Password, user.PasswordHash))
                 return Results.Json(new ErrorResponse("Invalid credentials"), statusCode: 401);
 
             var token = RemoteTokenHelper.GenerateToken();
@@ -53,6 +48,11 @@ public static class RemoteAuthEndpoints
                 ExpiresAt = DateTime.UtcNow.AddDays(90)
             };
             await tokenRepo.CreateAsync(record);
+
+            // A 90-day read key was just minted: record who it belongs to and its label/expiry, never the token itself.
+            var labelText = string.IsNullOrWhiteSpace(req.Label) ? "" : $", label '{req.Label.Trim()}'";
+            await auditRepo.LogAsync("remote_api_token", record.Id.ToString("D"), "remote_token_issued", "api",
+                $"Remote API token issued for user {user.Username} (#{user.Id}){labelText}, expires {record.ExpiresAt:yyyy-MM-dd}");
 
             // Token is shown ONCE — the client stores it locally, encrypted.
             return Results.Ok(new
@@ -127,6 +127,7 @@ public static class RemoteAuthEndpoints
             IFolderRepository folderRepo,
             IArticleRepository articleRepo,
             ArticleService articleSvc,
+            IArticleVersionRepository versionRepo,
             SessionService session,
             FolderAccessService folderAccess,
             string path) =>
@@ -184,17 +185,22 @@ public static class RemoteAuthEndpoints
 
             var articlePayload = new List<object>();
             long maxLamport = root.LamportTs;
+            var lastEditors = await versionRepo.GetNewestOwnAsync([.. subtreeArticles.Select(a => a.Id)]);
             foreach (var a in subtreeArticles)
             {
+                // Null says the article could not be read: a mirror keeps what it has. A vault locked meanwhile reads
+                // none of the rest, so the whole answer is refused like a locked one.
                 string? content = null;
                 try { content = await articleSvc.GetContentAsync(a.Id); }
+                catch (SessionLockedException) { return Results.Json(new ErrorResponse("Owner session is locked"), statusCode: 423); }
                 catch { /* skip articles we can't decrypt */ }
                 articlePayload.Add(new
                 {
                     id = a.Id, title = a.Title, treePath = a.TreePath,
                     content, lamportTs = a.LamportTs,
                     createdAt = a.CreatedAt, updatedAt = a.UpdatedAt,
-                    updatedBy = a.RemoteUpdatedBy
+                    // Who made this node's last edit, when it knows (the mirror shows it as the article's editor).
+                    updatedBy = ArticleUpdatedBy.Of(a, lastEditors.GetValueOrDefault(a.Id))
                 });
                 if (a.LamportTs > maxLamport) maxLamport = a.LamportTs;
             }

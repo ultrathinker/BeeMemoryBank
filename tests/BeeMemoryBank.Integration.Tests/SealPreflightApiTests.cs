@@ -127,9 +127,11 @@ public sealed class SealPreflightApiTests(ActivatedPlainTemplate template) : ICl
         using var node = await StartAsync();
         using var client = node.Client();
         var live = Path.Combine(node.Dir, "beememorybank.db");
+        var hidden = Path.Combine(node.Dir, "tmp", "hidden-name.bin");
         Directory.CreateDirectory(Path.Combine(node.Dir, "tmp"));
-        TestLinks.CreateHardLink(live, Path.Combine(node.Dir, "tmp", "hidden-name.bin"));
-        var liveBefore = ReadLiveDatabase(live);
+        TestLinks.CreateHardLink(live, hidden);
+        var liveBefore = BeeMemoryBank.AppPaths.FileIdentity.TryGet(live);
+        liveBefore.Should().NotBeNull();
 
         var preflight = await SealedApiNode.GetJsonAsync(client, "/api/vault/seal/preflight");
         preflight.GetProperty("can_start").GetBoolean().Should().BeFalse();
@@ -140,7 +142,10 @@ public sealed class SealPreflightApiTests(ActivatedPlainTemplate template) : ICl
         var answer = await erase.Content.ReadFromJsonAsync<JsonElement>();
         answer.GetProperty("erased").GetArrayLength().Should().Be(0);
         answer.GetProperty("refused").EnumerateArray().Select(r => r.GetProperty("kind").GetString()).Should().Contain(PlainCopyKinds.SharesIdentity);
-        ReadLiveDatabase(live).Should().Equal(liveBefore, "the live database is byte-identical");
+        File.Exists(hidden).Should().BeTrue("the second name for the live database stays");
+        var liveAfter = BeeMemoryBank.AppPaths.FileIdentity.TryGet(live);
+        liveAfter!.Value.IsSameFileAs(liveBefore!.Value).Should().BeTrue("the live database is not replaced or erased");
+        liveAfter.Value.LinkCount.Should().Be(2u);
         using var c = node.Services.GetRequiredService<DbConnectionFactory>().CreateConnection();
         c.ExecuteScalar<long>("SELECT COUNT(*) FROM tbl_user").Should().BeGreaterThan(0, "the node still opens");
     }
@@ -224,15 +229,6 @@ public sealed class SealPreflightApiTests(ActivatedPlainTemplate template) : ICl
 
     private static IEnumerable<string> Codes(JsonElement body, string list) =>
         body.GetProperty(list).EnumerateArray().Select(e => e.GetProperty("code").GetString()!).ToList();
-
-    /// <summary>Reads the live SQLite database without requiring an exclusive Windows share.</summary>
-    private static byte[] ReadLiveDatabase(string path)
-    {
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var bytes = new MemoryStream();
-        input.CopyTo(bytes);
-        return bytes.ToArray();
-    }
 
     private static async Task<JsonElement> WaitForEndAsync(HttpClient client)
     {

@@ -7,6 +7,7 @@ using BeeMemoryBank.Core.Services;
 using System.Security.Cryptography;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Tests.Shared;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Sync.Blind;
 using Dapper;
@@ -302,15 +303,7 @@ public class BlindRoleTests : IAsyncLifetime
         identity.NodeId.Should().Be(nodeId);
         using var check = blind.Services.GetRequiredService<DbConnectionFactory>().CreateConnection();
         (await check.QueryAsync<(int, string)>("SELECT version, filename FROM tbl_migration")).Should().Equal(
-            [(MigrationRunner.BaselineVersion, MigrationRunner.BaselineResourceName), (41, "BeeMemoryBank.Storage.Migrations.041_blind_invite.sql"),
-                (42, "BeeMemoryBank.Storage.Migrations.042_blind_invite_server.sql"),
-                (43, "BeeMemoryBank.Storage.Migrations.043_password_hint.sql"), (44, "BeeMemoryBank.Storage.Migrations.044_peer_channels.sql"),
-                (45, "BeeMemoryBank.Storage.Migrations.045_whitelist_concern_versions.sql"),
-                (46, "BeeMemoryBank.Storage.Migrations.046_sealed_doors.sql"),
-                (47, "BeeMemoryBank.Storage.Migrations.047_ownership_and_node_state.sql"),
-                (49, "BeeMemoryBank.Storage.Migrations.049_node_key_history.sql"),
-                (50, "BeeMemoryBank.Storage.Migrations.050_shared_doors.sql"),
-                (51, "BeeMemoryBank.Storage.Migrations.051_offboarding.sql")],
+            ExpectedMigrations.LedgerRows,
             "the 39 old rows became the baseline's one, and the migrations after it ran");
         (await check.ExecuteScalarAsync<long>(
             "SELECT COUNT(*) FROM pragma_table_info('tbl_whitelist') WHERE name = 'last_protocol_version'")).Should().Be(1);

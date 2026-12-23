@@ -206,6 +206,29 @@ public sealed class IndexBuilder
         _mergeTombstoneFractionThreshold = mergeTombstoneFractionThreshold;
     }
 
+    // New for every builder and every Reset: what a node recorded as indexed counts only for the index that holds it.
+    private Guid _generation = Guid.NewGuid();
+
+    /// <summary>Identifies the content this builder holds since it was created or last reset.</summary>
+    public Guid Generation
+    {
+        get { lock (_writeLock) { return _generation; } }
+    }
+
+    /// <summary>Ids of the documents a search can find: the hot buffer and every sealed segment, tombstoned ones left out.</summary>
+    public IReadOnlyCollection<Guid> GetLiveDocumentIds()
+    {
+        lock (_writeLock)
+        {
+            var ids = new HashSet<Guid>(_hotBuffer.Keys);
+            foreach (SealedSegment segment in _sealedSegments)
+            {
+                ids.UnionWith(segment.ArticleToDocId.Keys.Where(segment.IsLive));
+            }
+            return ids;
+        }
+    }
+
     /// <summary>Configured hot-buffer seal threshold (see <see cref="DefaultHotBufferSealThreshold"/>).</summary>
     public int HotBufferSealThreshold => _hotBufferSealThreshold;
 
@@ -1245,6 +1268,7 @@ public sealed class IndexBuilder
             _lastSealedSegmentDocumentCount = 0;
             _lastMergedInfo = null;
             _sealedTotalTermOccurrencesApprox = 0;
+            _generation = Guid.NewGuid();
         }
     }
 

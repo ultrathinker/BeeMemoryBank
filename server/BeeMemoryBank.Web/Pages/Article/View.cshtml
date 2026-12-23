@@ -353,6 +353,13 @@ else
         <sl-input id="move-article-search" label="Destination folder" placeholder="Type to search or leave empty for root (/)" autocomplete="off"></sl-input>
         <div id="move-article-dropdown" style="display:none;position:absolute;z-index:1000;left:0;right:0;max-height:240px;overflow-y:auto;background:var(--sl-color-neutral-0);border:1px solid var(--sl-color-neutral-300);border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,0.15);margin-top:2px;"></div>
     </div>
+    <div id="move-article-history-wrap" style="display:none;margin-top:12px;">
+        <sl-alert variant="warning" open style="margin-bottom:8px;">
+            <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+            More people can read the destination folder. Previous versions of this article will be readable there too.
+        </sl-alert>
+        <sl-checkbox id="move-article-clear-history">Start with a clean history (delete previous versions)</sl-checkbox>
+    </div>
     <sl-button slot="footer" variant="default" data-dlg-cancel="dlg-move-article">Cancel</sl-button>
     <sl-button id="btn-move-article" slot="footer" variant="primary">Move</sl-button>
 </sl-dialog>

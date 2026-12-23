@@ -45,6 +45,12 @@ public class OffboardingModel(ApiClient api) : AdminPageModel(api)
         return BackTo(id, ok ? "Their removal has started; it shares the remaining steps with this one." : null, error);
     }
 
+    public async Task<IActionResult> OnPostCheckServerAsync(Guid id, Guid nodeId, string? fingerprint)
+    {
+        var (ok, error) = await Api.ConfirmOffboardingServerAsync(id, nodeId, fingerprint ?? "");
+        return BackTo(id, ok ? "The server is checked." : null, error, "servers");
+    }
+
     public async Task<IActionResult> OnPostAcceptDefaultsAsync(Guid id)
     {
         var (ok, error) = await Api.ResolveOffboardingReviewAsync(id, [], true, null);
@@ -63,5 +69,6 @@ public class OffboardingModel(ApiClient api) : AdminPageModel(api)
         return BackTo(id, ok ? "This node drives the removal now." : null, error);
     }
 
-    private IActionResult BackTo(Guid id, string? msg, string? err) => RedirectToPage(null, null, new { id, msg, err });
+    private IActionResult BackTo(Guid id, string? msg, string? err, string? block = null) =>
+        RedirectToPage(null, null, new { id, msg, err }, block);
 }

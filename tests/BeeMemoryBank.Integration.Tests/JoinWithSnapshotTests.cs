@@ -9,6 +9,7 @@ using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Tests.Shared;
 using Dapper;
 using Microsoft.Data.Sqlite;
 
@@ -124,6 +125,13 @@ public class JoinWithSnapshotTests : IAsyncLifetime
 
         var identityId = await conn.QuerySingleAsync<Guid>("SELECT node_id FROM tbl_node_identity");
         identityId.Should().Be(_joinerNodeId, "node_identity must NOT be overwritten by snapshot import");
+
+        // The host had indexed and embedded it, or says so in its old flags: the joiner has done neither, and knows it.
+        var state = new ArticleRepository(_joinerFactory, new CallerScopeHolder());
+        (await state.GetIndexPendingIdsUnscopedAsync(Guid.NewGuid(), 10)).Should().HaveCount(1);
+        (await state.GetEmbeddingPendingAsync("any-model", 10)).Should().HaveCount(1);
+        (await conn.QuerySingleAsync<long>("SELECT COUNT(*) FROM tbl_article WHERE index_pending = 1 AND embedding_pending = 1"))
+            .Should().Be(1, "the flags of the host do not travel");
     }
 
     /// <summary>The extracted database is the vault in clear; it is made in the data folder, owner-only, and removed.</summary>
@@ -232,6 +240,50 @@ public class JoinWithSnapshotTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RestoreForJoinAsync_AnAttachmentThatWaitsForItsArticle_StillWaitsForIt()
+    {
+        await InsertProducerFolderAndArticleAsync();
+        var article = Guid.NewGuid();
+        var media = new BeeMemoryBank.Core.Models.Media
+        {
+            Id = Guid.NewGuid(), FileName = "a.png", ContentType = "image/png", FileSize = 3, EncryptedDek = [1], DekIV = [2], IV = [3],
+            Status = "A", LamportTs = 1, UploadedBy = BeeMemoryBank.Core.Models.Media.AwaitingByCreate(article), CreatedAt = DateTime.UtcNow.AddDays(-2),
+        };
+        await new MediaRepository(_producerFactory, new CallerScopeHolder()).CreateAsync(media);
+        var snapshotInfo = await _producerSnapshot.CreateAsync(filterSecrets: true, sign: true, cpSequenceNum: 42);
+        var snapshotPath = _producerSnapshot.GetSnapshotPath(snapshotInfo.FileName);
+
+        await _joinerSnapshot.RestoreForJoinAsync(snapshotPath, await File.ReadAllBytesAsync($"{snapshotPath}.sig"), _producerPubKey);
+
+        var joined = new MediaRepository(_joinerFactory, new CallerScopeHolder());
+        (await joined.GetOrphanedOlderThanAsync(DateTime.UtcNow.AddHours(-23))).Should()
+            .BeEmpty("the joiner has not had a chance to receive the article yet");
+        (await joined.GetByIdAsync(media.Id))!.UploadedBy.Should().Be(BeeMemoryBank.Core.Models.Media.AwaitingByCreate(article));
+    }
+
+    [Theory]
+    [InlineData("create")]
+    [InlineData("link")]
+    public async Task RestoreForJoinAsync_AnAttachmentWhoseArticleTheSnapshotHas_IsLinked(string how)
+    {
+        var article = await InsertProducerFolderAndArticleAsync();
+        var media = new BeeMemoryBank.Core.Models.Media
+        {
+            Id = Guid.NewGuid(), FileName = "a.png", ContentType = "image/png", FileSize = 3, EncryptedDek = [1], DekIV = [2], IV = [3],
+            Status = "A", LamportTs = 1, CreatedAt = DateTime.UtcNow,
+            UploadedBy = how == "create" ? BeeMemoryBank.Core.Models.Media.AwaitingByCreate(article)
+                : BeeMemoryBank.Core.Models.Media.AwaitingByLink(article),
+        };
+        await new MediaRepository(_producerFactory, new CallerScopeHolder()).CreateAsync(media);
+        var snapshotInfo = await _producerSnapshot.CreateAsync(filterSecrets: true, sign: true, cpSequenceNum: 42);
+        var snapshotPath = _producerSnapshot.GetSnapshotPath(snapshotInfo.FileName);
+
+        await _joinerSnapshot.RestoreForJoinAsync(snapshotPath, await File.ReadAllBytesAsync($"{snapshotPath}.sig"), _producerPubKey);
+
+        (await new MediaRepository(_joinerFactory, new CallerScopeHolder()).GetByIdAsync(media.Id))!.ArticleId.Should().Be(article);
+    }
+
+    [Fact]
     public async Task RestoreForJoinAsync_OrphanMediaCleaned()
     {
         var fakeMediaDir = Path.Combine(_joinerDir, "media");
@@ -326,7 +378,7 @@ public class JoinWithSnapshotTests : IAsyncLifetime
 
         using var conn = _joinerFactory.CreateConnection();
         (await conn.QuerySingleAsync<int>("SELECT COUNT(*) FROM tbl_article")).Should().Be(1);
-        (await conn.QuerySingleAsync<int>("SELECT COUNT(*) FROM tbl_migration")).Should().Be(11, "the joiner's own ledger (the baseline, 041 to 047, 049, 050 and 051) is not replaced by the snapshot's");
+        (await conn.QuerySingleAsync<int>("SELECT COUNT(*) FROM tbl_migration")).Should().Be(ExpectedMigrations.Count, "the joiner's own ledger is not replaced by the snapshot's");
     }
 
     [Fact]
@@ -346,7 +398,7 @@ public class JoinWithSnapshotTests : IAsyncLifetime
         (await conn.QuerySingleAsync<int>("SELECT COUNT(*) FROM tbl_migration")).Should().Be(39, "the joiner's ledger is its own");
     }
 
-    /// <summary>Release 2.7 added 041 and 042, release 2.7.5 043, the LAN sync release 044 and 045 and release 2.12 046, 047, 049 and 050, so their snapshots carry schema 50: a node that stops at 40 (2.6.1 to 2.6.4) is told to upgrade first, as for any newer schema.</summary>
+    /// <summary>Release 2.7 added 041 and 042, release 2.7.5 043, the LAN sync release 044 and 045 and release 2.12 046, 047, 049 and 050, so their snapshots carry a newer schema: a node that stops at 40 (2.6.1 to 2.6.4) is told to upgrade first, as for any newer schema.</summary>
     [Fact]
     public async Task A_snapshot_of_a_2_7_node_is_refused_by_a_node_that_stops_at_schema_40()
     {
@@ -354,14 +406,14 @@ public class JoinWithSnapshotTests : IAsyncLifetime
         await InsertProducerFolderAndArticleAsync();
         var info = await _producerSnapshot.CreateAsync(filterSecrets: true, sign: true, cpSequenceNum: 10);
         var path = _producerSnapshot.GetSnapshotPath(info.FileName);
-        (await MigrationVersionOfAsync(path)).Should().Be(51, "041 to 047, 049, 050 and 051 are the migrations after the baseline");
+        (await MigrationVersionOfAsync(path)).Should().Be(ExpectedMigrations.LatestVersion, "the snapshot carries the latest expected migration version");
 
         var act = async () => await _joinerSnapshot.RestoreForJoinAsync(path, await File.ReadAllBytesAsync($"{path}.sig"), _producerPubKey);
 
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*schema version 51*this node is on version 40*Upgrade this node first*");
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*schema version {ExpectedMigrations.LatestVersion}*this node is on version 40*Upgrade this node first*");
     }
 
-    private async Task InsertProducerFolderAndArticleAsync()
+    private async Task<Guid> InsertProducerFolderAndArticleAsync()
     {
         using var conn = _producerFactory.CreateConnection();
         var folderId = Guid.NewGuid();
@@ -377,6 +429,7 @@ public class JoinWithSnapshotTests : IAsyncLifetime
         await conn.ExecuteAsync(
             "INSERT INTO tbl_blob (hash, data, size, created_at) VALUES (sha256(@Body), @Body, length(@Body), @Now); INSERT INTO tbl_article_body (article_id, ciphertext_hash, iv, encrypted_dek, dek_iv) VALUES (@Id, sha256(@Body), @Iv, @Dek, @DekIv)",
             new { Id = articleId, Body = new byte[] { 1, 2, 3 }, Iv = new byte[12], Dek = new byte[48], DekIv = new byte[12], Now = DateTime.UtcNow.ToString("o") });
+        return articleId;
     }
 
     private async Task InsertProducerProjectionMatrixAsync()

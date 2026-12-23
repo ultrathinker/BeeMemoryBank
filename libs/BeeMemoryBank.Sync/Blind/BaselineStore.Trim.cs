@@ -54,12 +54,18 @@ public sealed partial class BaselineStore
         if (activated) cutoff = Math.Min(cutoff, baselineCut!.Value);
         if (cutoff <= (await events.GetLastCompactionCpAsync() ?? 0)) return (null, 0);
 
-        var removed = await events.DeleteUpToAsync(cutoff);
+        // One transaction: rows gone without the record of the cut would leave a peer below it with no 410, silently missing them.
+        int removed;
         using (var conn = db.CreateConnection())
+        {
+            using var tx = conn.BeginWriteTransaction();
+            removed = await conn.ExecuteAsync("DELETE FROM tbl_event WHERE sequence_num <= @cutoff", new { cutoff }, tx);
             await conn.ExecuteAsync(
                 @"INSERT INTO tbl_compaction_log (compacted_at, cp_before, cp_after, events_removed, reason)
                   VALUES (@at, NULL, @cutoff, @removed, 'blind local trim')",
-                new { at = DateTime.UtcNow.ToString("O"), cutoff, removed });
+                new { at = DateTime.UtcNow.ToString("O"), cutoff, removed }, tx);
+            tx.Commit();
+        }
         logger.LogInformation("Blind log trimmed up to {Cutoff}: {Removed} events", cutoff, removed);
         return (cutoff, removed);
     }

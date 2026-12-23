@@ -246,8 +246,11 @@ public sealed class DreamRunner(
                 await WriteAsync(DreamEventKind.Info, "The rules have used their share of this run's advice.");
                 break;
             }
-            if (await ProcessDraftAsync(draft)) created++;
-            if (_options.EmitPause > TimeSpan.Zero) await Task.Delay(_options.EmitPause, Token);
+            if (await ProcessDraftAsync(draft))
+            {
+                created++;
+                if (_options.AfterAdvice is { } gate) await gate(Token);
+            }
         }
     }
 
@@ -342,7 +345,7 @@ public sealed class DreamRunner(
         if (!_seenCandidates.Add(candidate.CandidateKey)) return;
         // Nothing is spent on a candidate whose notes went out of reach since the run began.
         if (candidate.ArticleIds.Any(_corpus.IsWithdrawn)) return;
-        if (!_ctx.IsTrial && await store.WasExaminedAsync(candidate.CandidateKey, candidate.ContentMarker, task.PromptVersion)) return;
+        if (!_ctx.IsTrial && await store.WasExaminedAsync(candidate.CandidateKey, candidate.ContentMarker, task.PromptVersion, _plan.ModelId)) return;
         if (_ctx.Budget.Exhausted) throw new DreamRunEndException(DreamRunOutcome.BudgetLimit);
 
         DreamTaskResult result;
@@ -360,12 +363,6 @@ public sealed class DreamRunner(
         _progress.AddArticlesSent(result.ArticlesSent);
         if (result.Outcome == DreamExaminedVerdict.Error) _progress.AddError();
 
-        if (!_ctx.IsTrial)
-        {
-            await store.RecordExaminedAsync(candidate.CandidateKey, candidate.Task, candidate.ContentMarker, _plan.ModelId, task.PromptVersion, result.Outcome, _plan.RunId, Now);
-            if (result.Outcome != DreamExaminedVerdict.Error && candidate.FamilyKey is { } family) await SupersedeAsync(family);
-        }
-
         var first = result.Drafts.FirstOrDefault();
         await WriteAsync(
             result.Outcome == DreamExaminedVerdict.Error ? DreamEventKind.Error : DreamEventKind.Candidate,
@@ -375,13 +372,26 @@ public sealed class DreamRunner(
                 candidate.FolderIds, result.Outcome, result.Verdict, first?.Kind, result.Score, result.Summary is null ? null : DreamDraftChecks.Cut(result.Summary, Thresholds.SummaryMaxLength)),
                 DreamJson.Options) as JsonObject);
 
+        // Save every paid-for draft from this candidate before recording it as examined, so hitting the advice limit
+        // mid-candidate neither drops remaining drafts nor pays for the same candidate again on the next run.
         foreach (var draft in result.Drafts)
         {
             Interrupt();
-            await ProcessDraftAsync(draft);
+            await ProcessDraftAsync(draft, stopAtLimit: false);
         }
+
+        // A failed examination is never recorded as examined: the next run tries it again, while _seenCandidates keeps
+        // this run from retrying it endlessly.
+        if (!_ctx.IsTrial && result.Outcome != DreamExaminedVerdict.Error)
+        {
+            await store.RecordExaminedAsync(candidate.CandidateKey, candidate.Task, candidate.ContentMarker, _plan.ModelId, task.PromptVersion, result.Outcome, _plan.RunId, Now);
+            if (candidate.FamilyKey is { } family) await SupersedeAsync(family);
+        }
+
         await store.UpdateRunProgressAsync(_plan.RunId, _progress.Phase, _progress.Snapshot(), Now);
 
+        if (_plan.MaxAdvice > 0 && _progress.AdviceCreated >= _plan.MaxAdvice)
+            throw new DreamRunEndException(DreamRunOutcome.AdviceLimit);
         if (_ctx.Budget.Exhausted) throw new DreamRunEndException(DreamRunOutcome.BudgetLimit);
     }
 
@@ -409,7 +419,7 @@ public sealed class DreamRunner(
     }
 
     /// <summary>Schema and ids, dismiss rules, repeats, min_score, the write, the counters, the limit. True when an advice was written.</summary>
-    private async Task<bool> ProcessDraftAsync(DreamAdviceDraft raw)
+    private async Task<bool> ProcessDraftAsync(DreamAdviceDraft raw, bool stopAtLimit = true)
     {
         // A proposal about a note that went out of reach during the run is dropped, not refused as malformed.
         if (NamedArticleIds(raw).Any(_corpus.IsWithdrawn))
@@ -466,7 +476,7 @@ public sealed class DreamRunner(
         await WriteAsync(DreamEventKind.Advice, $"Advice {seq}: {draft.Title}", ArticleIdsOf(draft));
         await store.UpdateRunProgressAsync(_plan.RunId, _progress.Phase, _progress.Snapshot(), Now);
 
-        if (_plan.MaxAdvice > 0 && _progress.AdviceCreated >= _plan.MaxAdvice)
+        if (stopAtLimit && _plan.MaxAdvice > 0 && _progress.AdviceCreated >= _plan.MaxAdvice)
             throw new DreamRunEndException(DreamRunOutcome.AdviceLimit);
         return true;
     }

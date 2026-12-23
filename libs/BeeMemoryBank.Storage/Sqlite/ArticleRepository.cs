@@ -6,7 +6,7 @@ using System.Diagnostics;
 
 namespace BeeMemoryBank.Storage.Sqlite;
 
-public class ArticleRepository(
+public partial class ArticleRepository(
     DbConnectionFactory factory,
     CallerScopeHolder scopeHolder,
     EmbeddingVectorCache? vectorCache = null,
@@ -28,21 +28,22 @@ public class ArticleRepository(
 
     // Chunk-embedding cache, same optional-DI/per-instance-fallback pattern as _vectorCache.
     private readonly ChunkEmbeddingVectorCache _chunkCache = chunkCache ?? new ChunkEmbeddingVectorCache(factory);
-    private const string SelectCols = @"
+    private static readonly string SelectCols = @"
         a.id              AS Id,
         a.title           AS Title,
         COALESCE(f.path, '/') AS TreePath,
         a.folder_id       AS FolderId,
         a.embedding_projection     AS EmbeddingProjection,
         a.embedding_model_version  AS EmbeddingModelVersion,
-        a.embedding_pending        AS EmbeddingPending,
-        a.index_pending            AS IndexPending,
+        NOT EXISTS (SELECT 1 FROM tbl_search_state v WHERE v.article_id = a.id
+                    AND " + SearchStateSql.VectorsOfThisVersion("a", "v") + @") AS EmbeddingPending,
         a.status          AS Status,
         a.lamport_ts      AS LamportTs,
         a.source_node_id  AS SourceNodeId,
         a.created_at      AS CreatedAt,
         a.updated_at      AS UpdatedAt,
         a.deleted_at      AS DeletedAt,
+        a.changed_at      AS ChangedAt,
         a.remote_subscription_id AS RemoteSubscriptionId,
         a.remote_origin_id       AS RemoteOriginId,
         a.remote_version         AS RemoteVersion,
@@ -113,8 +114,10 @@ public class ArticleRepository(
     private (string WhereClause, DynamicParameters Parameters) BuildListWhereClause(string? treePath, DateTime? updatedAfter)
     {
         var parameters = new DynamicParameters();
+        // Against the time this node saw the change, not the author's: an edit made earlier elsewhere and arriving now
+        // is after the mark.
         parameters.Add("updatedAfter", updatedAfter);
-        var updatedAfterClause = updatedAfter.HasValue ? "AND a.updated_at > @updatedAfter " : "";
+        var updatedAfterClause = updatedAfter.HasValue ? "AND COALESCE(a.changed_at, a.updated_at) > @updatedAfter " : "";
 
         // ACL filtering pushed into the WHERE clause instead of a full load + in-memory
         // _holder.Scope.FilterArticles(...) -- the whole point of this method at large-vault
@@ -151,39 +154,66 @@ public class ArticleRepository(
 
     public async Task<List<Article>> SearchAsync(string query)
     {
-        // FTS5-backed search. The query string is run through the same
-        // DefaultTokenizer/DefaultStemmer pipeline the index is designed around, then each stem
-        // is emitted as a quoted prefix token (see FtsQueryBuilder). Empty/whitespace-only input
-        // has no usable terms and deliberately returns an empty result, not the entire active
-        // corpus (which a substring match on "" would produce).
+        // FTS5-backed search. Stems of at least 5 characters become quoted prefix tokens; shorter
+        // stems expand to bounded inflectional forms with no wildcard (see FtsQueryBuilder).
+        // Empty/whitespace-only input returns an empty result.
         var matchExpr = FtsQueryBuilder.BuildMatchExpression(query);
         if (matchExpr == null)
         {
             return [];
         }
+        var exactExpr = FtsQueryBuilder.BuildExactExpression(query)!;
+        var titleExpr = FtsQueryBuilder.BuildMatchExpression(query, "title")!;
+        var exactTitleExpr = FtsQueryBuilder.BuildExactExpression(query, "title")!;
 
         using var conn = OpenConnection();
 
-        // Two match sources, UNIONed by article id:
-        //   * fts_article  — title + tree_path hits, ranked by bm25(title weighted above path).
-        //   * fts_tag       — concept-tag hits joined through tbl_article_concept_tag.
         // Soft-deleted rows stay in the FTS index (the delete trigger only fires on a real
         // DELETE, not a status-flip UPDATE), so every join back to tbl_article re-applies
         // status = 'A' — load-bearing here.
         //
-        // Ranking: title/path hits (tier 0) rank above tag-only hits (tier 1). Within tier 0,
-        // bm25 ASC (more negative = better) orders by relevance. Tag-only hits get a fixed score
-        // (0.0) since bm25(fts_article) is undefined for them — they sort after every title hit
-        // because every real bm25 value is non-positive. The underscore-prefix-sorts-first quirk
-        // stays the PRIMARY key so system/pinned titles (e.g. "_Drafts/...") continue to surface
-        // at the top, matching every other listing query in the codebase.
+        // Ranking:
+        //   tier 0 — exact match in title
+        //   tier 1 — stem/prefix match in title
+        //   tier 2 — exact match in folder path (or across title+path)
+        //   tier 3 — stem/prefix match in folder path (or across title+path)
+        //   tier 4 — exact match in concept tags only
+        //   tier 5 — stem/prefix match in concept tags only
+        // Within each tier, bm25 ASC (more negative = better) orders by relevance. The
+        // underscore-prefix-sorts-first quirk stays the PRIMARY key so system/pinned titles
+        // continue to surface at the top, matching every other listing query in the codebase.
         var results = (await conn.QueryAsync<Article>(
             $@"WITH
+               exact_title_hits AS (
+                 SELECT art.id AS id
+                 FROM fts_article
+                 JOIN tbl_article art ON art.rowid = fts_article.rowid
+                 WHERE fts_article MATCH @exactTitleExpr AND art.status = 'A'
+               ),
                title_hits AS (
                  SELECT art.id AS id, bm25(fts_article, 10.0, 2.0) AS score
                  FROM fts_article
                  JOIN tbl_article art ON art.rowid = fts_article.rowid
+                 WHERE fts_article MATCH @titleExpr AND art.status = 'A'
+               ),
+               exact_any_hits AS (
+                 SELECT art.id AS id
+                 FROM fts_article
+                 JOIN tbl_article art ON art.rowid = fts_article.rowid
+                 WHERE fts_article MATCH @exactExpr AND art.status = 'A'
+               ),
+               any_article_hits AS (
+                 SELECT art.id AS id, bm25(fts_article, 10.0, 2.0) AS score
+                 FROM fts_article
+                 JOIN tbl_article art ON art.rowid = fts_article.rowid
                  WHERE fts_article MATCH @matchExpr AND art.status = 'A'
+               ),
+               exact_tag_hits AS (
+                 SELECT DISTINCT art.id AS id
+                 FROM fts_tag
+                 JOIN tbl_article_concept_tag act ON act.concept_tag_id = fts_tag.rowid
+                 JOIN tbl_article art ON art.id = act.article_id
+                 WHERE fts_tag MATCH @exactExpr AND art.status = 'A'
                ),
                tag_hits AS (
                  SELECT DISTINCT art.id AS id
@@ -194,16 +224,27 @@ public class ArticleRepository(
                ),
                matched AS (
                  SELECT m.id AS id,
-                        CASE WHEN th.id IS NOT NULL THEN 0 ELSE 1 END AS tier,
-                        COALESCE(th.score, 0.0) AS score
-                 FROM (SELECT id FROM title_hits UNION SELECT id FROM tag_hits) m
+                        CASE
+                          WHEN et.id IS NOT NULL THEN 0
+                          WHEN th.id IS NOT NULL THEN 1
+                          WHEN ea.id IS NOT NULL THEN 2
+                          WHEN ah.id IS NOT NULL THEN 3
+                          WHEN etg.id IS NOT NULL THEN 4
+                          ELSE 5
+                        END AS tier,
+                        COALESCE(th.score, ah.score, 0.0) AS score
+                 FROM (SELECT id FROM any_article_hits UNION SELECT id FROM tag_hits) m
+                 LEFT JOIN exact_title_hits et ON et.id = m.id
                  LEFT JOIN title_hits th ON th.id = m.id
+                 LEFT JOIN exact_any_hits ea ON ea.id = m.id
+                 LEFT JOIN any_article_hits ah ON ah.id = m.id
+                 LEFT JOIN exact_tag_hits etg ON etg.id = m.id
                )
                SELECT {SelectCols} {FromClause}
                JOIN matched mm ON mm.id = a.id
                WHERE a.status = 'A'
                ORDER BY (substr(a.title,1,1)='_') DESC, mm.tier ASC, mm.score ASC, a.title",
-            new { matchExpr })).ToList();
+            new { matchExpr, exactExpr, titleExpr, exactTitleExpr })).ToList();
 
         return _holder.Scope.FilterArticles(results);
     }
@@ -263,7 +304,11 @@ public class ArticleRepository(
         return _holder.Scope.FilterArticles(articles);
     }
 
-    public void InvalidateVectorCache() => _vectorCache.Invalidate();
+    public void InvalidateVectorCache()
+    {
+        _vectorCache.Invalidate();
+        _chunkCache.Invalidate();
+    }
 
     public async Task CreateAsync(Article article, System.Data.IDbTransaction? transaction = null)
     {
@@ -274,11 +319,11 @@ public class ArticleRepository(
             throw new ReadOnlyAccessException(article.TreePath);
 
         const string insertSql = @"INSERT INTO tbl_article
-              (id, title, tree_path, folder_id, embedding_projection, embedding_model_version, embedding_pending, index_pending,
+              (id, title, tree_path, folder_id, embedding_projection, embedding_model_version,
                status, lamport_ts, source_node_id, created_at, updated_at,
                remote_subscription_id, remote_origin_id, remote_version, remote_updated_by,
                protected, protection_hint)
-              VALUES (@Id, @Title, @TreePath, @FolderId, @EmbeddingProjection, @EmbeddingModelVersion, @EmbeddingPending, @IndexPending,
+              VALUES (@Id, @Title, @TreePath, @FolderId, @EmbeddingProjection, @EmbeddingModelVersion,
                       @Status, @LamportTs, @SourceNodeId, @CreatedAt, @UpdatedAt,
                       @RemoteSubscriptionId, @RemoteOriginId, @RemoteVersion, @RemoteUpdatedBy,
                       @Protected, @ProtectionHint)";
@@ -290,7 +335,7 @@ public class ArticleRepository(
         else
         {
             using var conn = OpenConnection();
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
 
             await conn.ExecuteAsync(insertSql, article, tx);
 
@@ -313,8 +358,6 @@ public class ArticleRepository(
               SET title = @Title, tree_path = @TreePath, folder_id = @FolderId,
                   embedding_projection = @EmbeddingProjection,
                   embedding_model_version = @EmbeddingModelVersion,
-                  embedding_pending = @EmbeddingPending,
-                  index_pending = @IndexPending,
                   lamport_ts = @LamportTs, source_node_id = @SourceNodeId,
                   updated_at = @UpdatedAt,
                   status = @Status,
@@ -329,7 +372,7 @@ public class ArticleRepository(
         {
             // Caller-supplied transaction: the guard and the write already share the
             // caller's connection, so just run them against it in order.
-            if (!_holder.Scope.IsSuperadmin)
+            if (_holder.Scope is not SystemCallerScope)
             {
                 await CheckStoredPathGuardAsync(transaction.Connection!, transaction, article);
             }
@@ -342,18 +385,18 @@ public class ArticleRepository(
             // the authorization that read produced if NOTHING can move the row between the
             // two (TOCTOU: a concurrent UpdateAsync/move could otherwise land in the gap).
             //
-            // BeginTransaction() on this provider issues BEGIN IMMEDIATE, which takes
+            // BeginWriteTransaction() on this provider issues BEGIN IMMEDIATE, which takes
             // SQLite's write lock the instant the transaction opens (see
             // DbConnectionFactory.CreateConnection). Running BOTH the guard query and the
             // UPDATE on this one connection+transaction means any other writer blocks until
             // commit/rollback, so the path the guard verified is the path the UPDATE acts on.
             // Do not split these onto separate connections "to simplify" -- that reopens the
-            // race. Keep everything between BeginTransaction() and Commit() cheap: the write
+            // race. Keep everything between BeginWriteTransaction() and Commit() cheap: the write
             // lock is held for the whole span.
             using var conn = OpenConnection();
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
 
-            if (!_holder.Scope.IsSuperadmin)
+            if (_holder.Scope is not SystemCallerScope)
             {
                 await CheckStoredPathGuardAsync(conn, tx, article);
             }
@@ -373,6 +416,21 @@ public class ArticleRepository(
             // of a redundant rebuild on metadata-only edits.
             _vectorCache.Invalidate();
         }
+    }
+
+    public async Task UpdateMirrorAsync(Article article, System.Data.IDbTransaction transaction)
+    {
+        // A mirror belongs to its owner node; only the applier, running as the system, writes one.
+        if (_holder.Scope is not SystemCallerScope)
+            throw new ReadOnlyAccessException(article.TreePath);
+
+        await transaction.Connection!.ExecuteAsync(
+            @"UPDATE tbl_article
+              SET title = @Title, tree_path = @TreePath, folder_id = @FolderId,
+                  lamport_ts = @LamportTs, source_node_id = @SourceNodeId, updated_at = @UpdatedAt,
+                  remote_version = @RemoteVersion, remote_updated_by = @RemoteUpdatedBy, protected = @Protected
+              WHERE id = @Id AND remote_subscription_id IS NOT NULL",
+            article, transaction);
     }
 
     /// <summary>
@@ -428,7 +486,7 @@ public class ArticleRepository(
         {
             // Caller-supplied transaction: guard and write already share the caller's
             // connection, so just run them against it in order.
-            if (!_holder.Scope.IsSuperadmin)
+            if (_holder.Scope is not SystemCallerScope)
             {
                 await CheckSoftDeleteGuardAsync(transaction.Connection!, transaction, id);
             }
@@ -448,12 +506,12 @@ public class ArticleRepository(
         // nothing else can move or reassign the row in the meantime. So both run on ONE
         // connection+transaction opened first (BEGIN IMMEDIATE takes the write lock
         // immediately, see DbConnectionFactory.CreateConnection); do not split them onto
-        // separate connections. Keep the span between BeginTransaction() and Commit() cheap
+        // separate connections. Keep the span between BeginWriteTransaction() and Commit() cheap
         // -- the write lock is held for the whole span.
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
-        if (!_holder.Scope.IsSuperadmin)
+        if (_holder.Scope is not SystemCallerScope)
         {
             await CheckSoftDeleteGuardAsync(conn, tx, id);
         }
@@ -500,15 +558,6 @@ public class ArticleRepository(
         }
     }
 
-    public async Task<List<Article>> GetEmbeddingPendingAsync(int limit = 100)
-    {
-        using var conn = OpenConnection();
-        var articles = (await conn.QueryAsync<Article>(
-            $"SELECT {SelectCols} {FromClause} WHERE a.status = 'A' AND a.embedding_pending = 1 LIMIT @limit",
-            new { limit })).ToList();
-        return _holder.Scope.FilterArticles(articles);
-    }
-
     // Unscoped by name (see IArticleRepository's doc comment) — only reachable from
     // PendingEmbeddingProcessor (background worker, SystemCallerScope). If a future HTTP endpoint
     // calls this, add a scope check.
@@ -516,11 +565,10 @@ public class ArticleRepository(
     {
         using var conn = OpenConnection();
         await conn.ExecuteAsync(
-            @"UPDATE tbl_article
+            $@"UPDATE tbl_article
               SET embedding_projection = @projection,
-                  embedding_model_version = @modelVersion,
-                  embedding_pending = 0
-              WHERE id = @id",
+                  embedding_model_version = @modelVersion
+              WHERE {ArticleIs}",
             new { id, projection, modelVersion });
 
         // This is the one write path that actually changes embedding bytes
@@ -533,85 +581,6 @@ public class ArticleRepository(
         _vectorCache.UpdateOne(id, projection);
     }
 
-    // Mirrors GetEmbeddingPendingAsync exactly, for PendingIndexProcessor.
-    public async Task<List<Article>> GetIndexPendingAsync(int limit = 100)
-    {
-        using var conn = OpenConnection();
-        var articles = (await conn.QueryAsync<Article>(
-            $"SELECT {SelectCols} {FromClause} WHERE a.status = 'A' AND a.index_pending = 1 LIMIT @limit",
-            new { limit })).ToList();
-        return _holder.Scope.FilterArticles(articles);
-    }
-
-    // Unscoped by name. Only reachable from PendingIndexProcessor (background worker,
-    // SystemCallerScope), mirroring UpdateEmbeddingUnscopedAsync's own note above.
-    public async Task ClearIndexPendingUnscopedAsync(Guid id)
-    {
-        using var conn = OpenConnection();
-        await conn.ExecuteAsync(
-            "UPDATE tbl_article SET index_pending = 0 WHERE id = @id",
-            new { id });
-    }
-
-    // Unscoped by name. Only reachable from the search-index full-rebuild path (background
-    // worker, SystemCallerScope) -- see SearchIndexLifecycleService.TriggerFullRebuildAsync.
-    public async Task<int> MarkAllIndexPendingUnscopedAsync()
-    {
-        using var conn = OpenConnection();
-        return await conn.ExecuteAsync("UPDATE tbl_article SET index_pending = 1 WHERE status = 'A'");
-    }
-
-    // Unscoped by name (see interface doc comment for why that's safe here): a bare id list, no
-    // LIMIT, backing SearchService.SearchWebContentAsync's completeness check. The partial index
-    // idx_article_index_pending (migration 006) covers exactly this WHERE clause, so this is an
-    // index-only lookup regardless of vault size -- it costs the same whether zero or a few
-    // thousand rows are pending, which is what lets the caller check completeness on every
-    // uncached content query without reintroducing an O(vault) cost on the common (fully caught
-    // up) path.
-    public async Task<List<Guid>> GetIndexPendingIdsUnscopedAsync(int limit)
-    {
-        // LIMIT, because the caller's decision is not "how many are pending" but "is the backlog
-        // small enough to scan individually". After TriggerFullRebuildAsync every article in the
-        // vault carries index_pending = 1, and reading 100k ids to discover that would cost more
-        // than the answer is worth — and the Dapper `IN @ids` expansion downstream would blow
-        // SQLite's parameter limit trying to use them. The caller asks for one more than its cap
-        // and treats a full result as "too many, use the linear scan instead".
-        using var conn = OpenConnection();
-        var ids = await conn.QueryAsync<Guid>(
-            "SELECT id FROM tbl_article WHERE status = 'A' AND index_pending = 1 LIMIT @limit",
-            new { limit });
-        return ids.ToList();
-    }
-
-    // Unscoped by name, matching MarkAllIndexPendingUnscopedAsync above. Only reachable from
-    // EmbeddingProjectionService's matrix-recovery path, itself driven by the background
-    // PendingEmbeddingProcessor (SystemCallerScope).
-    public async Task<int> MarkAllEmbeddingsPendingUnscopedAsync()
-    {
-        using var conn = OpenConnection();
-        var affected = await conn.ExecuteAsync(
-            "UPDATE tbl_article SET embedding_pending = 1 WHERE status = 'A'");
-        // The cached vectors were projected in the discarded matrix's space — drop the cache so
-        // no search can score against them while the re-embed catches up.
-        _vectorCache.Invalidate();
-        return affected;
-    }
-
-    // Unscoped by name. Only reachable from PendingEmbeddingProcessor (background worker,
-    // SystemCallerScope), mirroring UpdateEmbeddingUnscopedAsync's own note above.
-    public async Task<int> MarkStaleEmbeddingsPendingUnscopedAsync(string currentModelVersion)
-    {
-        using var conn = OpenConnection();
-        return await conn.ExecuteAsync(
-            @"UPDATE tbl_article
-              SET embedding_pending = 1
-              WHERE status = 'A'
-                AND embedding_pending = 0
-                AND embedding_model_version IS NOT NULL
-                AND embedding_model_version <> @currentModelVersion",
-            new { currentModelVersion });
-    }
-
     // Narrow id+projection shape for ranking candidates by cosine similarity -- deliberately not
     // the full Article model, so scoring never hydrates every column of every embedded article
     // just to keep `topK` of them. Kept for the independent reference cosine computation in
@@ -622,6 +591,11 @@ public class ArticleRepository(
         public Guid Id { get; set; }
         public byte[] EmbeddingProjection { get; set; } = null!;
     }
+
+    // What a search over vectors may return. A protected article keeps a row in the cache (its old vector until the worker
+    // gets to it, an empty one scoring zero afterwards, the old one for good on a node that makes no vectors), so it is
+    // left out here, where the ids become articles: its former words must not find it.
+    private const string FoundByVector = "a.status = 'A' AND a.protected = 0";
 
     public async Task<List<Article>> SearchByEmbeddingAsync(float[] queryProjection, int topK = 10)
     {
@@ -639,35 +613,23 @@ public class ArticleRepository(
         return results;
     }
 
+    // Widening upper bound when ACL-restricted or protected rows sit ahead of visible matches.
+    private const int MaxVectorWideningWidth = 2000;
+
     private async Task<List<Article>> SearchByEmbeddingCoreAsync(float[] queryProjection, int topK)
     {
-        // Pass 1 (score every active article's projection) runs out of the in-memory
-        // EmbeddingVectorCache instead of a full-table SQL scan on every call. The cache is
-        // rebuilt (from a `status = 'A' AND embedding_projection IS NOT NULL` query) only
-        // when an embedding write has invalidated it since the last build. Scoring lives in
-        // EmbeddingVectorCache.Snapshot.Score, which uses TensorPrimitives (SIMD) for the dot
-        // product and reuses precomputed candidate norms + a once-per-query query norm.
+        if (topK <= 0) return [];
+
+        // Pass 1 (score every active, unprotected article's projection) runs out of the in-memory
+        // EmbeddingVectorCache. Snapshot.Score already scores and sorts every candidate in memory,
+        // so asking for up to maxWidth adds no extra scoring work and lets hydration widen past
+        // ACL-hidden or still-cached protected rows before cutting to topK.
         EmbeddingVectorCache.Snapshot snapshot = _vectorCache.GetOrRebuild();
+        int maxWidth = Math.Max(topK, MaxVectorWideningWidth);
+        var rankedIds = snapshot.Score(queryProjection, maxWidth);
+        if (rankedIds.Count == 0) return [];
 
-        var topIds = snapshot.Score(queryProjection, topK);
-
-        if (topIds.Count == 0) return [];
-
-        // Pass 2: hydrate the full Article rows for just the surviving top-K ids. Only the
-        // embedding vectors are cached, not full rows.
-        using var conn = OpenConnection();
-        var fullArticles = (await conn.QueryAsync<Article>(
-            $"SELECT {SelectCols} {FromClause} WHERE a.id IN @ids AND a.status = 'A'",
-            new { ids = topIds })).ToList();
-
-        // `IN` does not preserve order, so re-assemble the ranked order from topIds. Known
-        // limitation: _holder.Scope.FilterArticles runs AFTER Take(topK) (inside Snapshot.Score),
-        // so an ACL-restricted caller can get back fewer than topK (or zero) visible results if
-        // invisible articles ranked highest. Changing that is a separate, bigger decision.
-        var byId = fullArticles.ToDictionary(a => a.Id);
-        var scored = topIds.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
-
-        return _holder.Scope.FilterArticles(scored);
+        return await HydrateTopVisibleAsync(rankedIds, topK);
     }
 
     /// <summary>
@@ -693,6 +655,8 @@ public class ArticleRepository(
 
     private async Task<List<Article>> SearchByChunkEmbeddingCoreAsync(float[] queryProjection, int topK)
     {
+        if (topK <= 0) return [];
+
         ChunkEmbeddingVectorCache.Snapshot chunkSnapshot = await _chunkCache.GetOrRebuildAsync();
         Dictionary<Guid, float> scores = chunkSnapshot.ScoreMaxPerArticle(queryProjection);
 
@@ -720,22 +684,55 @@ public class ArticleRepository(
 
         if (scores.Count == 0) return [];
 
-        var topIds = scores
+        int maxWidth = Math.Max(topK, MaxVectorWideningWidth);
+        var rankedIds = scores
             .OrderByDescending(kv => kv.Value)
             .ThenBy(kv => kv.Key) // deterministic tie-break when scores are equal
-            .Take(topK)
+            .Take(maxWidth)
             .Select(kv => kv.Key)
             .ToList();
 
+        return await HydrateTopVisibleAsync(rankedIds, topK);
+    }
+
+    // Hydrates ranked candidate ids in widening batches (20, 200, 2000; starting at topK when
+    // larger), stopping as soon as topK visible, non-protected articles are collected or the ranked
+    // candidates are exhausted. Only newly revealed ids are queried on each step.
+    private async Task<List<Article>> HydrateTopVisibleAsync(List<Guid> rankedIds, int topK)
+    {
+        var results = new List<Article>(Math.Min(topK, rankedIds.Count));
         using var conn = OpenConnection();
-        var fullArticles = (await conn.QueryAsync<Article>(
-            $"SELECT {SelectCols} {FromClause} WHERE a.id IN @ids AND a.status = 'A'",
-            new { ids = topIds })).ToList();
+        int maxWidth = rankedIds.Count;
+        int consumed = 0;
+        int width = Math.Max(topK, 20);
 
-        var byId = fullArticles.ToDictionary(a => a.Id);
-        var scored = topIds.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+        while (results.Count < topK && consumed < maxWidth)
+        {
+            int nextEnd = Math.Min(width, maxWidth);
+            var batch = rankedIds.GetRange(consumed, nextEnd - consumed);
+            consumed = nextEnd;
 
-        return _holder.Scope.FilterArticles(scored);
+            var fullArticles = (await conn.QueryAsync<Article>(
+                $"SELECT {SelectCols} {FromClause} WHERE a.id IN @ids AND {FoundByVector}",
+                new { ids = batch })).ToList();
+
+            if (fullArticles.Count > 0)
+            {
+                var byId = fullArticles.ToDictionary(a => a.Id);
+                var ordered = batch.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+                var visible = _holder.Scope.FilterArticles(ordered);
+                foreach (var article in visible)
+                {
+                    results.Add(article);
+                    if (results.Count >= topK) break;
+                }
+            }
+
+            if (width >= maxWidth) break;
+            width = width >= maxWidth / 10 ? maxWidth : width * 10;
+        }
+
+        return results;
     }
 
     public async Task<List<Article>> GetRecentActivityAsync(int limit = 50)
@@ -759,9 +756,11 @@ public class ArticleRepository(
     async Task IArticleRepository.SetFolderIdUnscopedAsync(Guid articleId, Guid folderId)
     {
         using var conn = OpenConnection();
+        using var tx = conn.BeginWriteTransaction();
         await conn.ExecuteAsync(
             "UPDATE tbl_article SET folder_id = @folderId WHERE id = @articleId",
-            new { articleId, folderId });
+            new { articleId, folderId }, tx);
+        tx.Commit();
     }
 
     // Unguarded (no caller-scope check): called directly from a user-facing folder-delete path,
@@ -777,9 +776,11 @@ public class ArticleRepository(
     async Task IArticleRepository.ClearFolderIdUnscopedAsync(Guid folderId)
     {
         using var conn = OpenConnection();
+        using var tx = conn.BeginWriteTransaction();
         await conn.ExecuteAsync(
             "UPDATE tbl_article SET folder_id = NULL, tree_path = '/' WHERE folder_id = @folderId",
-            new { folderId });
+            new { folderId }, tx);
+        tx.Commit();
     }
 
     async Task<List<Article>> IArticleRepository.ListByFolderIdUnscopedAsync(Guid folderId)
@@ -794,9 +795,11 @@ public class ArticleRepository(
     {
         if (articleIds.Count == 0) return;
         using var conn = OpenConnection();
+        using var tx = conn.BeginWriteTransaction();
         await conn.ExecuteAsync(
             "UPDATE tbl_article SET folder_id = NULL, tree_path = '/' WHERE id IN @articleIds",
-            new { articleIds });
+            new { articleIds }, tx);
+        tx.Commit();
     }
 
     public async Task<List<(Guid Id, string TreePath)>> GetArticlesWithNullFolderIdAsync()

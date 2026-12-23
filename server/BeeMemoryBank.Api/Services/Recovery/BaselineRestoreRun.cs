@@ -267,7 +267,7 @@ internal sealed class BaselineRestoreRun(IRestoreSourceV2 source, string dataPat
         }
         try
         {
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             foreach (var table in tables)
             {
                 if (!SnapshotTableImport.SnapshotHasTable(conn, tx, table)) continue;

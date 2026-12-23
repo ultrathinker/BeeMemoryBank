@@ -29,7 +29,7 @@ public class ArticleVersionRepository(DbConnectionFactory factory, CallerScopeHo
         var rows = await conn.QueryAsync(
             @"SELECT id AS Id, article_id AS ArticleId, version_number AS VersionNumber,
                      title AS Title, tree_path AS TreePath,
-                     updated_by AS UpdatedBy, created_at AS CreatedAt
+                     updated_by AS UpdatedBy, created_at AS CreatedAt, replaced_kind AS ReplacedKind
               FROM tbl_article_version
               WHERE article_id = @articleId
               ORDER BY version_number DESC",
@@ -43,8 +43,34 @@ public class ArticleVersionRepository(DbConnectionFactory factory, CallerScopeHo
             Title = (string)r.Title,
             TreePath = (string)r.TreePath,
             UpdatedBy = (string?)r.UpdatedBy,
-            CreatedAt = DateTime.Parse((string)r.CreatedAt)
+            CreatedAt = DateTime.Parse((string)r.CreatedAt),
+            ReplacedKind = (string?)r.ReplacedKind
         }).ToList();
+    }
+
+    public async Task<Dictionary<Guid, ArticleVersion>> GetNewestOwnAsync(IReadOnlyCollection<Guid> articleIds)
+    {
+        if (articleIds.Count == 0) return [];
+        using var conn = OpenConnection();
+        var rows = await conn.QueryAsync(
+            @"SELECT v.article_id AS ArticleId, v.updated_by AS UpdatedBy, v.created_at AS CreatedAt,
+                     COALESCE(f.path, '/') AS ArticlePath
+              FROM tbl_article_version v
+              JOIN tbl_article a ON a.id = v.article_id AND a.status = 'A'
+              LEFT JOIN tbl_folder f ON f.id = a.folder_id
+              WHERE v.article_id IN @articleIds
+                AND v.version_number = (SELECT MAX(x.version_number) FROM tbl_article_version x
+                                        WHERE x.article_id = v.article_id AND x.replaced_kind IS NULL)",
+            new { articleIds });
+
+        return rows.Where(r => !_holder.Scope.IsAccessDenied((string)r.ArticlePath))
+            .Select(r => new ArticleVersion
+            {
+                ArticleId = Guid.Parse((string)r.ArticleId),
+                UpdatedBy = (string?)r.UpdatedBy,
+                CreatedAt = DateTime.Parse((string)r.CreatedAt)
+            })
+            .ToDictionary(v => v.ArticleId);
     }
 
     public async Task<ArticleVersion?> GetAsync(Guid articleId, int versionNumber)
@@ -59,7 +85,7 @@ public class ArticleVersionRepository(DbConnectionFactory factory, CallerScopeHo
                      v.title AS Title, v.tree_path AS TreePath,
                      bl.data AS Ciphertext,
                      v.iv AS IV, v.encrypted_dek AS EncryptedDek, v.dek_iv AS DekIV,
-                     v.updated_by AS UpdatedBy, v.created_at AS CreatedAt
+                     v.updated_by AS UpdatedBy, v.created_at AS CreatedAt, v.replaced_kind AS ReplacedKind
               FROM tbl_article_version v
               LEFT JOIN tbl_blob bl ON bl.hash = v.ciphertext_hash
               WHERE v.article_id = @articleId AND v.version_number = @versionNumber",
@@ -80,7 +106,8 @@ public class ArticleVersionRepository(DbConnectionFactory factory, CallerScopeHo
             EncryptedDek = (byte[])row.EncryptedDek,
             DekIV = (byte[])row.DekIV,
             UpdatedBy = (string?)row.UpdatedBy,
-            CreatedAt = DateTime.Parse((string)row.CreatedAt)
+            CreatedAt = DateTime.Parse((string)row.CreatedAt),
+            ReplacedKind = (string?)row.ReplacedKind
         };
     }
 
@@ -96,10 +123,12 @@ public class ArticleVersionRepository(DbConnectionFactory factory, CallerScopeHo
                      v.title AS Title, v.tree_path AS TreePath,
                      bl.data AS Ciphertext,
                      v.iv AS IV, v.encrypted_dek AS EncryptedDek, v.dek_iv AS DekIV,
-                     v.updated_by AS UpdatedBy, v.created_at AS CreatedAt
+                     v.updated_by AS UpdatedBy, v.created_at AS CreatedAt, v.replaced_kind AS ReplacedKind
               FROM tbl_article_version v
               LEFT JOIN tbl_blob bl ON bl.hash = v.ciphertext_hash
               WHERE v.article_id = @articleId AND v.created_at > @baselineAt
+                -- only a text the article showed: an edit that lost in sync never was a state of it here
+                AND (v.replaced_kind IS NULL OR v.replaced_kind NOT LIKE '%-not-shown')
               ORDER BY v.created_at ASC LIMIT 1",
             new { articleId, baselineAt });
 
@@ -118,7 +147,8 @@ public class ArticleVersionRepository(DbConnectionFactory factory, CallerScopeHo
             EncryptedDek = (byte[])row.EncryptedDek,
             DekIV = (byte[])row.DekIV,
             UpdatedBy = (string?)row.UpdatedBy,
-            CreatedAt = DateTime.Parse((string)row.CreatedAt)
+            CreatedAt = DateTime.Parse((string)row.CreatedAt),
+            ReplacedKind = (string?)row.ReplacedKind
         };
     }
 
@@ -197,4 +227,11 @@ public class ArticleVersionRepository(DbConnectionFactory factory, CallerScopeHo
         }
     }
 
+    public async Task DeleteConflictCopiesAsync(Guid articleId, IDbTransaction transaction)
+    {
+        var conn = transaction.Connection!;
+        if (!await IsArticleAccessibleAsync(conn, articleId, transaction))
+            throw new UnauthorizedAccessException($"Write access denied for versions on article {articleId}");
+        await conn.ExecuteAsync("DELETE FROM tbl_conflict_version WHERE article_id = @articleId", new { articleId }, transaction);
+    }
 }

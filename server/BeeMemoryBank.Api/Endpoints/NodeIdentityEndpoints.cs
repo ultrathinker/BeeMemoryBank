@@ -119,20 +119,25 @@ public static class NodeIdentityEndpoints
 
         // ─── A fresh rotation envelope for a peer that re-keyed (plan WS-D D4) ───────────────
         // The caller holds a rotation envelope this node made for its previous identity key. Authenticated with its current key; answered only by
-        // the node that made the rotation, while that rotation's key is still this node's current one; never for a revoked, unknown or blind node.
+        // the node that made the rotation, while that rotation's key is still this node's current one, to a node that rotation sealed its key to;
+        // never for a revoked, unknown or blind node, or one in an identity conflict.
         app.MapPost("/api/sync/dek-envelope/{commitEventId:guid}", async (Guid commitEventId, HttpContext ctx, SyncTokenStore store,
-            IWhitelistRepository whitelist, INodeIdentityRepository nodeRepo, IEventLogRepository eventLogRepo, SessionService session) =>
+            IWhitelistRepository whitelist, INodeIdentityRepository nodeRepo, IEventLogRepository eventLogRepo, SessionService session, IDbConnectionFactory db) =>
         {
             if (await SyncEndpoints.AuthenticatePeerAsync(ctx, store) is not { } caller) return Results.Unauthorized();
             if (BlindNodeId.IsBlind(caller) || await whitelist.GetByNodeIdAsync(caller) is not { } peer) return Results.StatusCode(403);
             if (!session.IsUnlocked) return Results.StatusCode(503);
             var identity = await nodeRepo.GetAsync();
-            var commit = await eventLogRepo.GetByIdAsync(commitEventId.ToString("D"));
+            var commit = await eventLogRepo.GetByIdAsync(commitEventId);
             if (identity is null || commit is null || commit.EventType != EventTypes.DekRotationCommit || commit.NodeId != identity.NodeId)
                 return Results.NotFound();
             var payload = System.Text.Json.JsonSerializer.Deserialize<DekRotationCommitPayload>(commit.Payload);
             if (payload is null || payload.NewDekEpoch != identity.DekEpoch)
                 return Results.Json(new ErrorResponse("That rotation is no longer this node's current key; the peer joins again."), statusCode: 409);
+            // Only to a node that rotation sealed its key to, and not while two different keys are announced for it.
+            if (payload.DekEnvelopes?.Peers.Keys.Any(k => Guid.TryParse(k, out var recipient) && recipient == caller) != true
+                || await new NodeKeyHistoryStore(db).GetConflictAsync(caller) is { IsOpen: true })
+                return Results.StatusCode(403);
             var dek = session.GetMasterDek();
             try
             {

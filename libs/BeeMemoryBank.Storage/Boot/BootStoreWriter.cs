@@ -41,7 +41,7 @@ public sealed class BootStoreWriter(BootStoreConnectionFactory factory)
     {
         DapperConfig.Configure();
         using var connection = factory.Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
+        using var transaction = connection.BeginWriteTransaction();
         try
         {
             var existing = await BootDoorStore.ListAsync(connection, transaction);

@@ -77,7 +77,7 @@ public class RemoteAccountRepository(DbConnectionFactory factory) : BaseReposito
     public async Task<bool> CreateIfSealedUnderCurrentKeyAsync(RemoteAccount account, Func<byte[]?, bool> sealedUnderCurrentKey)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction(); // BEGIN IMMEDIATE: serializes with a rotation's transaction
+        using var tx = conn.BeginWriteTransaction(); // BEGIN IMMEDIATE: serializes with a rotation's transaction
         if (!sealedUnderCurrentKey(await ReadSentinelAsync(conn, tx)))
             return false; // disposing the transaction rolls it back; nothing was written
         await conn.ExecuteAsync(
@@ -95,7 +95,7 @@ public class RemoteAccountRepository(DbConnectionFactory factory) : BaseReposito
         Guid id, byte[] encryptedToken, byte[] tokenIv, DateTime? expiresAt, Func<byte[]?, bool> sealedUnderCurrentKey)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         if (!sealedUnderCurrentKey(await ReadSentinelAsync(conn, tx)))
             return false;
         await conn.ExecuteAsync(

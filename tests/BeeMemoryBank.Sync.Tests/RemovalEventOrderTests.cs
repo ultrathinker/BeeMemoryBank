@@ -17,6 +17,32 @@ public class RemovalEventOrderTests : SyncTestFixture
     private byte[] _driverSeed = null!;
     private long _lamport = 100;
 
+    private readonly LookingApplier _rotations = new();
+
+    private sealed class LookingApplier : IDekRotationApplier
+    {
+        public readonly TaskCompletionSource LookedAtFailed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int LooksAtPending;
+        public Task AutoAcceptCommitAsync(SyncEvent commitEvent) => Task.CompletedTask;
+        public Task RetryPendingAutoAcceptsAsync() { Interlocked.Increment(ref LooksAtPending); return Task.CompletedTask; }
+        public Task RetryFailedAutoAcceptsAsync() { LookedAtFailed.TrySetResult(); return Task.CompletedTask; }
+    }
+
+    protected override IDekRotationApplier CreateDekRotationApplier() => _rotations;
+
+    /// <summary>A removal's key rotation can arrive before its process; when the process is here, those left pending or recorded as failed are looked at again.</summary>
+    [Fact]
+    public async Task An_open_removal_process_arriving_has_pending_and_failed_key_rotations_looked_at_again()
+    {
+        var state = Signed(EventTypes.OffboardingState, new OffboardingStatePayload(Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D"),
+            _driver.ToString("D"), _driver.ToString("D"), "delete", 1, DateTime.UtcNow));
+
+        (await EventApplier.ApplyAsync(state)).Should().Be(EventApplyResult.Applied);
+
+        await _rotations.LookedAtFailed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        _rotations.LooksAtPending.Should().Be(1);
+    }
+
     public override async Task InitializeAsync()
     {
         await base.InitializeAsync();

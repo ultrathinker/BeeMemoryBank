@@ -2,6 +2,7 @@ using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Sync;
 using BeeMemoryBank.Sync.DekRotation;
 
 namespace BeeMemoryBank.Api.Services;
@@ -31,10 +32,11 @@ public partial class DekRotationService
         DekRotationCompletionRecord? completionRecord = null,
         byte[]? newSlotDoorPublicKey = null)
     {
-        // The initiator commits a new DEK and, on an activated network, a new metadata key generation: no write may be sealed under the
-        // old generation and appended after that (docs/design/step-a-spec.md 4.4). Writes in flight finish first, new ones wait; after
-        // the commit they are refused until the key is published. Nothing has been changed while this waits.
-        using var authoringHeldBack = isInitiator ? await HoldBackAuthoringAsync() : null;
+        // Whatever could write while the key changes is held off, in the one order of ExclusiveVault: heavy operations, sync, then local
+        // writes (so that none reads the old key and lands after the rewrap, nor is sealed under a metadata key generation this rotation
+        // replaces, docs/design/step-a-spec.md 4.4) and event writes. What is in flight finishes first. Nothing has been changed while
+        // this waits.
+        using var exclusive = await HoldVaultAsync();
 
         // chat.db lives outside the rewrap transaction. Its remaining legacy rows (sealed directly
         // under the master DEK) are moved onto the node chat key now, while the session still holds
@@ -61,7 +63,7 @@ public partial class DekRotationService
                     // Not yet: the node is still in maintenance mode here and answers 503 to every
                     // request. A caller that acts on "Completed" must be able to use the node, so
                     // the terminal step is published by PublishCompleted once the outer accept path
-                    // has left maintenance mode.
+                    // has left maintenance mode, cleaned up and released its locks.
                     _pendingCompletedMessage = msg;
                     _progress.Update(DekRotationFlowStep.Finalizing, 95, "Rotation committed; leaving maintenance mode...");
                     return;
@@ -71,19 +73,38 @@ public partial class DekRotationService
     }
 
     /// <summary>
-    /// Takes the exclusive side of the authoring barrier (null on a host without one). Gives up with a precondition failure, which
-    /// leaves the commit pending for a retried accept, when the writes in flight do not end in time.
+    /// The heavy-operation lock, taken before the rotation reads or checks anything and held until its rewrap is done: a restore or a
+    /// compaction does not run between the two. A wait that runs out leaves the commit pending.
     /// </summary>
-    private async Task<IDisposable?> HoldBackAuthoringAsync()
+    private async Task<IDisposable> HoldHeavyAsync()
+    {
+        try
+        {
+            return await ExclusiveVault.HoldHeavyAsync();
+        }
+        catch (ExclusiveVaultBusyException ex)
+        {
+            const string busy = "DEK rotation was not started: another long operation of this node did not finish in time. Nothing was changed; accept the rotation again in a moment.";
+            _progress.Update(DekRotationFlowStep.Failed, err: busy, msg: busy);
+            throw new DekRotationPreconditionException(busy, ex);
+        }
+    }
+
+    /// <summary>
+    /// The vault for the rewrap alone. A wait that runs out is a precondition failure, which leaves the commit pending for a retried
+    /// accept.
+    /// </summary>
+    private async Task<ExclusiveVaultHold> HoldVaultAsync()
     {
         using var scope = _scopeFactory.CreateScope();
-        if (scope.ServiceProvider.GetService<BeeMemoryBank.Vault.Metadata.AuthoringBarrier>() is not { } barrier) return null;
         _progress.Update(DekRotationFlowStep.ReWrappingPerItem, 18, "Waiting for the writes in flight to finish...");
         try
         {
-            return await barrier.EnterExclusiveAsync(_authoringDrainTimeout);
+            return await ExclusiveVault.EnterAsync(
+                BeeMemoryBank.Vault.Metadata.VaultExclusion.Options(scope.ServiceProvider, _authoringDrainTimeout)
+                    with { HeavyOperationHeld = true });
         }
-        catch (TimeoutException ex)
+        catch (ExclusiveVaultBusyException ex)
         {
             throw new DekRotationPreconditionException(
                 "DEK rotation was not started: writes that were in progress did not finish in time. Nothing was changed; accept the rotation again in a moment.", ex);
@@ -93,12 +114,31 @@ public partial class DekRotationService
     // Completion message held back by RewrapDestructiveCoreAsync until maintenance mode is off.
     private volatile string? _pendingCompletedMessage;
 
+    // Guards the step Completed against a rotation that started after the one publishing it.
+    private readonly object _publishLock = new();
+    private long _rotation;
+
+    /// <summary>Numbers the rotation flow that now holds <c>_executeLock</c>.</summary>
+    private long NextRotation()
+    {
+        lock (_publishLock) return ++_rotation;
+    }
+
     /// <summary>
-    /// Publishes the terminal Completed step. Called by the outer accept paths only after
-    /// <see cref="MaintenanceModeService.Exit"/>, so "Completed" is never observable while the node
-    /// still answers 503.
+    /// Publishes the terminal Completed step of flow <paramref name="rotation"/>. Called by the accept paths only once the node is
+    /// usable again: maintenance mode is off, the clean-up after the rotation has run and its locks are free, so that whoever acts on
+    /// "Completed" is not refused. Nothing when another rotation has started meanwhile.
     /// </summary>
-    private void PublishCompleted()
+    private void PublishCompleted(long rotation)
+    {
+        lock (_publishLock)
+        {
+            if (rotation != _rotation) return;
+            Publish();
+        }
+    }
+
+    private void Publish()
     {
         var msg = _pendingCompletedMessage ?? "DEK rotation completed.";
         _pendingCompletedMessage = null;

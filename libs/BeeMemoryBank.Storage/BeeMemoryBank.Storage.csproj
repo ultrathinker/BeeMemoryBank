@@ -11,6 +11,17 @@
          project needs, is pure math and lives in Core. -->
   </ItemGroup>
 
+  <!-- The lock-neutral look at database files is one source in AppPaths, compiled into both assemblies (neither references the other);
+       BMB_STORAGE_COPY puts Storage's copy in its own namespace. -->
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);BMB_STORAGE_COPY</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\BeeMemoryBank.AppPaths\DatabaseFileReader.cs" Link="Sealed\DatabaseFileReader.cs" />
+    <Compile Include="..\BeeMemoryBank.AppPaths\FileIdentity.cs" Link="Sealed\FileIdentity.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Dapper" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" />

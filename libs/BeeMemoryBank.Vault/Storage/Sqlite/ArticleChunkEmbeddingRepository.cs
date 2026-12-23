@@ -25,7 +25,7 @@ public sealed class ArticleChunkEmbeddingRepository(DbConnectionFactory factory,
     public async Task ReplaceChunksAsync(Guid articleId, IReadOnlyList<(byte[] Projection, float Scale)> chunks, string modelVersion)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         await conn.ExecuteAsync(
             "DELETE FROM tbl_article_chunk_embedding WHERE article_id = @articleId",
@@ -65,12 +65,14 @@ public sealed class ArticleChunkEmbeddingRepository(DbConnectionFactory factory,
     {
         using var conn = OpenConnection();
         var rows = await conn.QueryAsync<RawRow>(
-            @"SELECT c.article_id AS ArticleId, c.chunk_index AS ChunkIndex,
-                     c.projection AS Projection, c.scale AS Scale
-              FROM tbl_article_chunk_embedding c
-              JOIN tbl_article a ON a.id = c.article_id
-              WHERE a.status = 'A'
-              ORDER BY c.article_id, c.chunk_index");
+            $@"SELECT c.article_id AS ArticleId, c.chunk_index AS ChunkIndex,
+                      c.projection AS Projection, c.scale AS Scale
+               FROM tbl_article_chunk_embedding c
+               JOIN tbl_article a ON a.id = c.article_id
+               LEFT JOIN tbl_search_state s ON s.article_id = a.id
+               WHERE a.status = 'A' AND a.protected = 0
+                 AND (s.embedded_lamport IS NULL OR ({SearchStateSql.SameVersion("a", "s", "embedded")}))
+               ORDER BY c.article_id, c.chunk_index");
 
         return rows.Select(r => new ArticleChunkEmbeddingRow(r.ArticleId, r.ChunkIndex, r.Projection, r.Scale)).ToList();
     }

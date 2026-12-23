@@ -10,8 +10,8 @@ namespace BeeMemoryBank.Api.Services;
 /// <c>chat_message</c> by <c>message_id</c>.
 ///
 /// <para>chat.db has no ACL system of its own; ownership is enforced by joining
-/// <c>chat_attachment → chat_message → chat_conversation(user_id)</c> and filtering on the
-/// caller's <c>user_id</c>, mirroring <see cref="ChatConversationRepository.GetByIdForUserAsync"/>.
+/// <c>chat_attachment → chat_message → chat_conversation(user_id, person_id)</c> and filtering on the
+/// caller's account and person, mirroring <see cref="ChatConversationRepository.GetByIdForUserAsync"/>.
 /// A foreign conversation's attachment id yields null, never a leak.</para>
 ///
 /// <para><c>blob</c> is never stored or served as plaintext image bytes:
@@ -22,7 +22,7 @@ namespace BeeMemoryBank.Api.Services;
 /// <c>key_v</c> means a legacy row sealed directly under the master DEK. Both are moved onto the
 /// chat key by <see cref="MigrateLegacyBatchAsync"/>.</para>
 /// </summary>
-public sealed class ChatAttachmentRepository(ChatDbConnectionFactory factory, ChatDataProtector protector)
+public sealed class ChatAttachmentRepository(ChatDbConnectionFactory factory, ChatDataProtector protector, Core.Interfaces.IUserRepository users)
     : ChatRepositoryBase(factory)
 {
     // Distinct from ChatMessageRepository's ContentAad and every other AAD tag in the codebase.
@@ -83,13 +83,14 @@ public sealed class ChatAttachmentRepository(ChatDbConnectionFactory factory, Ch
     /// different user — so the GET endpoint can enforce ownership with one lookup.</summary>
     public async Task<Models.ChatAttachment?> GetByIdForUserAsync(Guid id, int userId, SessionService session)
     {
+        var person = await ChatOwnership.PersonOfAsync(users, userId);
         using var conn = OpenConnection();
         var row = await conn.QuerySingleOrDefaultAsync<Models.ChatAttachment>(
             $@"SELECT {Cols} FROM chat_attachment a
                JOIN chat_message m ON m.id = a.message_id
                JOIN chat_conversation c ON c.id = m.conversation_id
-               WHERE a.id = @id AND c.user_id = @userId",
-            new { id, userId });
+               WHERE a.id = @id AND c.user_id = @userId AND c.person_id = @person",
+            new { id, userId, person });
         if (row != null)
             await DecryptInPlaceAsync([row]);
         return row;

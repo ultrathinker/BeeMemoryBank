@@ -34,6 +34,13 @@ public class DevicesModel(ApiClient api, IHttpClientFactory httpClientFactory, M
 
     public SharedDoorsStatusDto? SharedDoors { get; private set; }
 
+    /// <summary>Changes of other devices this node has failed to apply; the card is shown only while there are any.</summary>
+    public IReadOnlyList<QuarantinedChangeDto> QuarantinedChanges { get; private set; } = [];
+
+    /// <summary>The name of the device a change came from.</summary>
+    public string DeviceName(Guid nodeId) =>
+        Identity?.NodeId == nodeId ? "this device" : Whitelist.FirstOrDefault(e => e.NodeId == nodeId)?.DisplayName ?? "an unknown device";
+
     /// <summary>Devices a restore kept inactive until a superadmin confirms them (no anchor vouched for them).</summary>
     public List<RestoredPeerDto> RestoredPeers { get; private set; } = [];
 
@@ -130,7 +137,8 @@ public class DevicesModel(ApiClient api, IHttpClientFactory httpClientFactory, M
         var restored = Api.GetRestoredPeersAsync();
         var blind = Api.ListBlindNodesAsync();
         var sharedDoors = Quietly(Api.GetSharedDoorsStatusAsync());
-        await Task.WhenAll(network, identity, whitelist, users, restored, blind, sharedDoors);
+        var quarantined = Api.GetQuarantinedChangesAsync();
+        await Task.WhenAll(network, identity, whitelist, users, restored, blind, sharedDoors, quarantined);
 
         Network = network.Result;
         Identity = identity.Result;
@@ -138,6 +146,7 @@ public class DevicesModel(ApiClient api, IHttpClientFactory httpClientFactory, M
         Users = users.Result ?? [];
         RestoredPeers = restored.Result;
         SharedDoors = sharedDoors.Result;
+        QuarantinedChanges = quarantined.Result ?? [];
         var alarms = (blind.Result ?? []).ToDictionary(b => b.NodeId, b => (IReadOnlyCollection<string>)b.Alarms);
         var now = DateTime.UtcNow;
         Rows = (Network?.Peers ?? [])
@@ -154,6 +163,18 @@ public class DevicesModel(ApiClient api, IHttpClientFactory httpClientFactory, M
     }
 
     // ---- the rest ----------------------------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>Asks the other devices for a change this node could not apply.</summary>
+    public async Task<IActionResult> OnPostRetryChangeAsync(Guid eventId)
+    {
+        var result = await Api.RetryQuarantinedChangeAsync(eventId);
+        return result switch
+        {
+            { Outcome: "applied" or "held" or "already" } => Back(msg: result.Message),
+            not null => Back(err: result.Message),
+            null => Back(err: "Could not try again. Check the API connection."),
+        };
+    }
 
     public async Task<IActionResult> OnPostConfirmRestoredPeerAsync(Guid nodeId) =>
         await Api.ConfirmRestoredPeerAsync(nodeId)

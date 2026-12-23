@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Collections.Concurrent;
 using System.Data;
 using System.Security.Cryptography;
@@ -383,7 +384,7 @@ public sealed class SharedDoorsApplier(
             if (cur.PendingApply || cur.AppliedVersion > 0)
             {
                 using var conn = db.CreateConnection();
-                using var tx = conn.BeginTransaction();
+                using var tx = conn.BeginWriteTransaction();
                 await conn.ExecuteAsync(
                     @"INSERT INTO tbl_shared_doors_state (id, pending_apply, applied_version, applied_at, primary_person_id, last_error)
                       VALUES (1, 0, 0, NULL, NULL, NULL)
@@ -409,7 +410,7 @@ public sealed class SharedDoorsApplier(
 
         var invalidatedUserIds = new HashSet<int>();
         using (var conn = db.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
@@ -422,7 +423,7 @@ public sealed class SharedDoorsApplier(
                     await RemoveAccountInTxAsync(conn, tx, mirrorUser, takenNames).ConfigureAwait(false);
                     // Ensure no inactive replicated superadmin row remains if an agent history kept the row.
                     await conn.ExecuteAsync(
-                        "UPDATE tbl_user SET replicated = 0, role = @Role WHERE id = @Id",
+                        "UPDATE tbl_user SET replicated = 0, role = @Role, access_mode = 'listed' WHERE id = @Id",
                         new { Role = UserRoles.User, mirrorUser.Id }, tx).ConfigureAwait(false);
                     invalidatedUserIds.Add(mirrorUser.Id);
                 }
@@ -568,7 +569,7 @@ public sealed class SharedDoorsApplier(
 
         var now = DateTime.UtcNow;
         using (var conn = db.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
@@ -725,10 +726,10 @@ public sealed class SharedDoorsApplier(
                         var userId = await conn.ExecuteScalarAsync<int>(
                             @"INSERT INTO tbl_user
                                   (person_id, username, display_name, password_hash, role, key_slot_id,
-                                   password_hint, is_active, created_at, security_stamp, chat_access, replicated)
+                                   password_hint, is_active, created_at, security_stamp, chat_access, replicated, access_mode)
                               VALUES
                                   (@PersonId, @Username, @DisplayName, '', @Role, NULL,
-                                   @PasswordHint, 1, @CreatedAt, @Stamp, 1, 1);
+                                   @PasswordHint, 1, @CreatedAt, @Stamp, 1, 1, 'listed');
                               SELECT last_insert_rowid()",
                             new
                             {

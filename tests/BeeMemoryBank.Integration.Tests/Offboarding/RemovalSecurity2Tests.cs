@@ -67,6 +67,7 @@ public class RemovalSecurity2Tests
             await OffboardingStand.AnnounceAsync(stand.Shared!);
             await RemovalSecurityTests.ExchangeRetryingAsync(stand);
             foreach (var id in ids) await stand.Service().AdvanceAsync(id);
+            foreach (var id in ids) await stand.ConfirmServersAsync(id);
         }
     }
 
@@ -260,6 +261,7 @@ public class RemovalSecurity2Tests
     {
         var (stand, id, hold) = await DeviceRemovedByTheReviewAsync();
         await using var _ = stand;
+        await stand.ConfirmServersAsync(id);
         for (var round = 0; round < 12 && (await stand.ViewAsync(id)).Steps[4].State != "done"; round++)
         {
             if ((await stand.ViewAsync(id)).NeedsPassword) await stand.Service().ContinueAsync(id, OffboardingStand.AdminPassword, stand.AdminId);
@@ -281,8 +283,12 @@ public class RemovalSecurity2Tests
         await RemovalSecurityTests.SetMarkerAsync(stand.Accounts, hold, on: false);
         await stand.Service().AdvanceAsync(id);
 
-        (await stand.ViewAsync(id)).Open.Should().BeFalse(Dump(await stand.ViewAsync(id)));
         (await StatusOnAccountsAsync(stand, stand.SharedId)).Should().Be("R", "a device the review removed does not come back past the close");
+        // It holds the new master key: the key changes once more, then the process closes.
+        (await stand.ViewAsync(id)).Open.Should().BeTrue();
+        await stand.Service().AdvanceAsync(id);
+        await stand.Service().ContinueAsync(id, OffboardingStand.AdminPassword, stand.AdminId);
+        (await stand.ViewAsync(id)).Open.Should().BeFalse(Dump(await stand.ViewAsync(id)));
     }
 
     /// <summary>
@@ -308,6 +314,7 @@ public class RemovalSecurity2Tests
             await OffboardingStand.AnnounceAsync(stand.Shared!);
             await OffboardingStand.SyncAsync(stand.Shared!, stand.Accounts);
             await stand.Service().AdvanceAsync(id);
+            await stand.ConfirmServersAsync(id);
             await Task.Delay(100);
         }
         (await stand.ViewAsync(id)).Steps[4].State.Should().Be("done", Dump(await stand.ViewAsync(id)));

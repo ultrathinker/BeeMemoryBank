@@ -148,7 +148,8 @@ public class EventLogger(
             JsonSerializer.Serialize(payload), transaction: transaction);
     }
 
-    public async Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null)
+    public async Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null,
+        string? baseVersion = null, bool protectionReset = false)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -169,7 +170,9 @@ public class EventLogger(
             DekEpoch: identity.DekEpoch,
             Protected: article.Protected,
             ProtectionHint: article.ProtectionHint,
-            CiphertextSha256: await EnsureBlobAsync(body.Ciphertext, transaction)
+            CiphertextSha256: await EnsureBlobAsync(body.Ciphertext, transaction),
+            BaseVersion: baseVersion,
+            ProtectionReset: protectionReset ? true : null
         );
 
         await AppendEventAsync(identity, EventTypes.ArticleUpdate, article.Id, article.LamportTs,
@@ -439,19 +442,24 @@ public class EventLogger(
             JsonSerializer.Serialize(payload));
     }
 
-    public async Task LogHardDeleteAsync(string entityType, string entityIdentifier)
+    public async Task LogHardDeleteAsync(string entityType, string entityIdentifier, long lamportTs, IDbTransaction? transaction = null,
+        HardDeleteScope? scope = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
 
-        var lamportTs = clock.Tick();
         var payload = new HardDeleteEventPayload(
             EntityType: entityType,
             EntityIdentifier: entityIdentifier,
-            DeletedAt: DateTime.UtcNow);
+            DeletedAt: DateTime.UtcNow,
+            FolderPath: scope?.FolderPath,
+            FolderStatus: scope?.FolderStatus,
+            FolderIds: scope?.FolderIds,
+            ArticleIds: scope?.ArticleIds,
+            DeadFolders: scope?.DeadFolders);
 
         await AppendEventAsync(identity, EventTypes.HardDelete, null, lamportTs,
-            JsonSerializer.Serialize(payload), entityIdentifier);
+            JsonSerializer.Serialize(payload), entityIdentifier, transaction);
     }
 
     /// <param name="changedAt">
@@ -596,27 +604,8 @@ public class EventLogger(
             }
 
             var sigPayload = EventSignature.BuildPayload(written);
-            if (identity.Ed25519PrivateKeyV == 0)
-            {
-                // Legacy v=0 row (plaintext seed) — sign without needing master DEK.
-                written.Signature = NodeIdentityVault.SignWithIdentity(
-                    identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-                    identity.NodeId, Array.Empty<byte>(), sigPayload);
-            }
-            else
-            {
-                var masterDek = session.GetMasterDek();
-                try
-                {
-                    written.Signature = NodeIdentityVault.SignWithIdentity(
-                        identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-                        identity.NodeId, masterDek, sigPayload);
-                }
-                finally
-                {
-                    Array.Clear(masterDek);
-                }
-            }
+            written.Signature = await NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+                identity, nodeRepo, session.GetMasterDek, sigPayload);
 
             await eventLogRepo.AppendAsync(written, transaction, local);
             if (transaction == null)

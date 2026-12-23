@@ -339,13 +339,35 @@ public sealed class AdminNoSecondPageSourceTests
         model.Should().Contain("LegacyPageRedirectModel(").And.NotContain("OnPost").And.NotContain("OnGet", "the base class answers the GET, and no POST is served");
     }
 
+    // A form, a table, a field, a switch, a dialog, a button of the page's script (a button with no address).
+    private static readonly Regex Control = new(
+        @"<form|<table|<sl-input|<sl-switch|<sl-select|<sl-checkbox|<sl-textarea|<sl-dialog|<textarea|<select|<input|<sl-button(?![^>]*\bhref=)|<script",
+        RegexOptions.Compiled);
+
+    // A part of the model the page gives a name of its own: "Model.X is { } x", "foreach (var x in Model.X)".
+    private static readonly Regex ModelNames = new(@"Model\.\w+ is \{ \} (?<name>\w+)|foreach \(var (?<name>\w+) in Model\.", RegexOptions.Compiled);
+
+    /// <summary>Data the page shows: written as @Model.X, or through a name the page gave a part of its model and then writes.</summary>
+    private static bool ShowsItsData(string body) =>
+        body.Contains("@Model.", StringComparison.Ordinal)
+        || ModelNames.Matches(body).Any(m => Regex.IsMatch(body, $@"@{m.Groups["name"].Value}\b"));
+
+    private static bool WorksOnItself(string body) => Control.IsMatch(body) || ShowsItsData(body);
+
+    [Theory]
+    [InlineData("<p>Blind nodes are managed elsewhere.</p> <sl-button href=\"/BlindNodes\">Open</sl-button>", false)]
+    [InlineData("@if (Model.Report is { } report) { <p>There is a report.</p> <a href=\"/x\">Open it</a> }", false)]
+    [InlineData("@if (Model.Report is { } report) { <code>@report.Fingerprint</code> }", true)]
+    [InlineData("<ul>@foreach (var row in Model.Rows) { <li>@row.Name</li> }</ul>", true)]
+    [InlineData("<p>@Model.Count devices</p>", true)]
+    public void APageThatOnlyLeadsElsewhere_IsAStub_AndOneThatShowsItsDataIsNot(string body, bool works) =>
+        WorksOnItself(body).Should().Be(works);
+
     [Fact]
     public void EveryAdminPage_DoesSomethingOnItself_ItIsNotOnlyATextAndAButton()
     {
-        // The body of a page is what follows its About section. It must hold something that works on this page: a form, a table, a field, a switch, a dialog, a button of
-        // its script (a button with no address) or data the page shows (@Model.). A body that is only a link or a button with an address is the stub of the old Blind nodes /
-        // Connect / Hard Delete.
-        var working = new Regex(@"<form|<table|<sl-input|<sl-switch|<sl-select|<sl-checkbox|<sl-textarea|<sl-dialog|<textarea|<select|<input|<sl-button(?![^>]*\bhref=)|<script|@Model\.", RegexOptions.Compiled);
+        // The body of a page is what follows its About section. It must hold something that works on this page or data the page shows. A body that is
+        // only a link or a button with an address is the stub of the old Blind nodes / Connect / Hard Delete.
         // Lock Server is the one exception, decided by the owner: its button is /Lock, an action (it locks the node and signs out) and not a page of a function.
         string[] exempt = ["LockServer.cshtml"];
         var stubs = new List<string>();
@@ -357,7 +379,7 @@ public sealed class AdminNoSecondPageSourceTests
             var about = text.IndexOf("@section About", StringComparison.Ordinal);
             var close = about < 0 ? -1 : text.IndexOf("\n}", about, StringComparison.Ordinal);
             var body = close < 0 ? text : text[(close + 2)..];
-            if (!working.IsMatch(body)) stubs.Add(Path.GetFileName(file));
+            if (!WorksOnItself(body)) stubs.Add(Path.GetFileName(file));
         }
 
         stubs.Should().BeEmpty("these pages hold nothing that works on the page itself");

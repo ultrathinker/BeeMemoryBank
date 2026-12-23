@@ -90,9 +90,27 @@ public partial class ApiClient(HttpClient http)
         return resp.IsSuccessStatusCode;
     }
 
-    public async Task<LoginResult> LoginAsync(string username, string password)
+    /// <summary>What the sign-in page says when the node did not answer in time, or does not listen yet.</summary>
+    public const string NodeNotAnswering =
+        "The node has not answered yet. It may still be starting, or opening its database (after an update this takes a while). " +
+        "Sign in again in a minute. If this goes on, the node's log says what stopped it.";
+
+    /// <param name="wait">How long to wait for the answer; null waits as long as any call does. The node goes on with the sign-in
+    /// (the opening of its database) when this side stops waiting.</param>
+    public async Task<LoginResult> LoginAsync(string username, string password, TimeSpan? wait = null)
     {
-        var resp = await http.PostAsync("/api/session/login", Body(new { username, password }));
+        using var patience = new CancellationTokenSource(wait ?? Timeout.InfiniteTimeSpan);
+        HttpResponseMessage resp;
+        try
+        {
+            resp = await http.PostAsync("/api/session/login", Body(new { username, password }), patience.Token);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            // It counts as an attempt: the node goes on checking a password nobody waits for any more, so a try given back here would be
+            // a guess for free on a slow node.
+            return new LoginResult(false, NodeNotAnswering, false, null, null, null, null, null, null);
+        }
         if (!resp.IsSuccessStatusCode)
         {
             var body = await resp.Content.ReadAsStringAsync();
@@ -115,7 +133,8 @@ public partial class ApiClient(HttpClient http)
             // rolling restart — an Api that predates ErrorCodes sends no code at all.
             var isLocked = resp.StatusCode == System.Net.HttpStatusCode.Forbidden
                 && (code == "session_locked" || (code == null && error.Contains("locked")));
-            return new LoginResult(false, error, isLocked, null, null, null, null, null, null);
+            var isBusy = resp.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable && code == "vault_busy";
+            return new LoginResult(false, error, isLocked, null, null, null, null, null, null, isBusy);
         }
         var result = await resp.Content.ReadFromJsonAsync<LoginResponse>(JsonOpts);
         return new LoginResult(true, null, false, result!.Username, result.DisplayName, result.Role, result.UserId.ToString(), result.MigratedSyntheticUsername, result.SecurityStamp);

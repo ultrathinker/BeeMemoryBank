@@ -1,0 +1,4 @@
+Test run for /work/Sample.Tests/bin/Debug/net10.0/Sample.Tests.dll (.NETCoreApp,Version=v10.0)
+Results File: /work/TestResults/run.trx
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 100 ms - Sample.Tests.dll (net10.0)

@@ -62,7 +62,7 @@ public class EmbeddingVectorCacheInvalidationTests : TestFixture
         var rebuildsBefore = VectorCache.RebuildCount;
 
         // An ordinary text edit through the exact path a user/agent save takes. This changes the
-        // body, flags EmbeddingPending for later reprocessing, but must never touch
+        // body, leaves the vectors behind for later reprocessing, but must never touch
         // embedding_projection -- ArticleService.UpdateAsync writes back the SAME projection bytes
         // that were already stored (see its own comment).
         await ArticleService.UpdateAsync(article.Id, plaintext: "edited content, not yet re-embedded");

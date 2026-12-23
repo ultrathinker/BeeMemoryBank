@@ -60,7 +60,7 @@ public class RoleServiceTests : TestFixture
         => UserRepo.CreateAsync(new User
         {
             Username = username, DisplayName = username, PasswordHash = "x",
-            Role = role, CreatedAt = DateTime.UtcNow
+            Role = role, AccessMode = AccessModes.All, CreatedAt = DateTime.UtcNow
         });
 
     // ---- naming -----------------------------------------------------------------------

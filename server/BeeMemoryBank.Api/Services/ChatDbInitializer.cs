@@ -55,6 +55,15 @@ public sealed class ChatDbInitializer
             "ALTER TABLE chat_settings ADD COLUMN default_image_gen_model_id TEXT");
         await EnsureColumnAsync(conn, "chat_settings", "chat_globally_enabled",
             "ALTER TABLE chat_settings ADD COLUMN chat_globally_enabled INTEGER NOT NULL DEFAULT 1");
+        // Whose a row is, beside the account id: a restore of the vault database gives account ids again, a person id stays the person's
+        // (ChatOwnership). NULL = written by an older version; the next start gives it the person the id names then.
+        await EnsureColumnAsync(conn, "chat_conversation", "person_id",
+            "ALTER TABLE chat_conversation ADD COLUMN person_id TEXT");
+        await EnsureColumnAsync(conn, "chat_user_settings", "person_id",
+            "ALTER TABLE chat_user_settings ADD COLUMN person_id TEXT");
+        // Who approved a provider, as a person: account numbers start again after a restore.
+        await EnsureColumnAsync(conn, "chat_provider", "approved_by_person",
+            "ALTER TABLE chat_provider ADD COLUMN approved_by_person TEXT");
         // Homepage pinned chat: at most ONE conversation per user carries this flag (enforced
         // at the application layer by ChatConversationRepository.SetHomePinnedAsync's single
         // atomic UPDATE — chat.db has no index-based invariants, matching chat_settings).

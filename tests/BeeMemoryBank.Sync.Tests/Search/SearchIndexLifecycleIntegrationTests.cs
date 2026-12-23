@@ -71,8 +71,7 @@ public class SearchIndexLifecycleIntegrationTests : IAsyncLifetime
         await node1.Processor.ProcessPendingAsync(CancellationToken.None);
         node1.Builder.SealCount.Should().BeGreaterThan(0, "test setup must force a real seal+persist, not just a hot-buffer add");
 
-        var freshArticle = await node1.ArticleRepo.GetByIdAsync(article.Id);
-        freshArticle!.IndexPending.Should().BeFalse("PendingIndexProcessor must have cleared it after indexing");
+        (await IndexPendingAsync(node1, article.Id)).Should().BeFalse("PendingIndexProcessor must have recorded it after indexing");
 
         // Simulate a full process restart: brand-new object graph, same DB file + segments dir.
         var node2 = await CreateNode(initialize: false);
@@ -125,9 +124,10 @@ public class SearchIndexLifecycleIntegrationTests : IAsyncLifetime
         node1.Builder.Lookup(Stem("uniqueterm")).Should().BeEmpty();
 
         var node2 = await CreateNode(initialize: false);
-        await node2.Processor.ProcessPendingAsync(CancellationToken.None);
+        await node2.Lifecycle.EnsureWarmStartedAsync(CancellationToken.None);
 
         node2.Builder.Lookup(Stem("uniqueterm")).Should().BeEmpty("the durable delete-tombstone must survive the restart");
+        (await IndexPendingAsync(node2, article.Id)).Should().BeTrue("an active article whose document is not in the loaded index is waiting");
     }
 
     // ── Corrupted segment triggers full rebuild ─────────────────────────
@@ -163,17 +163,15 @@ public class SearchIndexLifecycleIntegrationTests : IAsyncLifetime
         (await node2.ManifestRepo.GetAllManifestsAsync()).Should().BeEmpty("the full-rebuild path must clear the manifest rather than leave a half-trustworthy state");
         node2.Builder.SealedSegmentCount.Should().Be(0, "nothing should have been adopted from a manifest that included a corrupted segment");
 
-        var reloadedArticle1 = await node2.ArticleRepo.GetByIdAsync(article1.Id);
-        var reloadedArticle2 = await node2.ArticleRepo.GetByIdAsync(article2.Id);
-        reloadedArticle1!.IndexPending.Should().BeTrue("full rebuild re-flags EVERY active article, including ones with no connection to the corrupted segment");
-        reloadedArticle2!.IndexPending.Should().BeTrue();
+        (await IndexPendingAsync(node2, article1.Id)).Should().BeTrue("a full rebuild makes EVERY active article wait again, including ones with no connection to the corrupted segment");
+        (await IndexPendingAsync(node2, article2.Id)).Should().BeTrue();
 
         // The full processor cycle (warm-start already resolved to "rebuild" above, so this call's
         // own EnsureWarmStartedAsync is a no-op) must also never crash, and self-heals by
         // reindexing the now-re-flagged articles from scratch.
         Func<Task> fullCycle = () => node2.Processor.ProcessPendingAsync(CancellationToken.None);
         await fullCycle.Should().NotThrowAsync();
-        (await node2.ArticleRepo.GetByIdAsync(article1.Id))!.IndexPending.Should().BeFalse("the processor must have reindexed the re-flagged article from scratch");
+        (await IndexPendingAsync(node2, article1.Id)).Should().BeFalse("the processor must have reindexed the waiting article from scratch");
     }
 
     /// <summary>
@@ -234,26 +232,14 @@ public class SearchIndexLifecycleIntegrationTests : IAsyncLifetime
         node2.Builder.Lookup(Stem("secretterm")).Should().BeEmpty("a rebuild re-indexes neither a protected article nor anything else it does not index, so only dropping the in-memory index removes its terms");
         node2.Builder.Lookup(Stem("gonefterm")).Should().BeEmpty("nor a deleted article's");
 
-        var reloadedProtected = await node2.ArticleRepo.GetByIdAsync(protectedArticle.Id);
-        reloadedProtected!.IndexPending.Should().BeTrue("the rebuild re-flags it, but the processor will skip it for being protected and clear the flag again -- it is never coming back");
+        (await IndexPendingAsync(node2, protectedArticle.Id)).Should().BeFalse("a protected article is never waiting to be indexed -- it is never coming back");
         (await IndexPendingAsync(node2, deletedArticle.Id)).Should().BeFalse(
-            "a deleted article is not re-flagged at all -- the rebuild re-flags only active ones -- so nothing but dropping the in-memory index takes it out of the index");
+            "a deleted article is not waiting either, so nothing but dropping the in-memory index takes it out of the index");
     }
 
-    /// <summary>
-    /// One article's <c>index_pending</c> flag, read straight from the table: a soft-deleted article
-    /// is not returned by <see cref="IArticleRepository.GetByIdAsync"/>, and its flag is exactly what
-    /// this test has to look at.
-    /// </summary>
-    private static async Task<bool> IndexPendingAsync(TestNode node, Guid articleId)
-    {
-        using var conn = node.Factory.CreateConnection();
-        // The id goes in as a Guid, as every other statement binds it (SQLite compares TEXT
-        // case-sensitively, so the string form would miss the row).
-        long pending = await Dapper.SqlMapper.ExecuteScalarAsync<long>(
-            conn, "SELECT index_pending FROM tbl_article WHERE id = @id", new { id = articleId });
-        return pending == 1;
-    }
+    /// <summary>Whether the index of this "process" is behind on one article.</summary>
+    private static async Task<bool> IndexPendingAsync(TestNode node, Guid articleId) =>
+        (await node.ArticleRepo.GetIndexPendingIdsUnscopedAsync(node.Builder.Generation, 10_000)).Contains(articleId);
 
     /// <summary>
     /// Persists one real, validly-encrypted segment whose <b>decrypted payload</b> claims an inner
@@ -371,7 +357,7 @@ public class SearchIndexLifecycleIntegrationTests : IAsyncLifetime
 
         // The assertion that matters most: warm-start must have actually adopted the persisted
         // segment(s), NOT fallen back to TriggerFullRebuildAsync. A full rebuild would (a) clear the
-        // manifest entirely and (b) re-flag every article as index_pending -- both checked directly
+        // manifest entirely and (b) make every article wait to be indexed again -- both checked directly
         // rather than inferred, so a regression here fails loudly instead of coincidentally passing
         // the Lookup checks below via a fast reindex the test's low seal threshold would happily mask.
         (await node2.ManifestRepo.GetAllManifestsAsync()).Should().NotBeEmpty(
@@ -379,9 +365,8 @@ public class SearchIndexLifecycleIntegrationTests : IAsyncLifetime
 
         foreach (Article article in articles)
         {
-            Article? reloaded = await node2.ArticleRepo.GetByIdAsync(article.Id);
-            reloaded!.IndexPending.Should().BeFalse(
-                "a full rebuild re-flags EVERY active article as index_pending -- if any of these is still true, warm-start fell back to rebuilding instead of adopting the merged segment");
+            (await IndexPendingAsync(node2, article.Id)).Should().BeFalse(
+                "a full rebuild makes EVERY active article wait again -- if any of these is waiting, warm-start fell back to rebuilding instead of adopting the merged segment");
         }
 
         // Every article's CURRENT content must still be findable, purely from warm-start adoption --

@@ -227,6 +227,30 @@ public sealed class RekeyRowResealTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task WhatTheSearchSideWasBuiltFrom_IsClearedInTheCopy()
+    {
+        using (var live = Db.CreateConnection())
+        {
+            await live.ExecuteAsync(
+                @"INSERT INTO tbl_search_state (article_id, indexed_lamport, embedded_lamport)
+                  SELECT id, lamport_ts, lamport_ts FROM tbl_article WHERE true
+                  ON CONFLICT(article_id) DO UPDATE SET embedded_lamport = excluded.embedded_lamport");
+            await live.ExecuteAsync(
+                @"INSERT OR IGNORE INTO tbl_node_data_key (key_name, wrapped_key, iv, created_at)
+                  VALUES (@name, zeroblob(48), zeroblob(12), 'now')", new { name = ISearchStateRepository.FingerprintKeyName });
+        }
+        var ctx = await CopyAsync();
+        using var keys = ctx.Keys;
+        (await ctx.Main.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM tbl_search_state")).Should().BeGreaterThan(0, "test setup");
+
+        await RunStepsAsync(ctx);
+
+        (await ctx.Main.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM tbl_search_state")).Should().Be(0);
+        (await ctx.Main.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM tbl_node_data_key WHERE key_name = @name",
+            new { name = ISearchStateRepository.FingerprintKeyName })).Should().Be(0);
+    }
+
+    [Fact]
     public async Task NoOldCiphertext_IsLeftInTheCopy()
     {
         List<byte[]> oldCiphertexts;

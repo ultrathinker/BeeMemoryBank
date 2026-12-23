@@ -146,7 +146,7 @@ public class RemovalWiringTests
         {
             var eventId = await conn.ExecuteScalarAsync<string>("SELECT event_id FROM tbl_event WHERE event_type = @t AND node_id = @n COLLATE NOCASE",
                 new { t = EventTypes.NodeRekeyRequest, n = stand.SharedId.ToString("D") });
-            forged = (await scope.ServiceProvider.GetRequiredService<IEventLogRepository>().GetByIdAsync(eventId))!;
+            forged = (await scope.ServiceProvider.GetRequiredService<IEventLogRepository>().GetByIdAsync(Guid.Parse(eventId)))!;
         }
         var before = await FingerprintAsync(stand.Accounts);
         using (var scope = stand.Accounts.Services.CreateScope())
@@ -423,6 +423,7 @@ public class RemovalWiringTests
         await using var stand = await SharedDoorsStandAsync();
         var adminHere = await OnAsync(stand.Shared!, async sp => (await sp.GetRequiredService<IUserRepository>().GetByUsernameAsync("admin"))!);
         adminHere.Replicated.Should().BeTrue("the shared node holds the accounts node's list: " + await DoorsDiagnosticsAsync(stand));
+        adminHere.PasswordSetAt.Should().BeNull("a mirrored account carries no time of its own");
 
         var id = await stand.StartRemovalAsync();
         await stand.Service().AdvanceAsync(id);
@@ -436,6 +437,8 @@ public class RemovalWiringTests
             .Should().Be(stand.SharedId, "the take-over made this node the accounts node");
         (await OnAsync(stand.Shared!, async sp => (await sp.GetRequiredService<IUserRepository>().GetByIdAsync(adminHere.Id))!.Replicated))
             .Should().BeFalse("the administrator's mirror became an account of their own here");
+        (await OnAsync(stand.Shared!, async sp => (await sp.GetRequiredService<IUserRepository>().GetByIdAsync(adminHere.Id))!.PasswordSetAt))
+            .Should().NotBeNull("it was given the password the take-over proved, just now");
         (await LoginAsync(stand.Shared!, "admin", OffboardingStand.AdminPassword)).Should().Be(HttpStatusCode.OK);
 
         for (var round = 0; round < 6 && (await stand.ViewAsync(id, stand.Shared)).Open; round++)

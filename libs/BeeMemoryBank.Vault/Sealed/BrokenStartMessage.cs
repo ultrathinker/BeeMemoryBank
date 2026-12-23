@@ -12,7 +12,7 @@ public sealed record BrokenStart(string Reason, IReadOnlyList<string> Files, str
 {
     /// <summary>The refusal for a diagnosis that is Broken. Null for Plain and Sealed.</summary>
     public static BrokenStart? From(VaultStoreDiagnosis diagnosis) =>
-        diagnosis.Mode == VaultStoreMode.Broken ? Describe(diagnosis.Reason ?? "unknown", diagnosis.Files) : null;
+        diagnosis.Mode == VaultStoreMode.Broken ? Describe(diagnosis.Reason ?? "unknown", diagnosis.Files, diagnosis.Detail) : null;
 
     /// <summary>The refusal the seal resolver reported (a leftover it could not place safely).</summary>
     public static BrokenStart From(SealStartRefusal refusal) => new(refusal.Code, refusal.Files, refusal.Message);
@@ -27,7 +27,7 @@ public sealed record BrokenStart(string Reason, IReadOnlyList<string> Files, str
         return From(VaultStoreFiles.Diagnose(dataPath));
     }
 
-    public static BrokenStart Describe(string reason, IReadOnlyList<string> files)
+    public static BrokenStart Describe(string reason, IReadOnlyList<string> files, string? detail = null)
     {
         var names = files.Count == 0 ? "the files of the database" : string.Join(", ", files);
         var untouched = " Nothing was opened, created, changed or deleted.";
@@ -37,6 +37,9 @@ public sealed record BrokenStart(string Reason, IReadOnlyList<string> Files, str
                 "This node's database is encrypted, but " + names + " hold unencrypted data of this node, and a stolen disk would show it. "
                 + "Move the file out of the data folder (keep it elsewhere if you need its content), or restore the data directory from one backup set "
                 + "(docs/sealed-database.md, \"Restore a backup set\"), then start the node again." + untouched,
+            VaultStoreFiles.UnavailableReason =>
+                "The database file " + names + " is busy or unavailable" + (detail is null ? "" : " (" + detail + ")")
+                + ", so it cannot be told whether it is encrypted. Close the program that uses it and start again." + untouched,
             "companion_unreadable" =>
                 "This node's database is encrypted, but " + names + " cannot be read, so it cannot be checked for unencrypted data. "
                 + "Close the program that holds the file and start the node again." + untouched,

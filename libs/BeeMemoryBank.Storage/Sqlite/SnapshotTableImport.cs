@@ -1,3 +1,5 @@
+using System.Text.Json;
+using BeeMemoryBank.Core.Models;
 using Microsoft.Data.Sqlite;
 
 namespace BeeMemoryBank.Storage.Sqlite;
@@ -20,15 +22,66 @@ namespace BeeMemoryBank.Storage.Sqlite;
 public static class SnapshotTableImport
 {
     /// <summary>
-    /// Columns that only mean something on the node that wrote them and must never travel in a
-    /// snapshot. tbl_media.uploaded_by holds a LOCAL owner key ("u{userId}"): user ids are per-node,
-    /// so on the importing node the same key can name a different person, who would then pass the
-    /// uploader check for someone else's unlinked file. Left to the live default (NULL) instead.
+    /// Columns of replicated tables that only mean something on the node that wrote them and must never travel in a
+    /// snapshot; the importing node keeps the live default. <c>docs/replicated-columns.golden.txt</c> lists every column of
+    /// those tables as replicated or local, and a test compares it with this list and the schema.
+    ///
+    /// <para>tbl_media.uploaded_by holds a LOCAL owner key ("u{userId}"): user ids are per-node, so on the importing node
+    /// the same key can name a different person, who would then pass the uploader check for someone else's unlinked
+    /// file. The one value that does travel is the mark of an attachment waiting for its article
+    /// (<see cref="Media.AwaitingPrefix"/>), which names an article: see <see cref="CopyTable"/>.</para>
+    ///
+    /// <para>tbl_article.index_pending and embedding_pending are the search flags of releases before
+    /// <c>tbl_search_state</c>: what another node indexed or embedded says nothing about this one.</para>
+    ///
+    /// <para>tbl_media.received_at is when this node got the row; the importing node's trigger sets its own.</para>
+    ///
+    /// <para>tbl_article.changed_at is when this node saw the article change (the importing node's trigger sets its own);
+    /// history_checked says this node has checked the article's earlier texts.</para>
     /// </summary>
-    private static readonly Dictionary<string, HashSet<string>> NodeLocalColumns = new(StringComparer.OrdinalIgnoreCase)
+    public static IReadOnlyDictionary<string, IReadOnlySet<string>> NodeLocalColumns { get; } =
+        new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["tbl_article"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "index_pending", "embedding_pending", "changed_at", "history_checked" },
+            ["tbl_media"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "uploaded_by", "received_at" },
+            ["tbl_node_key_history"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "reason" },
+        };
+
+    /// <summary>
+    /// What a join snapshot carries beside the replicated tables, so that the joiner knows what its data already reflects:
+    /// the purge trace, the replay shield of a restore, the events whose effect the data holds, and the attachment links that
+    /// wait for their attachment or were refused.
+    /// </summary>
+    public static readonly string[] JoinState =
+        ["tbl_hard_delete_audit", "tbl_restore_replay_shield", "tbl_sync_covered_event", "tbl_media_waiting_link"];
+
+    /// <summary>
+    /// Takes over the join state of a snapshot: <see cref="JoinState"/>, and the host's pull positions from the signed
+    /// manifest, as positions this node has not pulled from itself. A snapshot of an older host has none of it.
+    /// </summary>
+    public static void ImportJoinState(SqliteConnection conn, SqliteTransaction? tx, JsonElement manifest)
     {
-        ["tbl_media"] = new(StringComparer.OrdinalIgnoreCase) { "uploaded_by" },
-    };
+        foreach (var table in JoinState)
+            if (SnapshotHasTable(conn, tx, table))
+                CopyTable(conn, tx, table, orIgnore: true);
+
+        if (!manifest.TryGetProperty("positions", out var positions) || positions.ValueKind != JsonValueKind.Array) return;
+        foreach (var position in positions.EnumerateArray())
+        {
+            var node = position.GetProperty("node").GetGuid();
+            var sequence = position.GetProperty("sequence").GetInt64();
+            if (node == Guid.Empty || sequence < 0)
+                throw new InvalidOperationException("Snapshot manifest holds a pull position that cannot be one.");
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"INSERT OR IGNORE INTO tbl_sync_position (remote_node_id, last_sequence_num, updated_at)
+                                VALUES (@node, @sequence, @never)";
+            cmd.Parameters.AddWithValue("node", node);
+            cmd.Parameters.AddWithValue("sequence", sequence);
+            cmd.Parameters.AddWithValue("never", SyncPosition.NeverPulled);
+            cmd.ExecuteNonQuery();
+        }
+    }
 
     /// <summary>Whether <c>snap</c> has a table of this name.</summary>
     public static bool SnapshotHasTable(SqliteConnection conn, SqliteTransaction? tx, string table)
@@ -45,6 +98,10 @@ public static class SnapshotTableImport
     /// the two schemas share. Columns only the live table has are left to their defaults (NULL);
     /// columns only the snapshot has are dropped. Returns the shared column list so callers can
     /// react to what was actually copied.
+    ///
+    /// <para>A row of tbl_media that waits for its article keeps its mark, so the article still finds it here, and its wait
+    /// starts again: this node has not had its own chance to receive the article before the orphan cleanup counts it
+    /// out. Once the article or the row is imported, what has both is linked, in the same transaction.</para>
     /// </summary>
     public static IReadOnlyList<string> CopyTable(SqliteConnection conn, SqliteTransaction? tx, string table, bool orIgnore)
     {
@@ -56,12 +113,38 @@ public static class SnapshotTableImport
         if (shared.Count == 0)
             throw new InvalidOperationException($"Snapshot table [{table}] shares no columns with the local schema.");
 
-        var cols = string.Join(", ", shared.Select(c => $"[{c}]"));
+        var into = shared.Select(c => $"[{c}]").ToList();
+        var from = into.ToList();
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = $"INSERT {(orIgnore ? "OR IGNORE " : "")}INTO [{table}] ({cols}) SELECT {cols} FROM snap.[{table}]";
+        if (table.Equals("tbl_media", StringComparison.OrdinalIgnoreCase) && live.Contains("uploaded_by") && snap.Contains("uploaded_by"))
+        {
+            var waiting = $"[uploaded_by] LIKE '{Media.AwaitingPrefix}%'";
+            var createdAt = shared.FindIndex(c => c.Equals("created_at", StringComparison.OrdinalIgnoreCase));
+            if (createdAt >= 0)
+            {
+                from[createdAt] = $"CASE WHEN {waiting} THEN @now ELSE [created_at] END";
+                // Bound as a DateTime, like every other writer of this column: the orphan cleanup compares the text.
+                cmd.Parameters.AddWithValue("now", DateTime.UtcNow);
+            }
+            into.Add("[uploaded_by]");
+            from.Add($"CASE WHEN {waiting} THEN [uploaded_by] END");
+        }
+        cmd.CommandText = $"INSERT {(orIgnore ? "OR IGNORE " : "")}INTO [{table}] ({string.Join(", ", into)}) "
+            + $"SELECT {string.Join(", ", from)} FROM snap.[{table}]";
         cmd.ExecuteNonQuery();
+        // Either table can bring the second half: the waiting row, or the article it waits for.
+        if (table.Equals("tbl_media", StringComparison.OrdinalIgnoreCase) || table.Equals("tbl_article", StringComparison.OrdinalIgnoreCase))
+            AttachWaitingMedia(conn, tx);
         return shared;
+    }
+
+    private static void AttachWaitingMedia(SqliteConnection conn, SqliteTransaction? tx)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = WaitingAttachments.AttachSql;
+        cmd.ExecuteNonQuery();
     }
 
     /// <summary>

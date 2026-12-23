@@ -35,60 +35,77 @@ public class AuditLogPruningHostedService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await Task.Delay(InitialDelay, stoppingToken);
-
-        using var timer = new PeriodicTimer(ScanInterval);
-
-        do
+        var outerFailures = 0;
+        while (!stoppingToken.IsCancellationRequested)
         {
-            // A sealed node with a closed database has no audit table to prune (docs/design/step-b-spec.md 5.5).
-            await _scopeFactory.WaitUsableAsync(stoppingToken);
-
             try
             {
-                var retention = RetentionDays;
-                if (retention == 0)
-                {
-                    _logger.LogInformation("Audit log pruning: disabled via BMB_AUDIT_RETENTION_DAYS=0");
-                    continue;
-                }
+            await Task.Delay(InitialDelay, stoppingToken);
 
-                // Skip pruning while the node is locked. Without this, a node sitting locked for
-                // >91 days could have its still-relevant pre-lock audit trail silently deleted
-                // by a timer fire with no operator present to react.
-                if (!_session.IsUnlocked)
-                {
-                    _logger.LogInformation("Audit log pruning: skipped (session locked).");
-                    continue;
-                }
+            using var timer = new PeriodicTimer(ScanInterval);
 
-                using var scope = _scopeFactory.CreateScope();
-                var repo = scope.ServiceProvider.GetRequiredService<IAuditLogRepository>();
-                var cutoff = DateTime.UtcNow.AddDays(-retention);
-                var deleted = await repo.DeleteOlderThanAsync(cutoff, stoppingToken);
-
-                // Meta-audit: write a row INTO tbl_audit_log itself so the deletion leaves an
-                // in-DB trail. Without this, an attacker whose footprint is >retention days old
-                // has their audit rows silently scrubbed by the system.
-                if (deleted > 0)
-                {
-                    await repo.LogAsync("system", "audit_log", "prune", "system",
-                        $"deleted={deleted} cutoff={cutoff:O} retentionDays={retention}");
-                    _logger.LogInformation("Audit log pruning: deleted {Count} rows older than {Date}", deleted, cutoff.ToString("yyyy-MM-dd"));
-                }
-                else
-                {
-                    _logger.LogInformation("Audit log pruning: no rows to prune");
-                }
-            }
-            catch (VaultSealedException)
+            do
             {
-                _logger.LogDebug("Audit log pruning stopped: the database was closed.");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogError(ex, "Audit log pruning failed");
-            }
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+                // A sealed node with a closed database has no audit table to prune (docs/design/step-b-spec.md 5.5).
+                await _scopeFactory.WaitUsableAsync(stoppingToken);
+
+                try
+                {
+                    var retention = RetentionDays;
+                    if (retention == 0)
+                    {
+                        _logger.LogInformation("Audit log pruning: disabled via BMB_AUDIT_RETENTION_DAYS=0");
+                        continue;
+                    }
+
+                    // Skip pruning while the node is locked. Without this, a node sitting locked for
+                    // >91 days could have its still-relevant pre-lock audit trail silently deleted
+                    // by a timer fire with no operator present to react.
+                    if (!_session.IsUnlocked)
+                    {
+                        _logger.LogInformation("Audit log pruning: skipped (session locked).");
+                        continue;
+                    }
+
+                    using var scope = _scopeFactory.CreateScope();
+                    var repo = scope.ServiceProvider.GetRequiredService<IAuditLogRepository>();
+                    var cutoff = DateTime.UtcNow.AddDays(-retention);
+                    var deleted = await repo.DeleteOlderThanAsync(cutoff, stoppingToken);
+
+                    // Meta-audit: write a row INTO tbl_audit_log itself so the deletion leaves an
+                    // in-DB trail. Without this, an attacker whose footprint is >retention days old
+                    // has their audit rows silently scrubbed by the system.
+                    if (deleted > 0)
+                    {
+                        await repo.LogAsync("system", "audit_log", "prune", "system",
+                            $"deleted={deleted} cutoff={cutoff:O} retentionDays={retention}");
+                        _logger.LogInformation("Audit log pruning: deleted {Count} rows older than {Date}", deleted, cutoff.ToString("yyyy-MM-dd"));
+                    }
+                    else
+                    {
+                        _logger.LogInformation("Audit log pruning: no rows to prune");
+                    }
+                }
+                catch (VaultSealedException)
+                {
+                    _logger.LogDebug("Audit log pruning stopped: the database was closed.");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogError(ex, "Audit log pruning failed");
+                }
+                outerFailures = 0;
+            } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            break;
+        }
+        catch (Exception ex)
+        {
+            if (!await BackgroundLoopGuard.DelayAfterFaultAsync(_logger, nameof(AuditLogPruningHostedService), ex, ++outerFailures, stoppingToken))
+                break;
+        }
+        }
     }
 }

@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeeMemoryBank.Api.Services;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Tests.Shared;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -98,6 +99,55 @@ public class SnapshotRoundTripTests : IAsyncLifetime
             "the refusal happens before anything on disk is replaced");
     }
 
+    // A local restore keeps the database file as it was, so a waiting attachment comes back with the day it was received.
+    [Fact]
+    public async Task AnAttachmentThatWaitsForItsArticle_GetsItsWaitAgainAfterALocalRestore()
+    {
+        var mark = BeeMemoryBank.Core.Models.Media.AwaitingByCreate(Guid.NewGuid());
+        var factory = _factory.Services.GetRequiredService<DbConnectionFactory>();
+        var media = new BeeMemoryBank.Core.Models.Media
+        {
+            Id = Guid.NewGuid(), FileName = "a.png", ContentType = "image/png", FileSize = 3, EncryptedDek = [1], DekIV = [2], IV = [3],
+            Status = "A", LamportTs = 1, UploadedBy = mark, CreatedAt = DateTime.UtcNow.AddDays(-2),
+        };
+        await new MediaRepository(factory, new CallerScopeHolder()).CreateAsync(media);
+        using (var conn = factory.CreateConnection())
+            await conn.ExecuteAsync("UPDATE tbl_media SET received_at = @at WHERE id = @id",
+                new { at = DateTime.UtcNow.AddDays(-2).ToString("yyyy-MM-dd HH:mm:ss"), id = media.Id });
+        var fileName = await CreateSnapshotThroughTheApiAsync();
+
+        var restore = await RestoreAsync(fileName);
+        restore.StatusCode.Should().Be(HttpStatusCode.OK, await restore.Content.ReadAsStringAsync());
+        (await UnlockAsync()).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var restored = new MediaRepository(factory, new CallerScopeHolder());
+        (await restored.GetOrphanedOlderThanAsync(DateTime.UtcNow.AddHours(-23))).Should().BeEmpty();
+        (await restored.GetByIdAsync(media.Id))!.UploadedBy.Should().Be(mark);
+    }
+
+    [Fact]
+    public async Task AnAttachmentWhoseArticleTheBackupHas_IsLinkedByALocalRestore()
+    {
+        await CreateArticleAsync("with-a-waiting-attachment");
+        var factory = _factory.Services.GetRequiredService<DbConnectionFactory>();
+        Guid article;
+        using (var conn = factory.CreateConnection())
+            article = Guid.Parse(await conn.QuerySingleAsync<string>("SELECT id FROM tbl_article WHERE title = 'with-a-waiting-attachment'"));
+        var media = new BeeMemoryBank.Core.Models.Media
+        {
+            Id = Guid.NewGuid(), FileName = "a.png", ContentType = "image/png", FileSize = 3, EncryptedDek = [1], DekIV = [2], IV = [3],
+            Status = "A", LamportTs = 1, UploadedBy = BeeMemoryBank.Core.Models.Media.AwaitingByCreate(article), CreatedAt = DateTime.UtcNow,
+        };
+        await new MediaRepository(factory, new CallerScopeHolder()).CreateAsync(media);
+        var fileName = await CreateSnapshotThroughTheApiAsync();
+
+        var restore = await RestoreAsync(fileName);
+        restore.StatusCode.Should().Be(HttpStatusCode.OK, await restore.Content.ReadAsStringAsync());
+        (await UnlockAsync()).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await new MediaRepository(factory, new CallerScopeHolder()).GetByIdAsync(media.Id))!.ArticleId.Should().Be(article);
+    }
+
     // ---- BMB-314: backups across the squash ----------------------------------------------------------------------------------------
 
     /// <summary>Gives the live database the ledger a node of an older release has (the rows of the old chain, as many as asked).</summary>
@@ -129,15 +179,7 @@ public class SnapshotRoundTripTests : IAsyncLifetime
         await new MigrationRunner(factory).RunMigrationsAsync();
         using (var conn = factory.CreateConnection())
             (await conn.QueryAsync<(int, string)>("SELECT version, filename FROM tbl_migration")).Should().Equal(
-                [(MigrationRunner.BaselineVersion, MigrationRunner.BaselineResourceName), (41, "BeeMemoryBank.Storage.Migrations.041_blind_invite.sql"),
-                    (42, "BeeMemoryBank.Storage.Migrations.042_blind_invite_server.sql"),
-                    (43, "BeeMemoryBank.Storage.Migrations.043_password_hint.sql"), (44, "BeeMemoryBank.Storage.Migrations.044_peer_channels.sql"),
-                (45, "BeeMemoryBank.Storage.Migrations.045_whitelist_concern_versions.sql"),
-                (46, "BeeMemoryBank.Storage.Migrations.046_sealed_doors.sql"),
-                (47, "BeeMemoryBank.Storage.Migrations.047_ownership_and_node_state.sql"),
-                (49, "BeeMemoryBank.Storage.Migrations.049_node_key_history.sql"),
-                (50, "BeeMemoryBank.Storage.Migrations.050_shared_doors.sql"),
-                (51, "BeeMemoryBank.Storage.Migrations.051_offboarding.sql")],
+                ExpectedMigrations.LedgerRows,
                 "the restored 2.6.1 ledger became the baseline's, and the migrations after it ran");
         var titles = await ListArticleTitlesAsync();
         titles.Should().Contain("in-the-261-backup").And.NotContain("written-after-the-backup");

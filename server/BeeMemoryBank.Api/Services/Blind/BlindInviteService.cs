@@ -783,6 +783,14 @@ public sealed class BlindInviteService(
             await UndoAsync(sp, row, BlindInviteRowState.Refused, "the stored device key is damaged");
             throw new BlindInviteException("The stored device key is damaged. The device was not added.", 409);
         }
+        // The enrolment adds a peer to the network. While the others would refuse that, the row stays confirming and says why, once.
+        if (await RefusingPeerAsync(sp) is { } refusing)
+        {
+            if (_heldForRights.TryAdd(inviteId, true))
+                await AuditAsync(sp, inviteId, "invite_confirm_held", "system",
+                    $"Confirmation of invitation {Short(inviteId)} waits. {OwnAdminRights.Explain(refusing)}");
+            throw new BlindInviteException(OwnAdminRights.Explain(refusing), 409, stillOpen: true);
+        }
         try
         {
             await ConflictFreeEntryAsync(sp, nodeId, deviceKey);
@@ -989,7 +997,7 @@ public sealed class BlindInviteService(
         if (existing is not { Status: "A" })
         {
             var eventId = Guid.Parse(row.EnrollEventId ?? EnrollEventIdFor(row.InviteId).ToString());
-            var own = await sp.GetRequiredService<IEventLogRepository>().GetByIdAsync(eventId.ToString());
+            var own = await sp.GetRequiredService<IEventLogRepository>().GetByIdAsync(eventId);
             RowVersion version;
             if (own is null)
             {
@@ -1061,7 +1069,7 @@ public sealed class BlindInviteService(
             return;
         }
         if (!Guid.TryParse(row.EnrollEventId, out var eventId) || !Guid.TryParse(row.RedeemerNodeId, out var nodeId)) return;
-        var own = await sp.GetRequiredService<IEventLogRepository>().GetByIdAsync(eventId.ToString());
+        var own = await sp.GetRequiredService<IEventLogRepository>().GetByIdAsync(eventId);
         if (own is not { EventType: EventTypes.WhitelistAdd }) return;   // the add was never logged: nothing was published, nothing to take back
 
         var ownVersion = new RowVersion(own.LamportTs, own.NodeId);
@@ -1071,23 +1079,46 @@ public sealed class BlindInviteService(
         // (a rename) does not make the device anyone else's, as at the confirmation (EnrolAsync).
         if (local is not null && ConflictResolver.IncomingWins(ownVersion, local.VersionOf(WhitelistConcerns.Membership))) return;
 
-        var revoke = await sp.GetRequiredService<IEventLogger>().LogWhitelistRevokeAsync(nodeId);
-        if (local is { Status: "A" }) await whitelist.RevokeAsync(nodeId, revoke);
+        await RevokeEnrolledAsync(sp, row, nodeId, local is { Status: "A" });
+    }
+
+    /// <summary>
+    /// Takes back a peer this invitation added: by an event for the network or, when the others would refuse this node's revoke,
+    /// here only, with a line in the audit log that says so.
+    /// </summary>
+    private async Task RevokeEnrolledAsync(IServiceProvider sp, BlindInviteRecord row, Guid nodeId, bool activeHere)
+    {
+        var whitelist = sp.GetRequiredService<IWhitelistRepository>();
+        if (await RefusingPeerAsync(sp) is { } refusing)
+        {
+            if (activeHere) await OwnAdminRights.RevokeHereAsync(whitelist, nodeId);
+            await AuditAsync(sp, row.InviteId, "invite_revoked_here_only", "system",
+                $"The device of invitation {Short(row.InviteId)} was removed on this device only. {OwnAdminRights.Explain(refusing)}");
+        }
+        else
+        {
+            var revoke = await sp.GetRequiredService<IEventLogger>().LogWhitelistRevokeAsync(nodeId);
+            if (activeHere) await whitelist.RevokeAsync(nodeId, revoke);
+        }
         sp.GetService<IPeerStateResetter>()?.PeerChanged(nodeId);
     }
+
+    private static Task<string?> RefusingPeerAsync(IServiceProvider sp) =>
+        OwnAdminRights.RefusingPeerAsync(sp.GetRequiredService<IDbConnectionFactory>());
+
+    // The confirmations already noted as waiting for this node's right, so that the sweep of every minute writes one line.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _heldForRights = new();
 
     /// <summary>
     /// The undo of a server node's confirmation: the node was added by this confirmation only (the confirmation began on a node that was not an active peer, and the old pairing refuses
     /// a node whose invitation is being confirmed), so an active entry now is this confirmation's: it is revoked by an event like any other disconnection. Nothing active, nothing to do.
     /// </summary>
-    private static async Task RevokeServerNodeAsync(IServiceProvider sp, BlindInviteRecord row)
+    private async Task RevokeServerNodeAsync(IServiceProvider sp, BlindInviteRecord row)
     {
         if (!Guid.TryParse(row.RedeemerNodeId, out var nodeId)) return;
         var whitelist = sp.GetRequiredService<IWhitelistRepository>();
         if (await whitelist.GetByNodeIdAsync(nodeId, includeDeleted: true) is not { Status: "A" }) return;
-        var revoke = await sp.GetRequiredService<IEventLogger>().LogWhitelistRevokeAsync(nodeId);
-        await whitelist.RevokeAsync(nodeId, revoke);
-        sp.GetService<IPeerStateResetter>()?.PeerChanged(nodeId);
+        await RevokeEnrolledAsync(sp, row, nodeId, activeHere: true);
     }
 
     /// <summary>
@@ -1298,27 +1329,38 @@ public sealed class BlindInviteSweeper(BlindInviteService service, IServiceScope
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
-        try
+        var outerFailures = 0;
+        while (!stoppingToken.IsCancellationRequested)
         {
-            // A pass at start (a confirmation a crash left half done is finished or undone as soon as the node is unlocked and usable), then one every minute.
-            do
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+            try
             {
-                // A sealed node with a closed database has no table to sweep (docs/design/step-b-spec.md 5.5).
-                await scopeFactory.WaitUsableAsync(stoppingToken);
-                try
+                // A pass at start (a confirmation a crash left half done is finished or undone as soon as the node is unlocked and usable), then one every minute.
+                do
                 {
-                    await service.SweepAsync(stoppingToken);
+                    // A sealed node with a closed database has no table to sweep (docs/design/step-b-spec.md 5.5).
+                    await scopeFactory.WaitUsableAsync(stoppingToken);
+                    try
+                    {
+                        await service.SweepAsync(stoppingToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogDebug(ex, "The invitation sweep did not run");
+                    }
+                    outerFailures = 0;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    logger.LogDebug(ex, "The invitation sweep did not run");
-                }
+                while (await timer.WaitForNextTickAsync(stoppingToken));
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
-        }
-        catch (OperationCanceledException)
-        {
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (!await BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(BlindInviteSweeper), ex, ++outerFailures, stoppingToken))
+                    break;
+            }
         }
     }
 }

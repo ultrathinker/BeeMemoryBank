@@ -111,7 +111,7 @@ public sealed class SegmentManifestRepository(DbConnectionFactory factory) : Bas
     public async Task SaveIndexKeyRowAsync(IndexKeyRow row)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         await conn.ExecuteAsync("DELETE FROM tbl_search_index_key", transaction: tx);
         await conn.ExecuteAsync(
             @"INSERT INTO tbl_search_index_key (wrapped_key, iv, dek_epoch, created_at)
@@ -192,7 +192,7 @@ public sealed class SegmentManifestRepository(DbConnectionFactory factory) : Bas
     public async Task<List<string>> ReplaceMergedSegmentsAsync(SegmentManifestEntry? newSegment, IReadOnlyList<Guid> retiredSegmentIds)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         var retiredFilePaths = new List<string>();
         if (retiredSegmentIds.Count > 0)

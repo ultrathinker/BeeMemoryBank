@@ -1,4 +1,5 @@
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Tests.Shared;
 
 namespace BeeMemoryBank.Storage.Tests.Squash;
 
@@ -59,7 +60,7 @@ public class WhitelistConcernVersionsMigrationTests : SquashTestBase
 
         await RunNewRunnerAsync(path);
 
-        FullLedger(path).Select(r => r.Version).Should().Equal(40, 41, 42, 43, 44, 45, 46, 47, 49, 50, 51);
+        FullLedger(path).Select(r => r.Version).Should().Equal(ExpectedMigrations.Versions);
         foreach (var (id, ts, source) in new[] { ("1", 7311L, Author), ("2", 7400L, Author), ("3", 0L, (string?)null) })
         {
             var node = $"bbbbbbbb-0000-4000-8000-00000000000{id}";
@@ -90,7 +91,7 @@ public class WhitelistConcernVersionsMigrationTests : SquashTestBase
 
         await RunNewRunnerAsync(path);
 
-        FullLedger(path).Select(r => r.Version).Should().Equal(40, 41, 42, 43, 44, 45, 46, 47, 49, 50, 51);
+        FullLedger(path).Select(r => r.Version).Should().Equal(ExpectedMigrations.Versions);
         Query<string>(path, "SELECT member_lamport_ts || ',' || name_lamport_ts || ',' || tls_lamport_ts FROM tbl_whitelist WHERE node_id = 'bbbbbbbb-0000-4000-8000-000000000009'")
             .Should().Be("10,90,10", "a row with a version on a concern is not one from before 045");
     }

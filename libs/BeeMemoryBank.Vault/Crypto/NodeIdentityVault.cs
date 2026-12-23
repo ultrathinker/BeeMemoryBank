@@ -1,3 +1,7 @@
+using System.Security.Cryptography;
+using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Core.Models;
+
 namespace BeeMemoryBank.Crypto;
 
 /// <summary>
@@ -130,6 +134,80 @@ public static class NodeIdentityVault
         finally
         {
             Array.Clear(dek);
+        }
+    }
+
+    /// <summary>
+    /// Signs with <paramref name="identity"/> using <see cref="SignWithIdentityOrGetDek"/>. If a
+    /// v=1 unwrap throws <see cref="AuthenticationTagMismatchException"/> because the master DEK
+    /// rotated after <paramref name="identity"/> was read, re-reads the row once via
+    /// <paramref name="reloadIdentity"/> and retries.
+    /// </summary>
+    public static byte[] SignWithIdentityOrGetDekRetry(
+        NodeIdentity identity,
+        Func<NodeIdentity?>? reloadIdentity,
+        Func<byte[]> getMasterDek,
+        Func<byte[]>? getExternalSeed,
+        byte[] payload)
+    {
+        try
+        {
+            return SignWithIdentityOrGetDek(
+                identity.Ed25519PrivateKey,
+                identity.Ed25519PrivateKeyIV,
+                identity.Ed25519PrivateKeyV,
+                identity.NodeId,
+                getMasterDek,
+                getExternalSeed,
+                payload);
+        }
+        catch (AuthenticationTagMismatchException) when (reloadIdentity is not null && identity.Ed25519PrivateKeyV == 1)
+        {
+            var fresh = reloadIdentity();
+            if (fresh is null) throw;
+            return SignWithIdentityOrGetDek(
+                fresh.Ed25519PrivateKey,
+                fresh.Ed25519PrivateKeyIV,
+                fresh.Ed25519PrivateKeyV,
+                fresh.NodeId,
+                getMasterDek,
+                getExternalSeed,
+                payload);
+        }
+    }
+
+    /// <summary>
+    /// Async counterpart to <see cref="SignWithIdentityOrGetDekRetry"/>: re-reads the identity row
+    /// once from <paramref name="nodeRepo"/> when a v=1 unwrap fails with
+    /// <see cref="AuthenticationTagMismatchException"/>.
+    /// </summary>
+    public static async Task<byte[]> SignWithIdentityOrGetDekRetryAsync(
+        NodeIdentity identity,
+        INodeIdentityRepository nodeRepo,
+        Func<byte[]> getMasterDek,
+        byte[] payload)
+    {
+        try
+        {
+            return SignWithIdentityOrGetDek(
+                identity.Ed25519PrivateKey,
+                identity.Ed25519PrivateKeyIV,
+                identity.Ed25519PrivateKeyV,
+                identity.NodeId,
+                getMasterDek,
+                payload);
+        }
+        catch (AuthenticationTagMismatchException) when (identity.Ed25519PrivateKeyV == 1)
+        {
+            var fresh = await nodeRepo.GetAsync();
+            if (fresh is null) throw;
+            return SignWithIdentityOrGetDek(
+                fresh.Ed25519PrivateKey,
+                fresh.Ed25519PrivateKeyIV,
+                fresh.Ed25519PrivateKeyV,
+                fresh.NodeId,
+                getMasterDek,
+                payload);
         }
     }
 

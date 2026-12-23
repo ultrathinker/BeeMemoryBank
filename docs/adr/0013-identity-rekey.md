@@ -83,7 +83,8 @@ key in place - same node id, same data, same peers - after which the old key sig
    again - the audit entry only if it is missing, a pairing record only if it is not yet signed with the new key - under
    the vault's key-operation lock, with the identity read under it, so they never sign with a key another re-key has just
    retired; while an offline re-key or another key operation holds the vault they wait for the next unlock. A peer that cannot open a DEK rotation envelope sealed to its retired key asks the
-   rotation's author for a fresh one (`POST /api/sync/dek-envelope/{commitEventId}`).
+   rotation's author for a fresh one (`POST /api/sync/dek-envelope/{commitEventId}`). The author answers only a peer that rotation sealed its key to, and
+   not one in an identity conflict: a key announced later buys nothing.
 
 8. **Restores.** The keep-identity restore mode is removed: it would bring back a retired key. A standalone restore makes a
    new node; a network restore keeps the node's current identity and merges the key history.

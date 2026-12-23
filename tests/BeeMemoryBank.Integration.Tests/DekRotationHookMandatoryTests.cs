@@ -125,9 +125,10 @@ public class DekRotationHookMandatoryTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Accepts, retrying while the node answers 409. A finished accept publishes its terminal step
+    /// Accepts, retrying while the node answers 409. A refused accept publishes its Failed step
     /// before it releases the rotation lock, so an accept sent the moment that step is seen can
     /// find the lock still held — a client is expected to try again, and so does this one.
+    /// (Completed is published only after the locks are free.)
     /// </summary>
     private async Task AcceptAsync(string commitEventId)
     {

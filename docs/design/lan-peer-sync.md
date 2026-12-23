@@ -75,7 +75,7 @@ the Api pipeline). That includes the peer sync routes (`:64-88`: identity, senti
 blobs, blobs/check, blobs/get, probe-relay, my-standing, snapshot/for-join, invite/*, leave), the blind, join, restore and
 remote-account routes, `/health`, `/mcp`. With the full front it also reaches the **web UI** (sign-in page, password attempts).
 
-The Api and Web children listen on `127.0.0.1:0` (`Program.cs:780,810`).
+The Api and Web children bind to `127.0.0.1:0` on first start (`desktop/BeeMemoryBank.Node/Program.cs`); the orchestrator pins the resolved port and reuses it on child restarts (failing if that port is occupied).
 
 ### 2.2 TLS
 
@@ -192,7 +192,7 @@ node answers `/api/sync/identity` with the expected id and key, then signs the c
   is trusted (section 6). The Docker image and servers have no LAN listener; their reverse proxy is their door. The allow-list
   is:
   `GET /api/sync/identity`, `GET /api/sync/sentinel`, `POST /api/sync/challenge`, `POST /api/sync/authenticate`, `GET|POST
-  /api/sync/events`, `POST /api/sync/report-position`, `POST /api/sync/blobs`, `POST /api/sync/blobs/check`, `POST
+  /api/sync/events`, `GET /api/sync/events/{eventId}`, `POST /api/sync/report-position`, `POST /api/sync/blobs`, `POST /api/sync/blobs/check`, `POST
   /api/sync/blobs/get`, `GET /api/sync/my-standing`, `POST /api/sync/leave`.
   - It is a strict subset of `PublicSurface`. **Not** included: the web UI, `/mcp`, `/api/join*`, `snapshot/for-join` (join door
     only), `probe-relay`, `invite/*`, `/api/blind/*`, restore, remote accounts.

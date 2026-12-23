@@ -94,7 +94,7 @@ public sealed class RestoreSealedTargetTests(BaselineRestoreFixture src)
         using var target = SealedTarget(keys);
         _ = target.Services;
         Directory.CreateDirectory(SnapshotStaging.DirIn(target.DataPath));
-        using var watch = new PlainFileWatch([SnapshotStaging.DirIn(target.DataPath)], src.Canaries);
+        using var watch = new PlainFileWatch([SnapshotStaging.DirIn(target.DataPath)], src.Canaries, allowControlDb: true);
         var blind = new RestoreBlindPeer(src.ServingNodeId, "Blind node", src.ServingPublicKey, "https://blind.test:5610", 0, null);
 
         var result = await target.Services.GetRequiredService<RecoveryRestoreService>().RestoreFromBlindPackageAsync(
@@ -113,7 +113,7 @@ public sealed class RestoreSealedTargetTests(BaselineRestoreFixture src)
         using var target = SealedTarget(keys);
         _ = target.Services;
         Directory.CreateDirectory(SnapshotStaging.DirIn(target.DataPath));
-        using var watch = new PlainFileWatch([SnapshotStaging.DirIn(target.DataPath)], src.Canaries);
+        using var watch = new PlainFileWatch([SnapshotStaging.DirIn(target.DataPath)], src.Canaries, allowControlDb: true);
 
         var result = await target.Services.GetServices<IBackupFileRestoreSource>().OfType<AndroidBackupRestoreSource>().Single()
             .RestoreAsync(file, Who, CancellationToken.None, RestoreBoxPolicy.Default);

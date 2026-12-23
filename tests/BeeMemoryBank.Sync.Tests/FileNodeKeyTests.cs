@@ -5,6 +5,8 @@ using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.TestSupport;
+using Dapper;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.Sync.Tests;
 
@@ -458,5 +460,56 @@ public sealed class FileNodeKeyTests : IDisposable
         var challenge = "challenge"u8.ToArray();
 
         Ed25519Signer.Verify(pub, challenge, signer.SignChallenge(identity, challenge)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SessionNodeAuthSigner_RetriesOnceWithFreshIdentity_WhenMasterDekRotatesBeforeSign()
+    {
+        using var inMemoryDb = DbConnectionFactory.CreateInMemory($"bmb_signer_retry_{Guid.NewGuid():N}");
+        var services = new ServiceCollection();
+        services.AddLogging();
+        BeeMemoryBank.Storage.DependencyInjection.AddStorage(services, Path.Combine(_dir, "unused.db"));
+        services.AddSingleton(inMemoryDb);
+        BeeMemoryBank.Core.DependencyInjection.AddCore(services);
+        BeeMemoryBank.Sync.DependencyInjection.AddSync(services);
+        await using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+        var db = scope.ServiceProvider.GetRequiredService<DbConnectionFactory>();
+        await new MigrationRunner(db).RunMigrationsAsync();
+        var init = scope.ServiceProvider.GetRequiredService<InitializationService>();
+        var session = scope.ServiceProvider.GetRequiredService<SessionService>();
+        var nodeRepo = scope.ServiceProvider.GetRequiredService<BeeMemoryBank.Core.Interfaces.INodeIdentityRepository>();
+        var signer = scope.ServiceProvider.GetRequiredService<BeeMemoryBank.Core.Interfaces.INodeAuthSigner>();
+
+        await init.InitializeAsync("admin", "RotateNode", "pw-old");
+        (await session.UnlockAsync("pw-old")).Should().BeTrue();
+
+        // Caller reads the identity row while wrapped under the old master DEK.
+        var stale = (await nodeRepo.GetAsync())!;
+        var oldDek = session.GetMasterDek();
+        var seed = NodeIdentityVault.GetDecryptedPrivateKey(
+            stale.Ed25519PrivateKey, stale.Ed25519PrivateKeyIV, stale.Ed25519PrivateKeyV, stale.NodeId, oldDek);
+        Array.Clear(oldDek);
+
+        // Before SignChallenge runs, a DEK rotation re-wraps tbl_node_identity under a new master DEK.
+        var newDek = MasterKeyManager.GenerateMasterDek();
+        var (rewrapped, newIv) = NodeIdentityVault.EncryptPrivateKey(seed, newDek, stale.NodeId);
+        Array.Clear(seed);
+        using (var conn = db.CreateConnection())
+        {
+            var updated = await conn.ExecuteAsync(
+                "UPDATE tbl_node_identity SET ed25519_private_key = @k, ed25519_private_key_iv = @iv WHERE node_id = @id COLLATE NOCASE",
+                new { k = rewrapped, iv = newIv, id = stale.NodeId.ToString("D") });
+            updated.Should().Be(1);
+        }
+        // UnlockWithDek takes ownership of the buffer passed to it.
+        session.UnlockWithDek((byte[])newDek.Clone());
+        Array.Clear(newDek);
+
+        var challenge = "challenge-after-rotation"u8.ToArray();
+        var signature = signer.SignChallenge(stale, challenge);
+
+        Ed25519Signer.Verify(stale.Ed25519PublicKey, challenge, signature).Should().BeTrue();
     }
 }

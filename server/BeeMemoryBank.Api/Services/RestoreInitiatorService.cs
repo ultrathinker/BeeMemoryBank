@@ -46,6 +46,7 @@ public class RestoreInitiatorService : IRestoreInitiator
     private volatile int _percentage = 0;
     private volatile string? _statusMessage;
     private volatile string? _errorMessage;
+    private volatile IReadOnlyList<string>? _warnings;
 
     private static string Say(Exception ex) => BeeMemoryBank.Sync.FailureText.Say(ex);   // BeeMemoryBank.Sync.FailureText: the one rule for what a page says about a failure
     private string? _currentEventId;
@@ -55,6 +56,12 @@ public class RestoreInitiatorService : IRestoreInitiator
     // AcceptRestoreAsync via Task.Run, so concurrent attempts are real (e.g. two pulls
     // delivering the same event in quick succession, or two events from different peers).
     private readonly SemaphoreSlim _executeLock = new(1, 1);
+
+    /// <summary>How long one try for the whole vault waits before the restore gives it back and tries again (a test shortens it).</summary>
+    internal TimeSpan VaultWait { get; set; } = ExclusiveVaultOptions.DefaultWait;
+
+    /// <summary>The pause between two such tries (a test shortens it).</summary>
+    internal TimeSpan BusyRetry { get; set; } = TimeSpan.FromSeconds(5);
 
     private Task? _background;
 
@@ -129,7 +136,8 @@ public class RestoreInitiatorService : IRestoreInitiator
             _percentage,
             _statusMessage,
             _errorMessage,
-            _currentStep == RestoreFlowStep.NeedsAdminDecision && (_errorMessage?.Contains("backup") == true)
+            _currentStep == RestoreFlowStep.NeedsAdminDecision && (_errorMessage?.Contains("backup") == true),
+            _warnings
         );
     }
 
@@ -204,18 +212,22 @@ public class RestoreInitiatorService : IRestoreInitiator
         _maintenance.Enter("Network-wide snapshot restore in progress…");
         try
         {
-            if (!string.IsNullOrEmpty(payload.ExpiresAt)
-                && DateTime.TryParse(payload.ExpiresAt, out var expiresAt)
-                && DateTime.UtcNow > expiresAt)
+            // A peer's event brought its row with it. The node that started the restore has none yet, and everything below records on it how the
+            // restore goes: "continue without backup" finds the failed backup there.
+            if (await stateRepo.GetAsync(eventId) is null)
+            {
+                var now = DateTime.UtcNow.ToString("O");
+                await stateRepo.UpsertAsync(new RestoreEventStateRow(eventId, RestoreEventState.Pending, null, false, null, null, now, now));
+            }
+
+            if (IsExpired(payload.ExpiresAt))
             {
                 await stateRepo.UpdateStateAsync(eventId, RestoreEventState.Failed, "Snapshot expired");
                 throw new InvalidOperationException($"Restore event {eventId} has expired at {payload.ExpiresAt}");
             }
 
-            using var replayConn = _connFactory.CreateConnection();
-            var shieldThreshold = await replayConn.QuerySingleOrDefaultAsync<long?>(
-                "SELECT MAX(ignore_events_before_lamport_ts) FROM tbl_restore_replay_shield WHERE peer_node_id = @NodeId",
-                new { NodeId = restoreEvent.NodeId.ToString() });
+            // The connection goes back before anything else: the lock at the end of a restore waits for every connection still open.
+            var shieldThreshold = await ReadShieldThresholdAsync(restoreEvent.NodeId);
             if (shieldThreshold.HasValue && restoreEvent.LamportTs <= shieldThreshold.Value)
             {
                 _logger.LogWarning("Rejecting replay: event {EventId} lamport_ts {Ts} <= shield {Shield}", eventId, restoreEvent.LamportTs, shieldThreshold.Value);
@@ -228,6 +240,7 @@ public class RestoreInitiatorService : IRestoreInitiator
             _percentage = 5;
             _statusMessage = "Closing sessions...";
             _errorMessage = null;
+            _warnings = null;
 
             await stateRepo.UpdateStateAsync(eventId, RestoreEventState.Downloading);
 
@@ -236,8 +249,8 @@ public class RestoreInitiatorService : IRestoreInitiator
             // (ApplyNetworkRestoreAsync → DecryptDbIfNeededAsync) require an unlocked session
             // to access the master DEK. Maintenance mode (above) already blocks normal API
             // traffic for the duration of the restore. We lock the session AFTER the apply
-            // completes — at that point the in-memory DEK is stale (the restored DB has new
-            // key slots), so users must re-unlock with the master password against the new DB.
+            // completes: the content the node holds has changed under it, so people sign in again.
+            // (Key slots and users are not replicated; they stay as they are.)
 
             _currentStep = RestoreFlowStep.PreRestoreBackup;
             _percentage = 10;
@@ -259,10 +272,8 @@ public class RestoreInitiatorService : IRestoreInitiator
             {
                 await ExecuteDownloadAndApplyAsync(eventId, payload, restoreEvent, stateRepo, nodeRepo, whitelistRepo, ct);
 
-                // Apply succeeded — restored DB has different key slots than the in-memory DEK
-                // was derived against. Force re-unlock so the user re-authenticates against the
-                // newly restored slots.
-                _sessionService.Lock();
+                // Apply succeeded — the content changed under the running session: it is locked, so people sign in again.
+                await LockAfterRestoreAsync(eventId, stateRepo);
             }
             catch (InsufficientDiskSpaceException ex)
             {
@@ -338,7 +349,7 @@ public class RestoreInitiatorService : IRestoreInitiator
         {
             try
             {
-                var evt = await eventRepo.GetByIdAsync(row.EventId);
+                var evt = Guid.TryParse(row.EventId, out var parsedEventId) ? await eventRepo.GetByIdAsync(parsedEventId) : null;
                 if (evt == null) continue;
                 if (evt.NodeId.ToString().Equals(localNodeId, StringComparison.OrdinalIgnoreCase))
                     continue; // self-originated, no auto-accept loop
@@ -366,23 +377,136 @@ public class RestoreInitiatorService : IRestoreInitiator
         }
     }
 
-    public async Task ContinueWithoutBackupAsync(string eventId, string masterPassword)
+    /// <summary>What the row of a restore of this node says when the node restarted while the restore was waiting for it.</summary>
+    internal const string RestartedWhileWaiting = "The node restarted while the restore was waiting. Start the restore again.";
+
+    /// <summary>
+    /// Run at the start of the node. A restore started here that had not begun to apply when the node stopped (its row still says "pending") is not
+    /// taken up by itself: the node may have taken new data since. It is recorded as failed, and the sentence says to start it again. A restore that
+    /// came from a peer is left as it is (<see cref="RetryPendingRestoresAsync"/>).
+    /// </summary>
+    public async Task FailWaitingOwnRestoresAsync()
     {
-        using var outerScope = _scopeFactory.CreateScope();
-        var stateRepo = outerScope.ServiceProvider.GetRequiredService<IRestoreEventStateRepository>();
+        using var scope = _scopeFactory.CreateScope();
+        var identity = await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync();
+        if (identity is null) return;
+        var stateRepo = scope.ServiceProvider.GetRequiredService<IRestoreEventStateRepository>();
+        var eventRepo = scope.ServiceProvider.GetRequiredService<IEventLogRepository>();
+        foreach (var row in await stateRepo.GetByStateAsync(RestoreEventState.Pending))
+        {
+            if (!Guid.TryParse(row.EventId, out var eventId) || await eventRepo.GetByIdAsync(eventId) is not { } evt || evt.NodeId != identity.NodeId)
+                continue;
+            await stateRepo.UpdateStateAsync(row.EventId, RestoreEventState.Failed, RestartedWhileWaiting);
+            _logger.LogWarning("Restore {EventId}, started on this node, was waiting when the node stopped: it is recorded as failed and not applied.", row.EventId);
+            if (_currentStep != RestoreFlowStep.Idle) continue;
+            _currentEventId = row.EventId;
+            _errorMessage = RestartedWhileWaiting;
+            _statusMessage = null;
+            _currentStep = RestoreFlowStep.Failed;
+        }
+    }
 
-        var stateRow = await stateRepo.GetAsync(eventId);
-        if (stateRow == null || stateRow.State != RestoreEventState.Failed || stateRow.ErrorMessage?.Contains("backup") != true)
-            throw new InvalidOperationException("Event is not in a failed state due to backup.");
+    internal static bool IsExpired(string? expiresAt) =>
+        !string.IsNullOrEmpty(expiresAt)
+        && DateTimeOffset.TryParse(expiresAt, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed)
+        && DateTimeOffset.UtcNow > parsed;
 
+    private static async Task<bool> IsSupersededByAppliedAsync(IRestoreEventStateRepository stateRepo, RestoreEventStateRow row)
+    {
+        var applied = await stateRepo.GetByStateAsync(RestoreEventState.Applied);
+        if (applied.Count == 0) return false;
+        if (!DateTimeOffset.TryParse(row.UpdatedAt, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var failedAt))
+            return true;
+        foreach (var done in applied)
+        {
+            var stamp = !string.IsNullOrEmpty(done.AppliedAt) ? done.AppliedAt : done.UpdatedAt;
+            if (DateTimeOffset.TryParse(stamp, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal, out var appliedAt)
+                && appliedAt >= failedAt)
+                return true;
+        }
+        return false;
+    }
+
+    private string PendingSnapshotPath(string eventId) =>
+        Path.Combine(_dataPath, "snapshots", "restore-pending", $"{eventId}.bin");
+
+    /// <summary>
+    /// Restores an in-memory <see cref="RestoreFlowStep.NeedsAdminDecision"/> state after a node restart when the
+    /// database still holds an unexpired, non-replayed network restore that paused because a safety backup could not be made.
+    /// </summary>
+    public async Task RestorePendingDecisionAsync()
+    {
+        if (_currentStep != RestoreFlowStep.Idle) return;
+        using var scope = _scopeFactory.CreateScope();
+        var stateRepo = scope.ServiceProvider.GetRequiredService<IRestoreEventStateRepository>();
+        var eventRepo = scope.ServiceProvider.GetRequiredService<IEventLogRepository>();
+        var identity = await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync();
+        var failed = await stateRepo.GetByStateAsync(RestoreEventState.Failed);
+        var candidates = failed
+            .Where(r => r.ErrorMessage?.Contains("backup") == true)
+            .OrderByDescending(r => r.UpdatedAt, StringComparer.Ordinal);
+        foreach (var waiting in candidates)
+        {
+            if (await IsSupersededByAppliedAsync(stateRepo, waiting)) continue;
+            if (!Guid.TryParse(waiting.EventId, out var parsedEventId)) continue;
+            var rawEvent = await eventRepo.GetByIdAsync(parsedEventId);
+            if (rawEvent is null) continue;
+            if (identity is not null && rawEvent.NodeId == identity.NodeId && !File.Exists(PendingSnapshotPath(waiting.EventId)))
+                continue;
+            RestoreNetworkEventPayload? payload;
+            try { payload = JsonSerializer.Deserialize<RestoreNetworkEventPayload>(rawEvent.Payload, JsonOpts); }
+            catch (JsonException) { continue; }
+            if (payload is null) continue;
+            if (IsExpired(payload.ExpiresAt))
+                continue;
+            var shieldThreshold = await ReadShieldThresholdAsync(rawEvent.NodeId);
+            if (shieldThreshold.HasValue && rawEvent.LamportTs <= shieldThreshold.Value)
+                continue;
+
+            if (_currentStep != RestoreFlowStep.Idle) return;
+            _currentEventId = waiting.EventId;
+            _errorMessage = waiting.ErrorMessage;
+            _statusMessage = "Waiting for an administrator to continue without a safety backup or cancel.";
+            _percentage = 10;
+            _currentStep = RestoreFlowStep.NeedsAdminDecision;
+            _logger.LogInformation("Restored pending admin decision for network restore {EventId} after restart.", waiting.EventId);
+            return;
+        }
+    }
+
+    private sealed record PreparedContinuation(string EventId, RestoreNetworkEventPayload Payload, SyncEvent RawEvent);
+
+    /// <summary>Test seam: runs right after reading tbl_restore_event_state in PrepareContinueWithoutBackupAsync.</summary>
+    internal Func<Task>? AfterContinueStateRead { get; set; }
+
+    private async Task<PreparedContinuation> PrepareContinueWithoutBackupAsync(string eventId, string masterPassword)
+    {
+        // Acquire the single-flight lock FIRST so CancelAsync or another restore cannot change the row
+        // between reading its state and entering the apply phase.
         if (!await _executeLock.WaitAsync(TimeSpan.Zero))
             throw new InvalidOperationException("Another restore is already in progress on this node.");
 
-        // Re-enter maintenance mode for the apply phase. Mirrors AcceptRestoreAsync — the apply
-        // here goes through the same destructive ApplyNetworkRestoreAsync path.
-        _maintenance.Enter("Network-wide snapshot restore in progress (continue without backup)…");
+        var maintenanceEntered = false;
         try
         {
+            using var outerScope = _scopeFactory.CreateScope();
+            var stateRepo = outerScope.ServiceProvider.GetRequiredService<IRestoreEventStateRepository>();
+
+            var stateRow = await stateRepo.GetAsync(eventId);
+            if (AfterContinueStateRead is { } hook) await hook();
+            if (stateRow == null || stateRow.State != RestoreEventState.Failed || stateRow.ErrorMessage?.Contains("backup") != true)
+                throw new InvalidOperationException("Event is not in a failed state due to backup.");
+            if (await IsSupersededByAppliedAsync(stateRepo, stateRow))
+                throw new InvalidOperationException("This restore request has been superseded by a newer applied restore.");
+
+            // Re-enter maintenance mode for the apply phase. Mirrors AcceptRestoreAsync — the apply
+            // here goes through the same destructive ApplyNetworkRestoreAsync path.
+            _maintenance.Enter("Network-wide snapshot restore in progress (continue without backup)…");
+            maintenanceEntered = true;
+
             // Re-authenticate; unlock only if the vault is actually locked (the apply needs the DEK).
             var passwordOk = _sessionService.IsUnlocked
                 ? await _sessionService.VerifyMasterPasswordAsync(masterPassword)
@@ -390,61 +514,119 @@ public class RestoreInitiatorService : IRestoreInitiator
             if (!passwordOk)
                 throw new UnauthorizedAccessException("Invalid master password.");
 
-            // Stay unlocked through ExecuteDownloadAndApplyAsync — the apply path needs the
-            // master DEK to decrypt the encrypted snapshot. Lock after apply succeeds (below).
+            var eventRepo = outerScope.ServiceProvider.GetRequiredService<IEventLogRepository>();
+            var rawEvent = (Guid.TryParse(eventId, out var parsedEventId) ? await eventRepo.GetByIdAsync(parsedEventId) : null)
+                ?? throw new InvalidOperationException("Event not found in database.");
 
-        using var conn = _connFactory.CreateConnection();
-        var rawEvent = await conn.QuerySingleOrDefaultAsync<SyncEvent>(
-            "SELECT event_id AS EventId, node_id AS NodeId, lamport_ts AS LamportTs, event_type AS EventType, payload AS Payload, signature_b64 AS SignatureB64 FROM tbl_event WHERE event_id = @EventId",
-            new { EventId = eventId });
+            var identity = await outerScope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync();
+            if (identity is not null && rawEvent.NodeId == identity.NodeId && !File.Exists(PendingSnapshotPath(eventId)))
+            {
+                _currentStep = RestoreFlowStep.Failed;
+                _errorMessage = "The snapshot file for this restore is missing. Start the restore again or cancel it.";
+                _statusMessage = "Restore cannot continue because its snapshot file is missing.";
+                throw new InvalidOperationException(_errorMessage);
+            }
 
-        if (rawEvent == null)
-            throw new InvalidOperationException("Event not found in database.");
+            var payload = JsonSerializer.Deserialize<RestoreNetworkEventPayload>(rawEvent.Payload, JsonOpts)
+                ?? throw new InvalidOperationException("Failed to deserialize event payload.");
 
-        var payload = JsonSerializer.Deserialize<RestoreNetworkEventPayload>(rawEvent.Payload, JsonOpts)
-            ?? throw new InvalidOperationException("Failed to deserialize event payload.");
+            if (IsExpired(payload.ExpiresAt))
+                throw new InvalidOperationException($"Restore event {eventId} has expired at {payload.ExpiresAt}");
 
-        if (!string.IsNullOrEmpty(payload.ExpiresAt)
-            && DateTime.TryParse(payload.ExpiresAt, out var expiresAt)
-            && DateTime.UtcNow > expiresAt)
-            throw new InvalidOperationException($"Restore event {eventId} has expired at {payload.ExpiresAt}");
+            var shieldThreshold = await ReadShieldThresholdAsync(rawEvent.NodeId);
+            if (shieldThreshold.HasValue && rawEvent.LamportTs <= shieldThreshold.Value)
+                throw new InvalidOperationException($"Restore event {eventId} is a replay");
 
-        var shieldThreshold = await conn.QuerySingleOrDefaultAsync<long?>(
-            "SELECT MAX(ignore_events_before_lamport_ts) FROM tbl_restore_replay_shield WHERE peer_node_id = @NodeId",
-            new { NodeId = rawEvent.NodeId.ToString() });
-        if (shieldThreshold.HasValue && rawEvent.LamportTs <= shieldThreshold.Value)
-            throw new InvalidOperationException($"Restore event {eventId} is a replay");
-
-        _currentEventId = eventId;
-        _errorMessage = null;
-
-        var nodeRepo = outerScope.ServiceProvider.GetRequiredService<INodeIdentityRepository>();
-        var whitelistRepo = outerScope.ServiceProvider.GetRequiredService<IWhitelistRepository>();
-
-        try
-        {
-            await ExecuteDownloadAndApplyAsync(eventId, payload, rawEvent, stateRepo, nodeRepo, whitelistRepo);
-
-            // Apply succeeded — restored DB has different key slots than the in-memory DEK.
-            // Force re-unlock against the new slots.
-            _sessionService.Lock();
+            _currentEventId = eventId;
+            _errorMessage = null;
+            _warnings = null;
+            _currentStep = RestoreFlowStep.DownloadingSnapshot;
+            _percentage = 30;
+            _statusMessage = "Continuing restore without backup...";
+            return new PreparedContinuation(eventId, payload, rawEvent);
         }
-        catch (Exception ex)
+        catch
         {
-            if (ex is NeedsAdminDecisionException) throw;
-
-            _currentStep = RestoreFlowStep.Failed;
-            _errorMessage = Say(ex);
-            _logger.LogWarning("Restore failed during ContinueWithoutBackup for event {EventId}: {ExceptionType}", eventId, ex.GetType().Name);
-            await stateRepo.UpdateStateAsync(eventId, RestoreEventState.Failed, _errorMessage);
+            if (maintenanceEntered) _maintenance.Exit();
+            _executeLock.Release();
             throw;
         }
+    }
+
+    private async Task RunContinueApplyAsync(PreparedContinuation prepared, CancellationToken ct)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var stateRepo = scope.ServiceProvider.GetRequiredService<IRestoreEventStateRepository>();
+            var nodeRepo = scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>();
+            var whitelistRepo = scope.ServiceProvider.GetRequiredService<IWhitelistRepository>();
+            try
+            {
+                await ExecuteDownloadAndApplyAsync(prepared.EventId, prepared.Payload, prepared.RawEvent, stateRepo, nodeRepo, whitelistRepo, ct);
+
+                // Apply succeeded — lock, as above.
+                await LockAfterRestoreAsync(prepared.EventId, stateRepo);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                _currentStep = RestoreFlowStep.Cancelled;
+                _statusMessage = "Cancelled: the node was stopping before the restore was applied. Nothing was replaced.";
+                _errorMessage = null;
+                _logger.LogWarning("ContinueWithoutBackup for event {EventId} was cancelled before it was applied", prepared.EventId);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (ex is NeedsAdminDecisionException) throw;
+
+                _currentStep = RestoreFlowStep.Failed;
+                _errorMessage = Say(ex);
+                _logger.LogWarning("Restore failed during ContinueWithoutBackup for event {EventId}: {ExceptionType}", prepared.EventId, ex.GetType().Name);
+                await stateRepo.UpdateStateAsync(prepared.EventId, RestoreEventState.Failed, _errorMessage);
+                throw;
+            }
         }
         finally
         {
             _maintenance.Exit();
             _executeLock.Release();
         }
+    }
+
+    public async Task ContinueWithoutBackupAsync(string eventId, string masterPassword)
+    {
+        var prepared = await PrepareContinueWithoutBackupAsync(eventId, masterPassword);
+        await RunContinueApplyAsync(prepared, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Validates the override password and restore state synchronously, then runs the restore apply in the background so
+    /// the HTTP request returns <c>202 Accepted</c> immediately while the sign-in page shows progress.
+    /// </summary>
+    public async Task StartContinueWithoutBackupAsync(string eventId, string masterPassword, CancellationToken stoppingToken = default)
+    {
+        var prepared = await PrepareContinueWithoutBackupAsync(eventId, masterPassword);
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var task = Task.Run(async () =>
+        {
+            try
+            {
+                await RunContinueApplyAsync(prepared, linked.Token);
+            }
+            catch (OperationCanceledException) when (linked.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Background ContinueWithoutBackup failed for event {EventId}", prepared.EventId);
+            }
+            finally
+            {
+                linked.Dispose();
+            }
+        });
+        Volatile.Write(ref _background, task);
     }
 
     public async Task CancelAsync(string eventId)
@@ -574,20 +756,70 @@ public class RestoreInitiatorService : IRestoreInitiator
         _statusMessage = "Applying snapshot (this may take a while)...";
         // The last place the work can be stopped: once the apply begins it replaces the database and is not interrupted (a half-replaced vault is the worse end).
         ct.ThrowIfCancellationRequested();
-        await stateRepo.UpdateStateAsync(eventId, RestoreEventState.Applying);
+        // The apply records the state "applied" with the content, in one transaction.
+        using var scope = _scopeFactory.CreateScope();
+        var exclusion = BeeMemoryBank.Vault.Metadata.VaultExclusion.Options(scope.ServiceProvider) with { Wait = VaultWait };
+        NetworkRestoreOutcome outcome;
+        while (true)
+        {
+            // The row says "pending" for as long as the restore only waits for the node, and "applying" once the node is held. A node stopped
+            // during the wait is then not taken for one stopped in the middle of a replacement: a restore that came from a peer is taken up
+            // again after the restart, one started here is recorded as failed (FailWaitingOwnRestoresAsync) and not applied by itself over
+            // what the node has taken in since.
+            await stateRepo.UpdateStateAsync(eventId, RestoreEventState.Pending);
+            try
+            {
+                outcome = await _snapshotService.ApplyNetworkRestoreAsync(filePath, payload, restoreEvent, exclusion,
+                    onceHeld: () => stateRepo.UpdateStateAsync(eventId, RestoreEventState.Applying));
+                break;
+            }
+            catch (ExclusiveVaultBusyException ex)
+            {
+                // Nothing was touched: the node could not be had to itself now. The restore waits for as long as that takes, holding nothing
+                // of the node meanwhile; recorded as failed it would not be tried again.
+                _statusMessage = "Waiting for another operation of this node to finish...";
+                _logger.LogWarning("Restore for event {EventId} is waiting: {Step} has not finished", eventId, ex.Step);
+                await Task.Delay(BusyRetry, ct);
+            }
+        }
 
-        await _snapshotService.ApplyNetworkRestoreAsync(filePath, payload, restoreEvent);
-
+        _warnings = outcome.Warnings;
         _currentStep = RestoreFlowStep.Completed;
         _percentage = 100;
-        _statusMessage = "Restore completed successfully.";
-        
-        // record applied_at
+        _statusMessage = outcome.Warnings.Count == 0 ? "Restore completed successfully." : "Restore completed with warnings.";
+    }
+
+    /// <summary>
+    /// Locks the session once the restore is done and keeps its warnings with the state row. Nothing here may turn a finished restore into a failed one.
+    /// </summary>
+    private async Task LockAfterRestoreAsync(string eventId, IRestoreEventStateRepository stateRepo)
+    {
+        try
+        {
+            if (_warnings is { Count: > 0 } warnings)
+                await stateRepo.UpdateStateAsync(eventId, RestoreEventState.Applied, string.Join(" ", warnings));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError("The warnings of restore {EventId} could not be stored ({Failure}).", eventId, ex.GetType().Name);
+        }
+        try
+        {
+            _sessionService.Lock();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "The node could not lock itself after restore {EventId}", eventId);
+            _warnings = [.. _warnings ?? [], "The node could not lock itself after the restore. Restart it."];
+        }
+    }
+
+    private async Task<long?> ReadShieldThresholdAsync(Guid peerNodeId)
+    {
         using var conn = _connFactory.CreateConnection();
-        await conn.ExecuteAsync("UPDATE tbl_restore_event_state SET applied_at = @Now WHERE event_id = @EventId",
-            new { Now = DateTime.UtcNow.ToString("O"), EventId = eventId });
-        
-        await stateRepo.UpdateStateAsync(eventId, RestoreEventState.Applied);
+        return await conn.QuerySingleOrDefaultAsync<long?>(
+            "SELECT MAX(ignore_events_before_lamport_ts) FROM tbl_restore_replay_shield WHERE peer_node_id = @NodeId",
+            new { NodeId = peerNodeId.ToString() });
     }
 
     // Extracted from ExecuteDownloadAndApplyAsync (pure cut-and-paste, no behavior change) so an
@@ -701,9 +933,16 @@ public class RestoreInitiatorService : IRestoreInitiator
                     .Concat(seederPeer.NodeId.ToByteArray())
                     .Concat(challengeBytes)
                     .ToArray();
-                var signature = NodeIdentityVault.SignWithIdentityOrGetDek(
-                    identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-                    identity.NodeId, () => _sessionService.GetMasterDek(), challengePayload);
+                var signature = NodeIdentityVault.SignWithIdentityOrGetDekRetry(
+                    identity,
+                    () =>
+                    {
+                        using var idScope = _scopeFactory.CreateScope();
+                        return idScope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync().GetAwaiter().GetResult();
+                    },
+                    () => _sessionService.GetMasterDek(),
+                    getExternalSeed: null,
+                    challengePayload);
 
                 // What this node declares and advertises (docs/design/step-a-spec.md 5.1, 5.6): an activated peer accepts
                 // protocol 4, or 3 with the envelope capability.

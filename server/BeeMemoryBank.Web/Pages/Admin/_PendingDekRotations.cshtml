@@ -17,7 +17,14 @@
         <div>
             <strong style="word-break:break-word;">@pending.OriginatorDisplayName</strong>
             rotated their DEK on @rotationLocal.
-            To stay in sync, apply the rotation on this node.
+            @if (pending.Failed)
+            {
+                <text>This node could not apply the rotation. Apply it again to get back in sync.</text>
+            }
+            else
+            {
+                <text>To stay in sync, apply the rotation on this node.</text>
+            }
         </div>
         <div style="display:flex;gap:8px;margin-top:12px;">
             <form data-busy="long" data-busy-title="Accepting the data-key change" method="post" asp-page-handler="PeerAcceptDekRotation" style="display:inline;">

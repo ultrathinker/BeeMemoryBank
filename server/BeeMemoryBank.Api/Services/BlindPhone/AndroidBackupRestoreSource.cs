@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeeMemoryBank.Api.Services.Recovery;
+using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services.BlindPhone;
 using BeeMemoryBank.Crypto;
@@ -43,8 +44,10 @@ public sealed class AndroidBackupRestoreSource(
     public async Task<RestoreResult> RestoreAsync(string fullPath, RestoreIdentity who, CancellationToken ct,
         RestoreBoxPolicy boxes = RestoreBoxPolicy.Default)
     {
-        var work = Path.Combine(Path.GetTempPath(), $"bmb-android-restore-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(work);
+        string dataPath;
+        using (var pathScope = scopes.CreateScope())
+            dataPath = pathScope.ServiceProvider.GetRequiredService<SnapshotService>().DataPath;
+        var work = SnapshotStaging.NewDirectory(dataPath);
         var seals = new List<BlindPhoneBackupSeal>();
         RecoveredKeys? keys = null;
         try
@@ -83,7 +86,7 @@ public sealed class AndroidBackupRestoreSource(
         {
             keys?.Dispose();
             foreach (var s in seals) Array.Clear(s.BackupKey);
-            try { Directory.Delete(work, recursive: true); } catch (IOException) { /* a temp folder */ }
+            SnapshotStaging.TryCleanupDirectory(work);
         }
     }
 

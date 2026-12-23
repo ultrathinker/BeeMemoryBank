@@ -12,7 +12,9 @@ public class UserRepository(DbConnectionFactory factory) : BaseRepository(factor
         @"id AS Id, COALESCE(NULLIF(person_id, ''), '00000000-0000-0000-0000-000000000000') AS PersonId, username AS Username, display_name AS DisplayName,
           password_hash AS PasswordHash, role AS Role, key_slot_id AS KeySlotId,
           is_active AS IsActive, chat_access AS ChatAccess, created_at AS CreatedAt, last_login_at AS LastLoginAt,
-          security_stamp AS SecurityStamp, password_hint AS PasswordHint, replicated AS Replicated, account_state AS AccountState";
+          security_stamp AS SecurityStamp, password_hint AS PasswordHint, replicated AS Replicated, account_state AS AccountState,
+          password_set_by AS PasswordSetBy, password_set_at AS PasswordSetAt,
+          CASE access_mode WHEN 'all' THEN 'all' ELSE 'listed' END AS AccessMode";
 
     public async Task<User?> GetByUsernameAsync(string username)
     {
@@ -47,8 +49,8 @@ public class UserRepository(DbConnectionFactory factory) : BaseRepository(factor
 
         using var conn = OpenConnection();
         return await conn.ExecuteScalarAsync<int>(
-            @"INSERT INTO tbl_user (person_id, username, display_name, password_hash, role, key_slot_id, is_active, chat_access, created_at, last_login_at, security_stamp, password_hint, replicated)
-              VALUES (@PersonId, @Username, @DisplayName, @PasswordHash, @Role, @KeySlotId, @IsActive, @ChatAccess, @CreatedAt, @LastLoginAt, @SecurityStamp, @PasswordHint, @Replicated);
+            @"INSERT INTO tbl_user (person_id, username, display_name, password_hash, role, key_slot_id, is_active, chat_access, created_at, last_login_at, security_stamp, password_hint, replicated, access_mode, password_set_by, password_set_at)
+              VALUES (@PersonId, @Username, @DisplayName, @PasswordHash, @Role, @KeySlotId, @IsActive, @ChatAccess, @CreatedAt, @LastLoginAt, @SecurityStamp, @PasswordHint, @Replicated, @AccessMode, @PasswordSetBy, @PasswordSetAt);
               SELECT last_insert_rowid()",
             user);
     }
@@ -59,12 +61,15 @@ public class UserRepository(DbConnectionFactory factory) : BaseRepository(factor
         await conn.ExecuteAsync(
             @"UPDATE tbl_user SET display_name = @DisplayName, role = @Role,
               key_slot_id = @KeySlotId, password_hash = @PasswordHash,
-              is_active = @IsActive, chat_access = @ChatAccess, password_hint = @PasswordHint
+              is_active = @IsActive, chat_access = @ChatAccess, password_hint = @PasswordHint,
+              -- An update of an account only ever restricts it: opening the whole vault is its own action (IFolderAclRepository.SetAccessModeAsync),
+              -- so an object that was read before somebody restricted the account cannot undo that.
+              access_mode = CASE WHEN @AccessMode = 'all' THEN access_mode ELSE 'listed' END
               WHERE id = @Id",
             new
             {
                 user.Id, user.DisplayName, user.Role,
-                user.KeySlotId, user.PasswordHash,
+                user.KeySlotId, user.PasswordHash, user.AccessMode,
                 user.PasswordHint,
                 IsActive = user.IsActive ? 1 : 0,
                 ChatAccess = user.ChatAccess ? 1 : 0
@@ -117,6 +122,13 @@ public class UserRepository(DbConnectionFactory factory) : BaseRepository(factor
               WHERE id = @userId AND key_slot_id IS NULL AND role = 'superadmin' AND is_active = 1 AND account_state = 'active'",
             new { userId, slotId });
         return rows > 0;
+    }
+
+    public async Task SetPasswordSetterAsync(int userId, string setByPersonId)
+    {
+        using var conn = OpenConnection();
+        await conn.ExecuteAsync("UPDATE tbl_user SET password_set_by = @setByPersonId, password_set_at = @now WHERE id = @userId",
+            new { userId, setByPersonId, now = DateTime.UtcNow.ToString("O") });
     }
 
     // Writes only the columns a password replacement owns, and only while the row is what the replacement loaded (see the interface).

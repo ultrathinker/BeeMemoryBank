@@ -19,7 +19,7 @@ internal static class LinkGate
 {
     private static readonly string[] Sidecars = ["", "-wal", "-shm", "-journal"];
 
-    /// <summary>Every name directly inside a data folder that a start, a swap, a probe or the seal intent reads, writes, moves or wipes.</summary>
+    /// <summary>Every name directly inside a data folder that a start, a swap, a probe, the seal intent or the copy before an update reads, writes, moves or wipes.</summary>
     public static readonly IReadOnlyList<string> ReservedNames = BuildReservedNames();
 
     private static IReadOnlyList<string> BuildReservedNames()
@@ -37,6 +37,8 @@ internal static class LinkGate
         names.Add(SealJournal.FileName + ".tmp");
         names.Add(SealJournal.FileName + SealJournal.UnreadableSuffix);
         names.Add(SealIntent.WorkingFolder);
+        names.Add(PreUpdateCopyLayout.Folder);
+        names.Add(PreUpdateCopyLayout.FailureFile);
         return names;
     }
 

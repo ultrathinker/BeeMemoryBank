@@ -32,6 +32,8 @@ public class SnapshotTablesCoverageTests
         "tbl_node_identity", "tbl_key_slot", "tbl_user", "tbl_session",
         "tbl_agent", "tbl_agent_access", "tbl_folder_acl_entry",
         "tbl_role", "tbl_role_folder_acl_entry",
+        // Rules that lost their folder row and keep its path (migration 053): the same kind as the two tables above.
+        "tbl_folder_acl_path", "tbl_role_folder_acl_path",
 
         // Credentials this node holds for OTHER people's nodes, and tokens it issued for its own.
         "tbl_remote_account", "tbl_remote_subscription", "tbl_remote_api_token",
@@ -60,10 +62,20 @@ public class SnapshotTablesCoverageTests
         // wrapped with this node's own DEK.
         "tbl_search_index_key", "tbl_search_index_manifest", "tbl_search_segment_tombstone",
         "tbl_article_chunk_embedding",
+        // What this node's index and vectors were built from (migration 052): a joiner starts empty and builds its own.
+        "tbl_search_state",
+
+        // Events this database already holds the effect of (migration 058): a join snapshot carries the table beside the replicated
+        // ones, a restore leaves it alone.
+        "tbl_sync_covered_event",
+        // Attachment links not made yet (migration 058): travels and stays like the table above.
+        "tbl_media_waiting_link",
 
         // Blind-node recovery bookkeeping (migration 030): retires waiting for their covering box,
         // and which boxes this PC's own slot has already been tried on.
         "tbl_recovery_box_pending_retire", "tbl_recovery_box_check",
+        // The mark that a box was retired with the proof of one password (057): this node's own judgement, as the check cache above is.
+        "tbl_recovery_box_covered",
 
         // One-time restore codes a blind node issued (migration 031) — a credential and its log.
         "tbl_blind_restore_code",
@@ -87,7 +99,9 @@ public class SnapshotTablesCoverageTests
         "tbl_shared_doors_state",
         // The removal processes this node drives or follows and what each step waits for (migration 051): the target role and folders of a demotion
         // live only here; other nodes learn the process from its offboarding_state events, never from a snapshot.
-        "tbl_offboarding", "tbl_offboarding_node"
+        "tbl_offboarding", "tbl_offboarding_node",
+        // The administrator's checks of shared servers for one removal (057): entered on the node that drives it, never taken from another.
+        "tbl_removal_check",
     ];
 
     [Fact]

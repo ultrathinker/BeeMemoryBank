@@ -6,7 +6,10 @@
     var isNew = !!pageData.isNew;
     var pageTreePath = pageData.treePath || '';
     var originalTitle = pageData.originalTitle || '';
-    var originalContent = pageData.originalContent || '';
+    var originalContent = asEditorText(pageData.originalContent);
+
+    // The editor holds every line ending as \n, whatever the stored text has: compare like with like.
+    function asEditorText(text) { return (text || '').replace(/\r\n?/g, '\n'); }
 
     var pageSignal = window.bmbGetPageSignal ? window.bmbGetPageSignal() : null;
     var pageOpts = pageSignal ? { signal: pageSignal } : false;
@@ -241,6 +244,7 @@
     var titleInput = form.querySelector('sl-input[name="title"]');
     var articleId = form.querySelector('input[name="id"]').value;
     var draftKey = articleId ? 'draft-article-' + articleId : 'draft-article-new-' + pageTreePath;
+    var mineKey = draftKey + '-mine';   // the person's own text, kept apart when they go on from the current one instead
 
     // Clickable breadcrumb under the title
     (function initBreadcrumb(attemptsLeft) {
@@ -282,64 +286,102 @@
     })(40);
 
     var isDirty = false;
+    var conflict = pageData.conflict || null;   // what the article is now, when somebody changed it meanwhile
+
+    function currentTags() {
+        return conceptTagify ? conceptTagify.value.map(function (t) { return t.value; }) : [];
+    }
+    var originalTags = (conflict ? conflict.tags : currentTags()).join(',');
+
+    // Until its script has run, the title field has no value of its own, only the one the page gave it.
+    function currentTitle() {
+        if (!titleInput) return '';
+        return titleInput.value !== undefined ? titleInput.value : titleInput.getAttribute('value') || '';
+    }
+
+    // The editor holds what the server holds: nothing of the person's own to keep.
+    function isAsSaved(title, content, tags) {
+        return title === originalTitle && asEditorText(content) === originalContent && tags === originalTags;
+    }
 
     function saveDraft() {
-        if (isProtected || isCreateProtected()) return;
-        var currentTitle = titleInput ? titleInput.value : '';
+        if (isProtected || isCreateProtected()) return false;
+        var title = currentTitle();
         var currentContent = easyMDE.value();
-        var currentConceptTags = conceptTagify ? conceptTagify.value.map(function (t) { return t.value; }).join(',') : '';
-        if (currentTitle === originalTitle && currentContent === originalContent) {
-            localStorage.removeItem(draftKey);
-            isDirty = false;
-            return;
-        }
-        localStorage.setItem(draftKey, JSON.stringify({
-            title: currentTitle, content: currentContent, conceptTags: currentConceptTags,
-            savedAt: new Date().toISOString()
-        }));
+        var currentConceptTags = currentTags().join(',');
         isDirty = false;
+        if (isAsSaved(title, currentContent, currentConceptTags)) {
+            localStorage.removeItem(draftKey);
+            return false;
+        }
+        storeDraft(draftKey, title, currentContent, currentConceptTags);
+        return true;
+    }
+
+    function storeDraft(key, title, content, conceptTags) {
+        localStorage.setItem(key, JSON.stringify({
+            title: title, content: content, conceptTags: conceptTags, savedAt: new Date().toISOString()
+        }));
+    }
+
+    // The draft to offer: what was typed last, or else the text kept apart.
+    function offeredDraft() {
+        var keys = [draftKey, mineKey];
+        for (var i = 0; i < keys.length; i++) {
+            var saved = localStorage.getItem(keys[i]);
+            if (!saved) continue;
+            var draft = JSON.parse(saved);
+            if (!isAsSaved(draft.title, draft.content, draft.conceptTags || '')) return { key: keys[i], draft: draft };
+            localStorage.removeItem(keys[i]);
+        }
+        return null;
     }
 
     function checkForDraft() {
         if (isProtected) return;
-        var savedDraft = localStorage.getItem(draftKey);
-        if (!savedDraft) return;
-        var draft = JSON.parse(savedDraft);
         var btn = document.getElementById('btn-draft-recovery');
-        if (btn) btn.style.display = 'flex';
+        if (offeredDraft() && btn) btn.style.display = 'flex';
+        var shown = null;   // what the comparison dialog is showing
 
         btn?.addEventListener('click', function () {
-            var curContent = originalContent;
+            shown = offeredDraft();
+            if (!shown) return;
             var curPanel = document.getElementById('draft-current-panel');
             var savedPanel = document.getElementById('draft-saved-panel');
             var savedLabel = document.getElementById('draft-saved-label');
             if (curPanel && typeof window.bmbRenderMarkdown === 'function') {
-                curPanel.innerHTML = window.bmbRenderMarkdown(curContent);
+                curPanel.innerHTML = window.bmbRenderMarkdown(originalContent);
             }
             if (savedPanel && typeof window.bmbRenderMarkdown === 'function') {
-                savedPanel.innerHTML = window.bmbRenderMarkdown(draft.content || '');
+                savedPanel.innerHTML = window.bmbRenderMarkdown(shown.draft.content || '');
             }
             if (savedLabel) {
-                savedLabel.textContent = 'Draft from ' + new Date(draft.savedAt).toLocaleString();
+                savedLabel.textContent = 'Draft from ' + new Date(shown.draft.savedAt).toLocaleString();
             }
         });
 
-        document.getElementById('btn-draft-pick-current')?.addEventListener('click', function () {
-            localStorage.removeItem(draftKey);
+        function done() {
             if (btn) btn.style.display = 'none';
             document.getElementById('dlg-draft-compare')?.hide();
+        }
+
+        document.getElementById('btn-draft-pick-current')?.addEventListener('click', function () {
+            if (shown) localStorage.removeItem(shown.key);
+            done();
         });
         document.getElementById('btn-draft-cancel')?.addEventListener('click', function () {
             document.getElementById('dlg-draft-compare')?.hide();
         });
         document.getElementById('btn-draft-pick-draft')?.addEventListener('click', function () {
-            if (titleInput) titleInput.value = draft.title;
-            easyMDE.value(draft.content);
-            var draftConcepts = draft.conceptTags || '';
-            if (conceptTagify && draftConcepts) conceptTagify.loadOriginalValues(draftConcepts);
-            localStorage.removeItem(draftKey);
-            if (btn) btn.style.display = 'none';
-            document.getElementById('dlg-draft-compare')?.hide();
+            if (shown) {
+                if (titleInput) titleInput.value = shown.draft.title;
+                easyMDE.value(shown.draft.content);
+                var draftConcepts = shown.draft.conceptTags || '';
+                if (conceptTagify && draftConcepts) conceptTagify.loadOriginalValues(draftConcepts);
+                localStorage.removeItem(shown.key);
+                isDirty = true;
+            }
+            done();
         });
     }
 
@@ -349,15 +391,22 @@
 
     setInterval(function () { if (isDirty) saveDraft(); }, 3000);
 
+    // The draft stays until the server has taken the text: the page that opens after a successful save removes it
+    // (article-view.js). A save that fails, or meets an ended sign-in, leaves it to be offered again.
+    // The marker names this save's draft or nothing: one left by an earlier save that failed must not outlive it, or
+    // the next successful save would remove a draft the server never took.
     form.addEventListener('submit', function () {
-        isDirty = false;
-        localStorage.removeItem(draftKey);
+        try {
+            if (saveDraft()) sessionStorage.setItem('bmb-saved-draft', draftKey);
+            else sessionStorage.removeItem('bmb-saved-draft');
+        } catch (e) {}
     });
 
     form.querySelectorAll('sl-button[href]').forEach(function (b) {
         b.addEventListener('click', function () {
             isDirty = false;
             localStorage.removeItem(draftKey);
+            localStorage.removeItem(mineKey);
         });
     });
 
@@ -438,7 +487,7 @@
                     var data = res.body || {};
                     protPass = pass;
                     easyMDE.value(data.content || '');
-                    originalContent = data.content || '';
+                    originalContent = asEditorText(data.content);
                     protPassInput.value = '';
                     if (protGate) protGate.hidden = true;
                     if (contentBlock) contentBlock.hidden = false;
@@ -463,11 +512,20 @@
 
         // Sends the edited article, with the passphrase when this page has one (otherwise the node uses the unlock it kept for a quarter of an hour).
         // The one busy helper (BMB-311): `target` spins until the article is saved; `fail` says what went wrong, and what it says is not lost with the page.
+        var versionInput = form.querySelector('input[name="version"]');
+        var folderInput = form.querySelector('input[name="treePath"]');
+        var openedFolder = form.querySelector('input[name="originalTreePath"]').value;
+        var conflictDialog = document.getElementById('dlg-conflict');
+        var saveMineWith = null;   // the password of the save that met the changed article
+
+        // One write: title, folder (only when it was changed), text and tags, based on the version the editor was opened with.
         function saveProtected(target, passphrase, fail) {
             var payload = {
                 title: titleInput.value,
-                treePath: form.querySelector('input[name="treePath"]').value,
-                content: easyMDE.value()
+                treePath: folderInput.value !== openedFolder ? folderInput.value : null,
+                content: easyMDE.value(),
+                conceptTags: currentTags(),
+                version: versionInput.value || null
             };
             if (passphrase) payload.passphrase = passphrase;
             bmbBusy.run(target, function () {
@@ -475,18 +533,46 @@
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
-                }).then(function () {
-                    var tags = conceptTagify ? conceptTagify.value.map(function (t) { return t.value; }) : [];
-                    return bmbBusy.request('/api-proxy/article/' + articleId + '/concept-tags', {
-                        method: 'PUT',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ conceptTags: tags })
-                    }).catch(function () { }).then(function () {
-                        window.location.href = '/Article/View?id=' + articleId;
-                    });
+                }).then(function (res) {
+                    // An ended sign-in answers with the login page, which looks like success to the script: the text stays here.
+                    if (res.response.redirected || !res.body || !res.body.id) {
+                        throw new Error('Your session has ended. Sign in again in another tab, then save.');
+                    }
+                    isDirty = false;
+                    window.location.href = '/Article/View?id=' + articleId;
                 });
-            }, { quiet: true, error: fail });
+            }, {
+                quiet: true,
+                error: function (err) {
+                    var body = err && err.body;
+                    if (body && body.code === 'VersionMismatch') { askAboutConflict(body, passphrase); return; }
+                    fail(err);
+                }
+            });
         }
+
+        function askAboutConflict(current, passphrase) {
+            document.getElementById('dlg-reauth')?.hide();
+            saveMineWith = passphrase;
+            versionInput.value = current.currentVersion;
+            // A folder the person did not change follows the article, so that saving theirs does not move it back.
+            if (folderInput.value === openedFolder) {
+                folderInput.value = current.currentTreePath;
+                var pathText = document.getElementById('article-treepath-text');
+                if (pathText) pathText.textContent = current.currentTreePath;
+            }
+            openedFolder = current.currentTreePath;
+            document.getElementById('conflict-current-title').textContent = 'Current text — ' + current.currentTitle;
+            document.getElementById('conflict-current').textContent = current.currentContent || '(it could not be opened with this password)';
+            document.getElementById('conflict-mine').textContent = easyMDE.value();
+            conflictDialog.show();
+        }
+
+        document.getElementById('conflict-save-mine')?.addEventListener('click', function () {
+            var button = this;
+            conflictDialog.hide();
+            saveProtected(button, saveMineWith, function (err) { showToast(err.message); });
+        });
 
         // BMB-316: when the unlock is gone (or the password was wrong) the save asks for the password in a dialog over the editor; Cancel gives the
         // editor back as it was. Any other refusal (a blank title, a read-only folder ...) is said as it always was, in a toast.
@@ -673,6 +759,33 @@
             if (cp.value.length < 4) return fail('Password must be at least 4 characters.');
             if (cp.value !== (cp2 ? cp2.value : '')) return fail('Passwords do not match.');
         });
+    }
+
+    // Somebody else changed the article: the person may go on from their text instead. Their own is kept first, under a
+    // key of its own, which neither typing on nor saving touches; it is offered until they use it or turn it down.
+    document.getElementById('btn-conflict-take-current')?.addEventListener('click', function () {
+        storeDraft(mineKey, currentTitle(), easyMDE.value(), currentTags().join(','));
+        localStorage.removeItem(draftKey);
+        if (titleInput) titleInput.value = conflict.title;
+        easyMDE.value(asEditorText(conflict.content));
+        if (conceptTagify) {
+            conceptTagify.removeAllTags();
+            conceptTagify.addTags(conflict.tags);
+        }
+        form.querySelector('input[name="treePath"]').value = conflict.treePath;
+        var pathText = document.getElementById('article-treepath-text');
+        if (pathText) pathText.textContent = conflict.treePath;
+        var btn = document.getElementById('btn-draft-recovery');
+        if (btn) btn.style.display = 'flex';
+    });
+
+    // A page given back after a save that did not go through holds text the server does not have. An editor just opened
+    // holds the server's own, and must not write it over a draft.
+    if (!isNew && !isLocked && pageData.givenBack
+        && (asEditorText(easyMDE.value()) !== originalContent || currentTitle() !== originalTitle)) {
+        isDirty = true;
+        saveDraft();
+        isDirty = true;
     }
 
     checkForDraft();

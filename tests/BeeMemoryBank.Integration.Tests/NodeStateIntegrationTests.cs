@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.Integration.Tests;
 
+[Collection(HeavyOperationCollection.Name)]
 public class NodeStateIntegrationTests : IAsyncLifetime
 {
     private const string Password = "nodeStateIntegrationPw1";

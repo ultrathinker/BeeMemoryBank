@@ -46,6 +46,20 @@ public sealed class LinkGateTests : IClassFixture<SealIntentTests.Corpus>
     }
 
     [Fact]
+    public void A_link_where_the_copies_taken_before_an_update_belong_refuses_the_start()
+    {
+        LinkGate.ReservedNames.Should().Contain([PreUpdateCopyLayout.Folder, PreUpdateCopyLayout.FailureFile]);
+
+        var dir = NewDir();
+        var foreign = NewDir();
+        File.WriteAllText(Path.Combine(foreign, "kept.txt"), "not ours");
+        TestDirectoryLinks.Create(Path.Combine(dir, PreUpdateCopyLayout.Folder), foreign);
+
+        LinkGate.Linked(dir).Should().Equal(PreUpdateCopyLayout.Folder);
+        LinkGate.Refusal(dir)!.Code.Should().Be(SealIntent.UnsafeCode);
+    }
+
+    [Fact]
     public void A_folder_with_no_link_has_an_empty_inventory_and_no_refusal()
     {
         var dir = NewDir();

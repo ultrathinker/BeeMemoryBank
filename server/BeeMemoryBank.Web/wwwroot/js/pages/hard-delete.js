@@ -29,6 +29,7 @@
     const btnFinalDelete = document.getElementById('btn-final-delete');
 
     let currentItem = null;
+    let currentPreview = null;   // what the open folder dialog shows; the deletion is refused when it no longer matches
     let debounceTimer = null;
     let currentItems = [];
     let sortField = 'title';
@@ -176,8 +177,34 @@
         btnNext.disabled = end >= totalCount;
     }
 
+    function describePreview(p) {
+        const lines = [];
+        lines.push(p.status === 'A'
+            ? `<strong>This folder is live, not deleted.</strong> It holds <strong>${p.liveArticlesCount}</strong> live articles.`
+            : 'This is a deleted folder.');
+        if (p.liveFolderAtPath) lines.push('A live folder has the same path now. It and its articles are not touched.');
+        lines.push(`This will delete <strong>${p.articlesCount}</strong> articles, <strong>${p.subfoldersCount}</strong> folders, and <strong>${p.mediaCount}</strong> media files.`);
+        if (p.keptFoldersCount > 0) lines.push(`<strong>${p.keptFoldersCount}</strong> folders stay in the deleted list, because articles that are not deleted still name them.`);
+
+        const outcomes = { removed: 'is removed', moved: 'moves to the live folder', kept: 'is kept for this path' };
+        // A read-only rule kept by its path only forbids writing: it gives no access any more.
+        const outcomeOf = r => r.rule === 'read-only' && r.outcome === 'kept'
+            ? 'is kept for this path to forbid writing; it no longer gives access'
+            : outcomes[r.outcome] || escapeHtml(r.outcome);
+        if (p.rules.length > 0) {
+            const rules = p.rules.map(r =>
+                `<li>${escapeHtml(r.subjectKind)} <strong>${escapeHtml(r.subjectName)}</strong>: ${escapeHtml(r.rule)} on ${escapeHtml(r.path)} ${outcomeOf(r)}</li>`);
+            lines.push(`Folder rules of these people and roles:<ul style="margin:4px 0;">${rules.join('')}</ul>`);
+            if (p.rules.some(r => r.rule === 'allow' || (r.rule === 'read-only' && r.outcome !== 'moved'))) {
+                lines.push('<strong>A person or role that loses its last allow rule sees nothing.</strong>');
+            }
+        }
+        return lines.join('<br>');
+    }
+
     async function openDeleteDialog(item) {
         currentItem = item;
+        currentPreview = null;
         dlgDelete?.show();
 
         previewSpinner.style.display = 'block';
@@ -192,15 +219,17 @@
         if (item.type === 'folder') {
             try {
                 // bmb-busy-exempt: a read (a POST only because of its body); the dialog shows its own spinner while the preview loads
+                const afInput = document.querySelector('input[name="__RequestVerificationToken"]');
                 const r = await fetch('/api-proxy/hard-delete/folder/preview', Object.assign({
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ path: item.path })
+                    headers: { 'Content-Type': 'application/json', 'RequestVerificationToken': afInput ? afInput.value : '' },
+                    body: JSON.stringify({ folderId: item.id })
                 }, fetchOpts));
                 if (r.ok) {
                     const p = await r.json();
-                    if (gone()) return;
-                    previewText.innerHTML = `This will delete <strong>${p.articlesCount}</strong> articles, <strong>${p.subfoldersCount}</strong> folders, and <strong>${p.mediaCount}</strong> media files.`;
+                    if (gone() || currentItem !== item) return;
+                    currentPreview = p;
+                    previewText.innerHTML = describePreview(p);
                 } else {
                     previewText.textContent = 'Failed to load folder preview.';
                 }
@@ -215,13 +244,16 @@
 
         previewSpinner.style.display = 'none';
         previewContent.style.display = 'block';
+        validateDelete();
     }
 
     function validateDelete() {
         if (!currentItem) return;
         const expected = currentItem.type === 'folder' ? currentItem.path : currentItem.title;
         const match = confirmInput.value === expected;
-        btnFinalDelete.disabled = !match || !confirmCheckbox.checked;
+        // A folder is deleted only as it was previewed: without a preview there is nothing to confirm.
+        const previewed = currentItem.type !== 'folder' || currentPreview !== null;
+        btnFinalDelete.disabled = !match || !confirmCheckbox.checked || !previewed;
     }
 
     if (confirmInput) confirmInput.addEventListener('sl-input', validateDelete);
@@ -232,12 +264,15 @@
             const url = currentItem.type === 'folder'
                 ? '/api-proxy/hard-delete/folder'
                 : `/api-proxy/hard-delete/article/${currentItem.id}`;
-            const body = currentItem.type === 'folder' ? JSON.stringify({ path: currentItem.path }) : null;
+            const body = currentItem.type === 'folder'
+                ? JSON.stringify({ folderId: currentItem.id, status: currentPreview.status, token: currentPreview.token })
+                : null;
             // A long operation (BMB-311): a folder is deleted with everything in it; the pop-up covers the page, a refusal is written in the dialog.
             await bmbBusy.run(btnFinalDelete, async function () {
+                const afInput = document.querySelector('input[name="__RequestVerificationToken"]');
                 const res = (await bmbBusy.request(url, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'RequestVerificationToken': afInput ? afInput.value : '' },
                     body: body
                 })).body || {};
                 if (gone()) return;   // the page was left while it ran: bmbBusy says so once (success below); the deletion itself is not taken back
@@ -280,7 +315,11 @@
                 : `/api-proxy/hard-delete/restore/article/${item.id}`;
             // A long operation (BMB-311): a folder comes back with everything in it; a refusal is written in the dialog, next to the button.
             await bmbBusy.run(btnRestoreConfirm, async function () {
-                const data = (await bmbBusy.request(url, { method: 'POST' })).body || {};
+                const afInput = document.querySelector('input[name="__RequestVerificationToken"]');
+                const data = (await bmbBusy.request(url, {
+                    method: 'POST',
+                    headers: { 'RequestVerificationToken': afInput ? afInput.value : '' }
+                })).body || {};
                 const name = item.type === 'folder'
                     ? (data.newFolderPath || `[RESTORED] ${item.title}`)
                     : (data.newTitle || `[RESTORED] ${item.title}`);

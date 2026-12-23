@@ -16,6 +16,9 @@ public static class SnapshotStaging
     // database is the vault in clear (key slots, password hashes, titles, paths), so these get the same place and rules as the snapshot's copy.
     private const string WorkPrefix = "work-";
 
+    // Plaintext article/folder/vault exports waiting for a one-shot download token.
+    private const string ExportPrefix = "export-";
+
     public static string DirIn(string dataPath) => Path.Combine(dataPath, "tmp");
 
     /// <summary>The SQLite sidecars of a database file: its rollback journal, its write-ahead log and the log's shared memory.</summary>
@@ -113,6 +116,9 @@ public static class SnapshotStaging
     /// <summary>A staging copy and each of its SQLite sidecars.</summary>
     private static IEnumerable<string> NamesOf(string copy) => [copy, .. SidecarSuffixes.Select(suffix => copy + suffix)];
 
+    /// <summary>True while the copy or one of its SQLite sidecars exists.</summary>
+    public static bool IsThere(string copy) => NamesOf(copy).Any(Exists);
+
     /// <summary>The staging copy a file belongs to: the file's own name, or its name without a sidecar suffix.</summary>
     private static string CopyName(string file)
     {
@@ -160,8 +166,19 @@ public static class SnapshotStaging
     }
 
     /// <summary>
-    /// Removes what an interrupted snapshot, join or restore left (the staging files and any SQLite sidecar of theirs, the archives and the
-    /// folders they were extracted to). Only for a node's start, when none of them can be in progress; returns how many entries were removed.
+    /// A new, empty, owner-only file for a prepared export download (plaintext markdown or ZIP archive) in the staging folder,
+    /// never the OS temp folder. Caller opens it with <c>FileMode.Open</c> or <c>FileMode.Create</c> to keep the permissions.
+    /// </summary>
+    public static string NewExportFile(string dataPath)
+    {
+        var path = Path.Combine(EnsureDir(dataPath), ExportPrefix + Guid.NewGuid().ToString("N") + Suffix);
+        OwnerOnlyFile.CreateNew(path).Dispose();
+        return path;
+    }
+
+    /// <summary>
+    /// Removes what an interrupted snapshot, join, restore or export left (the staging files and any SQLite sidecar of theirs, the archives and the
+    /// folders they were extracted to, and prepared export files). Only for a node's start, when none of them can be in progress; returns how many entries were removed.
     /// Files and folders of any other name in the staging folder are left alone, and one that cannot be removed is skipped.
     /// </summary>
     public static int Sweep(string dataPath)
@@ -178,6 +195,10 @@ public static class SnapshotStaging
         foreach (var archive in Directory.EnumerateFiles(dir, WorkPrefix + "*").ToList())
         {
             if (TryCleanupFile(archive)) removed++;
+        }
+        foreach (var export in Directory.EnumerateFiles(dir, ExportPrefix + "*").ToList())
+        {
+            if (TryCleanupFile(export)) removed++;
         }
         foreach (var folder in Directory.EnumerateDirectories(dir, WorkPrefix + "*").ToList())
         {

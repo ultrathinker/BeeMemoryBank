@@ -330,7 +330,7 @@ public partial class ConceptTagRepository
         }
         else
         {
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             await conn.ExecuteAsync("DELETE FROM tbl_concept_tag_edge", transaction: tx);
             await conn.ExecuteAsync(
                 @"INSERT INTO tbl_concept_tag_edge (tag_id_a, tag_id_b, article_id)

@@ -45,6 +45,9 @@ public sealed record SealSwapResolution(
 /// </summary>
 public static class SealSwapResolver
 {
+    /// <summary>The same code as the diagnosis of a data folder gives a database file that cannot be read.</summary>
+    private const string UnavailableCode = "database_unavailable";
+
     private const string Db = VaultStoreProbe.Database;
     private const string Chat = VaultStoreProbe.Chat;
     private const string Boot = VaultStoreProbe.Boot;
@@ -125,7 +128,12 @@ public static class SealSwapResolver
             var target = Path.Combine(d, f + VaultStoreProbe.SealNewSuffix);
             var live = Path.Combine(d, f);
             if (!File.Exists(target) || !File.Exists(live) || new FileInfo(live).Length == 0) continue;
-            if (!VaultStoreProbe.HasSqliteMagic(live) || f == Boot) foreign.Add(f);
+            var header = DatabaseFileReader.ReadHeader(live);
+            if (header.State == DatabaseHeaderState.Unavailable)
+                return new SealSwapResolution(SealResolveAction.Refused, Refusal: new SealStartRefusal(UnavailableCode, [f],
+                    "The database file " + f + " is busy or unavailable (" + header.Reason + "), so the interrupted encryption of this node cannot be "
+                    + "finished. Close the program that uses it and start again. Nothing was opened, created, changed or deleted."));
+            if (header.State != DatabaseHeaderState.Sqlite || f == Boot) foreign.Add(f);
         }
         if (foreign.Count > 0)
             return new SealSwapResolution(SealResolveAction.Refused, Refusal: LeftoverRefusal(d, foreign.Select(f => f + VaultStoreProbe.SealNewSuffix).ToList()));

@@ -22,11 +22,13 @@ public record ArticleResponse(
     DateTime CreatedAt,
     DateTime UpdatedAt,
     bool Protected = false,
-    string? ProtectionHint = null)
+    string? ProtectionHint = null,
+    // The article's version (ArticleVersionToken): what If-Match takes, and the ETag of GET /api/articles/{id}.
+    string? Version = null)
 {
     public static ArticleResponse From(BeeMemoryBank.Core.Models.Article a, List<string> conceptTags) => new(
         a.Id, a.Title, a.TreePath, conceptTags, a.EmbeddingPending, a.Status, a.CreatedAt, a.UpdatedAt,
-        a.Protected, a.ProtectionHint);
+        a.Protected, a.ProtectionHint, BeeMemoryBank.Core.Models.ArticleVersionToken.Of(a));
 }
 
 public record ArticleContentResponse(Guid Id, string Content);
@@ -294,7 +296,9 @@ public record WhitelistEntryResponse(
     string? ReportedAppVersion = null,
     string? SuggestedOwnership = null,
     Guid? SuggestedOwnerPersonId = null,
-    string? SuggestedOwnerLabel = null)
+    string? SuggestedOwnerLabel = null,
+    // What the caller should be told about the change just made (an address kept on this node only), or null.
+    string? Notice = null)
 {
     public static WhitelistEntryResponse From(BeeMemoryBank.Core.Models.WhitelistEntry e) =>
         From(e, state: null, firstSuperadmin: null);
@@ -383,7 +387,9 @@ public record RestoreProgressResponse(
     int PercentageComplete,
     string? StatusMessage,
     string? ErrorMessage,
-    bool RequiresMasterPassword
+    bool RequiresMasterPassword,
+    // What a restore that did happen could not finish (attachments, clean-up); null or empty when there is nothing to say.
+    IReadOnlyList<string>? Warnings = null
 );
 
 public record SnapshotUploadResponse(

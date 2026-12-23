@@ -62,13 +62,16 @@ public sealed class SealedCliTests : IDisposable
     private async Task BuildSealedAsync()
     {
         (await PlainNode.InitAsync(_dir, "admin", Password)).Should().Be(0);
-        (await ArticleCommand.HandleCreateAsync(_dir, _canary, "/Work", "body text", Password)).Should().Be(0);
         byte[] dek;
+        // Create the canary article in the same open scope so we await UnlockAsync's post-unlock catch-ups
+        // once, rather than exiting ArticleCommand.HandleCreateAsync with detached background tasks still
+        // running against beememorybank.db when the next CliServiceProvider opens or seals it.
         await using (var services = await CliServiceProvider.CreateAsync(_dir))
         {
             using var scope = services.CreateScope();
             var session = scope.ServiceProvider.GetRequiredService<SessionService>();
             (await session.UnlockAsync(Password)).Should().BeTrue();
+            await scope.ServiceProvider.GetRequiredService<ArticleService>().CreateAsync(_canary, "/Work", [], "body text");
             await scope.ServiceProvider.GetRequiredService<KeyManagementService>().AddRecoveryKeyAsync();
             dek = session.GetMasterDek();
             await AwaitPostUnlockCatchUps(session);
@@ -300,5 +303,31 @@ public sealed class SealedCliTests : IDisposable
 
         (await VaultCommand.VerifyAsync(_dir, output)).Should().Be(1);
         output.ToString().Should().Contain("not_sealed");
+    }
+
+    [Fact]
+    public async Task Rekey_on_a_busy_database_refuses_in_one_line_with_exit_3()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        (await PlainNode.InitAsync(_dir, "admin", Password)).Should().Be(0);
+        var originalIn = Console.In;
+        var originalErr = Console.Error;
+        var stderr = new StringWriter();
+        int exit;
+        try
+        {
+            Console.SetIn(new StringReader(Password + "\n"));
+            Console.SetError(stderr);
+            using var held = new FileStream(Path_("beememorybank.db"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            exit = await RekeyCommand.HandleAsync(_dir, passwordStdin: true, progressJson: false);
+        }
+        finally
+        {
+            Console.SetIn(originalIn);
+            Console.SetError(originalErr);
+        }
+
+        exit.Should().Be((int)BeeMemoryBank.Rekey.RekeyExit.FailedBeforeSwap);
+        stderr.ToString().Should().Contain("busy or unavailable").And.NotContain("   at ");
     }
 }

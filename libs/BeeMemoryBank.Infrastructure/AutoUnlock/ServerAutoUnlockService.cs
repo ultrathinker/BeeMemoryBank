@@ -130,6 +130,8 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
     public const string KeyFileEnvironmentVariable = "BMB_AUTO_UNLOCK_KEY_FILE";
     public const string RecordFileName = "server-auto-unlock.enabled";
     public const string NodeKeyFileName = "server-auto-unlock.key";
+    /// <summary>A new secret on its way into the node's key file (<see cref="RenewNodeSecretAsync"/>); read at a start beside that file.</summary>
+    public const string NextKeyFileName = "server-auto-unlock.key.next";
     public const string PhraseRequired = "START UNLOCKED";
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
@@ -147,6 +149,8 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
     private readonly Func<string?> _configuredKeyFile;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private volatile string? _notice;
+    /// <summary>Said for as long as the end of a renewal cannot be done.</summary>
+    private volatile string? _unfinishedRenewal;
 
     public ServerAutoUnlockService(IKeySlotRepository slots, SessionService session, string dataPath, HostRole role,
         IDbConnectionFactory? factory = null, IUnlockMaterialMirror? mirror = null, ISealedAutoUnlockHost? sealedHost = null, BootStore? bootStore = null,
@@ -172,6 +176,8 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
     public string RecordPath => Path.Combine(_dataPath, RecordFileName);
 
     public string NodeKeyFilePath => Path.Combine(_dataPath, NodeKeyFileName);
+
+    public string NextKeyFilePath => Path.Combine(_dataPath, NextKeyFileName);
 
     /// <summary>The operator's key file when <c>BMB_AUTO_UNLOCK_KEY_FILE</c> is set and not empty, else null.</summary>
     public string? ConfiguredKeyFilePath => _configuredKeyFile() is { Length: > 0 } configured ? configured : null;
@@ -283,8 +289,8 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
             _logger?.LogWarning("Start unlocked after a restart: the configured key file cannot be used; the vault stays locked.");
             return false;
         }
-        var secret = _keyFiles.ReadSecret(KeyFilePath, out var problem);
-        if (secret is null)
+        var secrets = ReadSecrets(out var problem);
+        if (secrets.Count == 0)
         {
             // The configured file is named by its variable, never by its path.
             _logger?.LogWarning("Start unlocked after a restart: the key file ({Source}) is not usable ({Problem}); the vault stays locked.",
@@ -298,19 +304,33 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
             // boot store the old door and the re-sealed one both match, and only the unlock (sentinel, door check) knows which key was committed.
             // A crash before the commit leaves the same pair the other way round; the order only saves an attempt.
             string? refusal = null;
-            foreach (var slot in evaluation.MatchingSlots)
-            {
-                var outcome = await TryUnlockThroughAsync(slot, record, secret, nodeRepo, ct).ConfigureAwait(false);
-                if (outcome is null) return true;
-                refusal ??= outcome;
-            }
+            foreach (var secret in secrets)
+                foreach (var slot in evaluation.MatchingSlots)
+                {
+                    var outcome = await TryUnlockThroughAsync(slot, record, secret, nodeRepo, ct).ConfigureAwait(false);
+                    if (outcome is null) return true;
+                    refusal ??= outcome;
+                }
             _logger?.LogWarning("Start unlocked after a restart: {Refusal}; the vault stays locked.", refusal ?? "the enable record names no slot");
             return false;
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(secret);
+            foreach (var secret in secrets) CryptographicOperations.ZeroMemory(secret);
         }
+    }
+
+    /// <summary>
+    /// The secrets a start may try: the key file's, then - for a file the node made - a new one a renewal had not yet moved into it. The caller
+    /// clears them. <paramref name="problem"/> says why the key file itself gave none.
+    /// </summary>
+    private List<byte[]> ReadSecrets(out string? problem)
+    {
+        var secrets = new List<byte[]>();
+        if (_keyFiles.ReadSecret(KeyFilePath, out problem) is { } main) secrets.Add(main);
+        if (ConfiguredKeyFilePath is null && File.Exists(NextKeyFilePath) && _keyFiles.ReadSecret(NextKeyFilePath, out _) is { } next)
+            secrets.Add(next);
+        return secrets;
     }
 
     /// <summary>One door of <see cref="TryUnlockAsync"/>: null when it unlocked, otherwise the fixed sentence of the refusal (no key, no path).</summary>
@@ -418,6 +438,13 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
         await _lock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            // A file operation that fails here must not close the database this step belongs to: the server has both secrets and opens with either.
+            try { await FinishRenewalUnderLockAsync(ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger?.LogWarning("Start unlocked after a restart: the new secret could not be moved into its key file ({Failure}); it is tried again.",
+                    ex.GetType().Name);
+            }
             var slots = (await _slots.GetAllAsync().ConfigureAwait(false)).Where(s => s.SlotType == SlotType).ToList();
             if (slots.Count == 0) return;
             var record = File.Exists(RecordPath) ? ReadRecord() : null;
@@ -452,14 +479,12 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
         if (evaluation.State == ServerAutoUnlockState.Armed && Role == HostRole.Server)
         {
             var configured = ConfiguredKeyFilePath;
-            var secret = configured is not null && ConfiguredKeyFileAliasesNodeKeyFile(configured)
-                ? null
-                : _keyFiles.ReadSecret(KeyFilePath, out _);
-            if (secret is not null)
+            var secrets = configured is not null && ConfiguredKeyFileAliasesNodeKeyFile(configured) ? [] : ReadSecrets(out _);
+            try
             {
-                try
+                // Any door the record names that a secret opens to a key the record names (its current or, mid-rotation, its next one).
+                foreach (var secret in secrets)
                 {
-                    // Any door the record names that the secret opens to a key the record names (its current or, mid-rotation, its next one).
                     foreach (var slot in evaluation.MatchingSlots)
                     {
                         byte[] dek;
@@ -469,14 +494,16 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
                         CryptographicOperations.ZeroMemory(dek);
                         if (enabled) break;
                     }
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(secret);
+                    if (enabled) break;
                 }
             }
+            finally
+            {
+                foreach (var secret in secrets) CryptographicOperations.ZeroMemory(secret);
+            }
         }
-        var notice = Interlocked.Exchange(ref _notice, null);
+        var once = Interlocked.Exchange(ref _notice, null);
+        var notice = _unfinishedRenewal ?? once;
         return new ServerAutoUnlockStatus(Role, enabled, evaluation.State, ConfiguredKeyFilePath is not null, notice);
     }
 
@@ -485,7 +512,7 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
     /// <summary>
     /// Turns the checkbox on (spec 11.2 "Turning it on"). The caller (the route) has checked the role, the password and the phrase. The writes
     /// happen in this order so that every prefix of them is inert: the key file (node-created case), the slot, its door (sealed node), the enable
-    /// record, the boot meta mirror. The session must be unlocked.
+    /// record, the boot meta mirror. The session must be unlocked. Refused (<c>already_on</c>) while the option is on and works.
     /// </summary>
     public async Task EnableAsync(CancellationToken ct = default)
     {
@@ -495,9 +522,20 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
         byte[]? secret = null;
         var createdKeyFile = false;
         var recordWritten = false;
+        IDisposable? keyOperation = null;
         try
         {
+            // Not while the vault's key is being replaced: the door would be sealed to the key that is leaving, and the node would
+            // simply start locked.
+            keyOperation = KeyOperationLock.TryEnter(_factory.DatabaseId, "switching on \"start unlocked after a restart\"")
+                ?? throw new ServerAutoUnlockException("key_operation_busy",
+                    KeyOperationLock.Busy(_factory.DatabaseId, "\"Start unlocked after a restart\""));
             masterDek = _session.GetMasterDek();   // throws SessionLockedException when locked
+
+            // Turning on what already works would replace the working key file before the new door and record are there.
+            if (await WorksAlreadyAsync(masterDek, ct).ConfigureAwait(false))
+                throw new ServerAutoUnlockException("already_on",
+                    "\"Start unlocked after a restart\" is already on and works. Turn it off first to set it up again.");
 
             var configured = ConfiguredKeyFilePath;
             if (configured is not null)
@@ -548,6 +586,7 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
             WriteRecord(record);
             recordWritten = true;
 
+            _unfinishedRenewal = null;
             if (_boot is { Exists: true }) await _boot.SetMetaAsync(BootMetaKeys.ServerAutoUnlock, "1", ct).ConfigureAwait(false);
             await AuditAsync("server_auto_unlock_enabled").ConfigureAwait(false);
         }
@@ -562,7 +601,36 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
         {
             if (masterDek is not null) CryptographicOperations.ZeroMemory(masterDek);
             if (secret is not null) CryptographicOperations.ZeroMemory(secret);
+            keyOperation?.Dispose();
             _lock.Release();
+        }
+    }
+
+    /// <summary>The working key file opens a door the record names, and behind it is the current master key. Called under the lock.</summary>
+    private async Task<bool> WorksAlreadyAsync(byte[] masterDek, CancellationToken ct)
+    {
+        // A configured file that is the node's own file is refused by the caller as invalid, whatever it opens.
+        if (ConfiguredKeyFilePath is { } configured && ConfiguredKeyFileAliasesNodeKeyFile(configured)) return false;
+        var evaluation = await EvaluateAsync(ct).ConfigureAwait(false);
+        if (evaluation.State != ServerAutoUnlockState.Armed || !evaluation.Record!.NamesDek(DekFingerprint.Of(masterDek))) return false;
+        var secrets = ReadSecrets(out _);
+        try
+        {
+            foreach (var secret in secrets)
+                foreach (var slot in evaluation.MatchingSlots)
+                {
+                    byte[] dek;
+                    try { dek = slot.Open(secret); }
+                    catch (CryptographicException) { continue; }
+                    var current = CryptographicOperations.FixedTimeEquals(dek, masterDek);
+                    CryptographicOperations.ZeroMemory(dek);
+                    if (current) return true;
+                }
+            return false;
+        }
+        finally
+        {
+            foreach (var secret in secrets) CryptographicOperations.ZeroMemory(secret);
         }
     }
 
@@ -576,6 +644,7 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
         try
         {
             var didAnything = File.Exists(RecordPath);
+            _unfinishedRenewal = null;
             DeleteRecordFile();
             foreach (var slot in (await _slots.GetAllAsync().ConfigureAwait(false)).Where(s => s.SlotType == SlotType))
             {
@@ -603,6 +672,113 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
         DeleteRecordFile();
         WipeNodeKeyFile();
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// A new secret in the node's own key file when the master key was changed for a removal after the option was switched on
+    /// (<paramref name="changedAtUtc"/>): the door is sealed again from its public key, so a copy of the old file would still open every later copy of
+    /// the data. Nothing when the option is off or the operator supplies the file. True when a new secret was written.
+    /// <para>Unlike turning the option on, this starts from an armed server, and a failure or a crash at any point must leave it armed: the new secret
+    /// is written beside the old one, the record names the door before and after, the door is replaced in place, and only then does the new secret
+    /// take the key file's place.</para>
+    /// </summary>
+    public async Task<bool> RenewNodeSecretAsync(DateTime changedAtUtc, CancellationToken ct = default)
+    {
+        if (Role != HostRole.Server || ConfiguredKeyFilePath is not null || !_session.IsUnlocked) return false;
+        await _lock.WaitAsync(ct).ConfigureAwait(false);
+        byte[]? current = null;
+        byte[]? secret = null;
+        try
+        {
+            await FinishRenewalUnderLockAsync(ct).ConfigureAwait(false);   // one an earlier try left half done
+            var evaluation = await EvaluateAsync(ct).ConfigureAwait(false);
+            if (evaluation.State != ServerAutoUnlockState.Armed
+                || !DateTime.TryParse(evaluation.Record!.EnabledAt, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out var enabled)
+                || enabled.ToUniversalTime() >= changedAtUtc)
+                return false;
+            var record = evaluation.Record!;
+            var row = (await _slots.GetAllAsync().ConfigureAwait(false)).FirstOrDefault(s => s.SlotType == SlotType && record.Names(SlotHash(s)));
+            if (row is null) return false;
+
+            current = _session.GetMasterDek();
+            secret = RandomNumberGenerator.GetBytes(32);
+            _keyFiles.WipeAndDelete(NextKeyFilePath);
+            _keyFiles.WriteNew(NextKeyFilePath, secret);
+            var replacement = Doors.WithDoor(row, Doors.Seal(SlotType, secret, null, current));
+            await ReplaceRecordAsync(record with
+            {
+                SlotSha256 = SlotHash(row), NextSlotSha256 = SlotHash(replacement), NextDekFingerprint = DekFingerprint.Of(current),
+            }, ct).ConfigureAwait(false);
+            if (!await SlotDoors.ReplaceSlotDoorAsync(_slots, _mirror, replacement, row.EncryptedMasterDek, _logger).ConfigureAwait(false))
+            {
+                await ReplaceRecordAsync(record, CancellationToken.None).ConfigureAwait(false);
+                _keyFiles.WipeAndDelete(NextKeyFilePath);
+                return false;
+            }
+            // The record now carries the time of the change the secret was made for: a later change is owed another.
+            await FinishRenewalUnderLockAsync(CancellationToken.None, changedAtUtc.ToUniversalTime().ToString("o")).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            if (current is not null) CryptographicOperations.ZeroMemory(current);
+            if (secret is not null) CryptographicOperations.ZeroMemory(secret);
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// The end of a renewal, also one that a crash or a failure stopped: a secret waiting beside the key file takes its place when the slot is the
+    /// door it opens, and goes when the slot was never replaced. Called under the lock with the database open.
+    /// <para><paramref name="madeFor"/> is the time of the key change the renewal under way was made for. One finished later keeps the record's
+    /// earlier time: the key may have changed again in between, and that change is still owed a secret of its own.</para>
+    /// </summary>
+    private async Task FinishRenewalUnderLockAsync(CancellationToken ct, string? madeFor = null)
+    {
+        try
+        {
+            await FinishRenewalStepsAsync(madeFor, ct).ConfigureAwait(false);
+            _unfinishedRenewal = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _unfinishedRenewal = "\"Start unlocked after a restart\" has a new secret it could not move into its key file. The server still opens itself. "
+                + "Check that the node may write to its data folder and that the disk is not full; it is tried again.";
+            throw;
+        }
+    }
+
+    private async Task FinishRenewalStepsAsync(string? madeFor, CancellationToken ct)
+    {
+        if (ConfiguredKeyFilePath is not null || !File.Exists(NextKeyFilePath)) return;
+        if (!File.Exists(RecordPath) || ReadRecord() is not { } record) return;
+        var row = (await _slots.GetAllAsync().ConfigureAwait(false)).FirstOrDefault(s => s.SlotType == SlotType && record.Names(SlotHash(s)));
+        if (row is null) return;
+        var next = _keyFiles.ReadSecret(NextKeyFilePath, out _);
+        if (next is null) return;
+        byte[]? dek = null;
+        try
+        {
+            try { dek = Doors.OpenSlot(row, next); }
+            catch (CryptographicException)
+            {
+                // The door was never replaced: the key file still opens it.
+                await ReplaceRecordAsync(record with { SlotSha256 = SlotHash(row), NextSlotSha256 = null, NextDekFingerprint = null }, ct)
+                    .ConfigureAwait(false);
+                _keyFiles.WipeAndDelete(NextKeyFilePath);
+                return;
+            }
+            await _keyFiles.ReplaceAsync(NodeKeyFilePath, next, ct).ConfigureAwait(false);
+            await ReplaceRecordAsync(new ServerEnableRecord(1, SlotHash(row), DekFingerprint.Of(dek), madeFor ?? record.EnabledAt), ct)
+                .ConfigureAwait(false);
+            _keyFiles.WipeAndDelete(NextKeyFilePath);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(next);
+            if (dek is not null) CryptographicOperations.ZeroMemory(dek);
+        }
     }
 
     // --- the quiet rotation (2.12) ---------------------------------------------------------------------------------------------------
@@ -760,6 +936,7 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
         try
         {
             _keyFiles.WipeAndDelete(NodeKeyFilePath);
+            _keyFiles.WipeAndDelete(NextKeyFilePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -172,10 +172,8 @@ public static class BmbPaths
     /// data living inside it would be destroyed on the next update.
     /// </summary>
     /// <remarks>
-    /// Shared by <see cref="ProfileService.AddProfile"/> (or equivalent) callers that accept a
-    /// user-supplied explicit vault path, and by <c>UpdateService</c>'s own pre-apply guard —
-    /// both need the SAME answer to "would this path get destroyed by an update", so this lives
-    /// in one place instead of two copies silently drifting apart.
+    /// For <see cref="ProfileService.AddProfile"/> (or equivalent) callers that accept a
+    /// user-supplied explicit vault path: would this path get destroyed by an update.
     /// </remarks>
     public static bool IsInsideVelopackCurrentDir(string path)
     {

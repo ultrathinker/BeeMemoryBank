@@ -48,6 +48,8 @@ public class UsersPageScriptTests
     [InlineData("the_edit_dialog_of_an_ordinary_user_offers_no_superadmin")]
     [InlineData("a_superadmin_picked_in_the_edit_dialog_is_not_sent")]
     [InlineData("choosing_superadmin_in_the_add_dialog_shows_what_it_is")]
+    [InlineData("the_edit_dialog_says_an_open_role_does_not_open_an_account_that_is_limited")]
+    [InlineData("the_edit_dialog_says_nothing_of_a_limit_for_an_open_account")]
     public void TheEditDialogDoesNotMoveAnybodyAcrossTheSuperadminLine(string scenario)
     {
         var (ok, detail) = RunScenario(scenario);

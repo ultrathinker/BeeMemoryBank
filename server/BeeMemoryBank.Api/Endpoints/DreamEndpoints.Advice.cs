@@ -41,7 +41,8 @@ public static partial class DreamEndpoints
 
             // Checked as served (plan 3.4): one that no longer stands comes back expired, with its reason, this once.
             var checkedItems = await ctx.RequestServices.GetRequiredService<DreamAdviceValidator>().CheckListAsync(items);
-            return Results.Ok(new DreamAdviceListResponse(total, checkedItems.Select(a => a.ToDto()).ToList()));
+            var dtos = await DreamMoveAccess.AttachAsync(checkedItems, checkedItems.Select(a => a.ToDto()).ToList(), ctx.RequestServices);
+            return Results.Ok(new DreamAdviceListResponse(total, dtos));
         }
         catch (SessionLockedException)
         {
@@ -55,7 +56,9 @@ public static partial class DreamEndpoints
         {
             var advice = await ctx.RequestServices.GetRequiredService<DreamStore>().GetAdviceAsync(id);
             if (advice is null) return NotFound("Advice");
-            return Results.Ok((await ctx.RequestServices.GetRequiredService<DreamAdviceValidator>().CheckOneAsync(advice)).ToDto());
+            var checkedAdvice = await ctx.RequestServices.GetRequiredService<DreamAdviceValidator>().CheckOneAsync(advice);
+            var dtos = await DreamMoveAccess.AttachAsync([checkedAdvice], [checkedAdvice.ToDto()], ctx.RequestServices);
+            return Results.Ok(dtos[0]);
         }
         catch (SessionLockedException)
         {

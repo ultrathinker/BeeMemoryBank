@@ -294,9 +294,8 @@ public sealed class SuperadminDoorsPublisher(
                     ActorType = "system",
                     ActorName = identity.DisplayName,
                 };
-                evt.Signature = NodeIdentityVault.SignWithIdentityOrGetDek(
-                    identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-                    identity.NodeId, session.GetMasterDek, EventSignature.BuildPayload(evt));
+                evt.Signature = await NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+                    identity, nodeRepo, session.GetMasterDek, EventSignature.BuildPayload(evt)).ConfigureAwait(false);
 
                 await eventLogRepo.AppendAsync(evt).ConfigureAwait(false);
                 await stateRepo.RecordPublishedDigestAsync(digest).ConfigureAwait(false);

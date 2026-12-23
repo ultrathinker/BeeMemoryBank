@@ -20,8 +20,6 @@ public class PeerHttpArchitectureTests
     /// <summary>Handlers that are built without the connector, and why that is safe: the client dials this node's own front, or a fixed address no peer can name.</summary>
     private static readonly Allowed[] NotAPeer =
     [
-        new("server/BeeMemoryBank.Api/Endpoints/ChatEndpoints.Attachments.cs",
-            "the chat's image fetch: it has its own guard against internal addresses (the ImageFetchClient of the chat) and is no peer"),
         new("server/BeeMemoryBank.Api/Services/BlindBackup/S3RecoverySetWriter.cs",
             "an S3 endpoint the owner configured for the backup of this node; it is no peer and no join"),
         new("server/BeeMemoryBank.BlindConsole/ApiProxy.cs",
@@ -99,6 +97,14 @@ public class PeerHttpArchitectureTests
             var text = Read(host);
             var registration = text[text.IndexOf("NoRedirectClientName", StringComparison.Ordinal)..];
             registration[..Math.Min(registration.Length, 260)].Should().Contain("PeerHttp.NoRedirectHandler()", host + ": the named no-redirect client has the checked connect");
+            var probeRegistration = text[text.IndexOf("ProbeRelayClientName", StringComparison.Ordinal)..];
+            probeRegistration[..Math.Min(probeRegistration.Length, 320)].Should().Contain("HostAddressPolicy.PublicNetwork", host + ": the probe-relay client uses the public-only checked connect");
         }
+
+        var coreDi = Read("libs/BeeMemoryBank.Vault/Core/DependencyInjection.cs");
+        var mirrorRegistration = coreDi[coreDi.IndexOf("RemoteAccountService.HttpClientName", StringComparison.Ordinal)..];
+        mirrorRegistration[..Math.Min(mirrorRegistration.Length, 220)].Should().Contain(
+            "PeerHttp.NoRedirectHandler(RemoteAccountService.NetworkPolicy)",
+            "the remote-account client uses PeerHttp.NoRedirectHandler with RemoteAccountService.NetworkPolicy");
     }
 }

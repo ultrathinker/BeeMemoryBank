@@ -1,5 +1,8 @@
 using System.Text;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.TestSupport;
+using Dapper;
+using Microsoft.Data.Sqlite;
 
 namespace BeeMemoryBank.Integration.Tests;
 
@@ -84,6 +87,51 @@ public sealed class PlainFileWatchTests
         }
         finally
         {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void AllowControlDb_AcceptsOnlySnapshotControlTables_AndStillFlagsExtraTablesAndCanaries()
+    {
+        var dir = NewFolder();
+        try
+        {
+            var canary = MetadataCanaries.Ascii("ctrl");
+            var controlPath = Path.Combine(dir, "control.db");
+            using (var conn = new SqliteConnection($"Data Source={controlPath};Pooling=False"))
+            {
+                conn.Open();
+                foreach (var table in SnapshotTables.Control)
+                    conn.Execute($"CREATE TABLE \"{table}\" (x TEXT)");
+            }
+
+            using (var watch = new PlainFileWatch([dir], [canary], allowControlDb: true))
+            {
+                SpinWait.SpinUntil(() => watch.Seen.ContainsKey("control.db"), TimeSpan.FromSeconds(10)).Should().BeTrue();
+                Thread.Sleep(50);
+                watch.Stop();
+                watch.Plain.Should().BeEmpty("a control.db with only SnapshotTables.Control is allowed");
+                watch.CanaryHits.Should().BeEmpty();
+            }
+
+            using (var conn = new SqliteConnection($"Data Source={controlPath};Pooling=False"))
+            {
+                conn.Open();
+                conn.Execute("CREATE TABLE tbl_article (title TEXT)");
+                conn.Execute("INSERT INTO tbl_article (title) VALUES (@c)", new { c = canary });
+            }
+
+            using (var watch = new PlainFileWatch([dir], [canary], allowControlDb: true))
+            {
+                SpinWait.SpinUntil(() => watch.Plain.Contains("control.db") && !watch.CanaryHits.IsEmpty, TimeSpan.FromSeconds(10))
+                    .Should().BeTrue("an extra table and a canary inside control.db must both be caught");
+                watch.Stop();
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
             try { Directory.Delete(dir, true); } catch { }
         }
     }

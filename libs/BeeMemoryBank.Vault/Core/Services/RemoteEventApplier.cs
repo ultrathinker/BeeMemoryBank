@@ -1,6 +1,7 @@
 ﻿using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
 
 namespace BeeMemoryBank.Core.Services;
 
@@ -22,7 +23,9 @@ public class RemoteEventApplier(
     INodeIdentityRepository nodeRepo,
     ILamportClock clock,
     SessionService session,
-    CallerScopeHolder scopeHolder)
+    CallerScopeHolder scopeHolder,
+    IDbConnectionFactory connFactory,
+    BeeMemoryBank.Vault.Metadata.AuthoringBarrier? authoringBarrier = null)
 {
     public async Task ApplySnapshotAsync(RemoteSubscription sub, RemoteSnapshot snap)
     {
@@ -158,31 +161,16 @@ public class RemoteEventApplier(
                 continue;
             }
             var localPath = candidate;
-            var content = ra.Content ?? string.Empty;
+
+            // The owner could not read the article: it says nothing about its text, so the copy stays as it is (it may
+            // be the last readable one) and nothing empty is made. A later poll brings it up to date.
+            if (ra.Content is null)
+                continue;
 
             if (existingArticlesBySubId.TryGetValue(originId, out var existing))
-            {
-                // Update only if remote_version advanced.
-                if ((ra.LamportTs ?? 0) > (existing.RemoteVersion ?? 0)
-                    || existing.Title != ra.Title
-                    || existing.TreePath != localPath)
-                {
-                    existing.Title = ra.Title;
-                    existing.TreePath = localPath;
-                    existing.UpdatedAt = DateTime.UtcNow;
-                    existing.RemoteVersion = ra.LamportTs;
-                    existing.RemoteUpdatedBy = ra.UpdatedBy;
-                    // Mirror the protected flag from the (already-encrypted) remote body so the local
-                    // copy shows the lock card instead of a raw BMBENC1 blob.
-                    existing.Protected = Crypto.ProtectedContentCodec.IsProtected(content);
-                    await UpsertEncryptedBodyAsync(existing.Id, content);
-                    await articleRepo.UpdateAsync(existing);
-                }
-            }
+                await UpdateMirroredArticleAsync(existing.Id, ra, localPath, ra.Content);
             else
-            {
-                var newArticle = await CreateMirroredArticleAsync(sub, ra, localPath, content);
-            }
+                await CreateMirroredArticleAsync(sub, ra, localPath, ra.Content);
         }
 
         // 5. Cleanup: soft-delete local rows belonging to this subscription that
@@ -224,8 +212,57 @@ public class RemoteEventApplier(
         }
     }
 
-    private async Task<Article> CreateMirroredArticleAsync(RemoteSubscription sub, RemoteSnapshotArticle ra, string localPath, string content)
+    // The row is read again under the authoring barrier and the article's lock, and body and row are written together:
+    // a poll cut short leaves the copy as it was, and a DEK rotation cannot swap the key mid-seal.
+    // Lock order: AuthoringBarrier (shared) first, then ArticleWriteLock.
+    private async Task UpdateMirroredArticleAsync(Guid articleId, RemoteSnapshotArticle ra, string localPath, string content)
     {
+        using var authoring = authoringBarrier is null ? null : await authoringBarrier.EnterShared();
+        using var writing = await ArticleWriteLock.AcquireAsync(articleId);
+        var current = await articleRepo.GetByIdAsync(articleId);
+        if (current == null) return;
+
+        var moved = !string.Equals(current.TreePath, localPath, StringComparison.OrdinalIgnoreCase);
+        var told = (ra.LamportTs ?? 0) > (current.RemoteVersion ?? 0) || current.Title != ra.Title || moved;
+        // The number alone is not enough: an edit from another of the owner's nodes can win a tie and leave it. The
+        // owner's edit time moves with every change of the text, so with the same number, title, place and time
+        // there is nothing to open - a poll does not decrypt the whole share.
+        var retimed = ra.UpdatedAt != default && current.UpdatedAt != ra.UpdatedAt;
+        if (!told && !retimed && current.RemoteUpdatedBy == ra.UpdatedBy) return;
+
+        var textDiffers = !await HoldsAsync(articleId, content);
+        if (moved)
+        {
+            await EnsureLocalChainAsync(localPath);
+            current.FolderId = (await folderRepo.GetByPathAsync(localPath))?.Id ?? current.FolderId;
+        }
+        current.Title = ra.Title;
+        current.TreePath = localPath;
+        current.RemoteVersion = ra.LamportTs;
+        current.RemoteUpdatedBy = ra.UpdatedBy;
+        if (ra.UpdatedAt != default) current.UpdatedAt = ra.UpdatedAt;
+        // Mirror the protected flag from the (already-encrypted) remote body so the local copy shows the lock card
+        // instead of a raw BMBENC1 blob.
+        current.Protected = Crypto.ProtectedContentCodec.IsProtected(content);
+        if (told || textDiffers)
+        {
+            // The local version moves with every change applied: it is the version this node's readers compare.
+            current.LamportTs = clock.Tick();
+            current.SourceNodeId = (await nodeRepo.GetAsync())?.NodeId;
+        }
+        var body = textDiffers ? await SealBodyAsync(articleId, content) : null;
+
+        using var conn = connFactory.CreateConnection();
+        using var tx = conn.BeginWriteTransaction();
+        if (body != null) await bodyRepo.UpsertAsync(body, tx);
+        await articleRepo.UpdateMirrorAsync(current, tx);
+        tx.Commit();
+    }
+
+    private async Task CreateMirroredArticleAsync(RemoteSubscription sub, RemoteSnapshotArticle ra, string localPath, string content)
+    {
+        // Hold the shared authoring barrier while sealing with the master DEK and committing the row and body.
+        using var authoring = authoringBarrier is null ? null : await authoringBarrier.EnterShared();
         // Ensure the article's folder exists locally.
         await EnsureLocalChainAsync(localPath);
 
@@ -260,8 +297,10 @@ public class RemoteEventApplier(
             RemoteUpdatedBy = ra.UpdatedBy,
             Protected = Crypto.ProtectedContentCodec.IsProtected(content)
         };
-        await articleRepo.CreateAsync(article);
 
+        using var conn = connFactory.CreateConnection();
+        using var tx = conn.BeginWriteTransaction();
+        await articleRepo.CreateAsync(article, tx);
         await bodyRepo.UpsertAsync(new EncryptedArticleBody
         {
             ArticleId = articleId,
@@ -269,20 +308,58 @@ public class RemoteEventApplier(
             IV = iv,
             EncryptedDek = encryptedDek,
             DekIV = dekIv
-        });
-        return article;
+        }, tx);
+        tx.Commit();
     }
 
-    private async Task UpsertEncryptedBodyAsync(Guid articleId, string plaintext)
+    // Whether the mirrored body already is this text; a body that does not open is written again.
+    private async Task<bool> HoldsAsync(Guid articleId, string plaintext)
+    {
+        var body = await bodyRepo.GetByArticleIdAsync(articleId);
+        if (body == null) return false;
+        try
+        {
+            var articleDek = session.TryUnwrapWithCandidates(masterDek =>
+                EnvelopeFraming.Article.UnwrapDek(articleId, body.EncryptedDek, body.DekIV, masterDek));
+            try
+            {
+                return EnvelopeFraming.Article.DecryptBodyText(articleId, body.EncryptedDek, articleDek, body.Ciphertext, body.IV) == plaintext;
+            }
+            finally
+            {
+                Array.Clear(articleDek);
+            }
+        }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or ArgumentException or FormatException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<EncryptedArticleBody> SealBodyAsync(Guid articleId, string plaintext)
     {
         var body = await bodyRepo.GetByArticleIdAsync(articleId);
         byte[] ciphertext, iv, encryptedDek, dekIv;
         // An existing row may still be wrapped under a retired master DEK right after a rotation:
-        // unwrap it with the candidates, re-seal under the current key.
-        var articleDek = body != null
-            ? session.TryUnwrapWithCandidates(candidateDek =>
-                EnvelopeFraming.Article.UnwrapDek(articleId, body.EncryptedDek, body.DekIV, candidateDek))
-            : DekManager.GenerateArticleDek();
+        // unwrap it with the candidates, re-seal under the current key. If the stored envelope is
+        // damaged, mint a fresh article DEK because the snapshot plaintext replaces the whole body.
+        byte[] articleDek;
+        if (body != null)
+        {
+            try
+            {
+                articleDek = session.TryUnwrapWithCandidates(candidateDek =>
+                    EnvelopeFraming.Article.UnwrapDek(articleId, body.EncryptedDek, body.DekIV, candidateDek));
+            }
+            catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or ArgumentException or FormatException)
+            {
+                articleDek = DekManager.GenerateArticleDek();
+            }
+        }
+        else
+        {
+            articleDek = DekManager.GenerateArticleDek();
+        }
         try
         {
             var masterDek = session.GetMasterDek();
@@ -300,14 +377,14 @@ public class RemoteEventApplier(
             Array.Clear(articleDek);
         }
 
-        await bodyRepo.UpsertAsync(new EncryptedArticleBody
+        return new EncryptedArticleBody
         {
             ArticleId = articleId,
             Ciphertext = ciphertext,
             IV = iv,
             EncryptedDek = encryptedDek,
             DekIV = dekIv
-        });
+        };
     }
 
     private async Task EnsureLocalChainAsync(string path)

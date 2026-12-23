@@ -27,6 +27,9 @@ var builder = Directory.Exists(publishedWwwroot)
         })
     : WebApplication.CreateBuilder(args);
 
+builder.Services.Configure<HostOptions>(options =>
+    options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
+
 builder.Services.AddLoopbackForwardedHeaders(builder.Configuration);
 
 // Same data directory the rest of the node uses, resolved exactly the way the API's Program.cs
@@ -60,6 +63,7 @@ var apiBaseUrl = builder.Configuration["BeeMemoryBank:ApiBaseUrl"]
     ?? Environment.GetEnvironmentVariable("BMB_API_URL")
     ?? "http://localhost:5300";
 
+builder.Services.AddSingleton(new SignInPatience(TimeSpan.FromSeconds(45)));
 builder.Services.AddTransient<InternalKeyHandler>();
 builder.Services.AddHttpClient<ApiClient>(client =>
 {
@@ -355,7 +359,10 @@ internal record UpdateArticleProxyRequest(
     string? Title,
     string? TreePath,
     string? Content,
-    string? Passphrase = null);
+    string? Passphrase = null,
+    List<string>? ConceptTags = null,
+    // The version of the article the edit is based on; sent on as If-Match.
+    string? Version = null);
 
 internal record ProtectArticleProxyRequest(string Passphrase, string? Hint = null);
 internal record UnlockArticleProxyRequest(string Passphrase);

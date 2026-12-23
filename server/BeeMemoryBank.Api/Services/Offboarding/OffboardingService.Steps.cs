@@ -4,6 +4,8 @@ using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Infrastructure.AutoUnlock;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Sync.Metadata;
 
@@ -50,6 +52,8 @@ public sealed partial class OffboardingService
     /// <summary>What the background driver and a restart do: finish S0's work if a crash interrupted it, then advance.</summary>
     public async Task ResumeAsync(Guid processId, CancellationToken ct = default)
     {
+        // Every step is logged for the network: while the others would refuse this node, an open removal waits.
+        if (await OwnAdminRights.RefusingPeerAsync(connFactory) is not null) return;
         await FinishLockOutAsync(processId, null, ct);
         await AdvanceAsync(processId, ct);
     }
@@ -129,7 +133,9 @@ public sealed partial class OffboardingService
         var known = (await store.NodesAsync(record.ProcessId)).Where(r => r.Step == OffboardingSteps.Rekey).Select(r => r.NodeId).ToHashSet();
         var appeared = shared.Prepend(self).Where(n => !known.Contains(n)).ToList();
         var lagging = laggards.Where(n => !known.Contains(n) && !shared.Contains(n)).ToList();
-        if (p.S1Done && appeared.Count == 0 && lagging.Count == 0) return;
+        // A node with two different new keys announced for it: which is genuine is not known, so the step waits until a person settles it.
+        var conflicted = (await ConflictedRecipientsAsync(sp, self)).Select(c => c.NodeId).ToHashSet();
+        if (p.S1Done && appeared.Count == 0 && lagging.Count == 0 && conflicted.Count == 0) return;
         foreach (var node in appeared)
             await store.EnsureNodeAsync(record.ProcessId, node, OffboardingSteps.Rekey, await step.CurrentKeyFingerprintAsync(node, ct));
         foreach (var node in lagging)
@@ -138,14 +144,16 @@ public sealed partial class OffboardingService
         if (p.S1Done)
         {
             p.S1Done = false;
-            await AuditAsync(sp, "offboarding_rekey_reopened", record.ProcessId, $"New identity keys asked again: {appeared.Count} shared node(s) appeared.");
+            await AuditAsync(sp, "offboarding_rekey_reopened", record.ProcessId, appeared.Count > 0
+                ? $"New identity keys asked again: {appeared.Count} shared node(s) appeared."
+                : "Step 2 is open again: a node is in an identity conflict.");
         }
 
         if (step.IsAvailable)
         {
             // Idempotent per process (the IIdentityRekeyStep contract): a node that has not re-keyed for this process is asked (again) - one that
             // appeared, one whose request was lost with a crash, one that was offline.
-            await step.StartAsync(record.ProcessId, shared, p.S0At, ct);
+            await step.StartAsync(record.ProcessId, shared, ct);
             if (!p.S1Started)
             {
                 p.S1Started = true;
@@ -162,16 +170,28 @@ public sealed partial class OffboardingService
                 if (!laggards.Contains(row.NodeId)) await store.SetNodeStateAsync(record.ProcessId, row.NodeId, row.Step, "confirmed");
                 continue;
             }
-            // The key this node trusts for that node (its own, or the peer's whitelist key) moved since the step began: the node's rotation, signed by
-            // its old key, was applied here. Not its node_state report: that can lag behind the trusted key, and a stale report taken against a newer
-            // baseline would confirm a node that never re-keyed for this process.
-            var now = await step.CurrentKeyFingerprintAsync(row.NodeId, ct);
-            if (now is not null && row.Baseline is not null && !string.Equals(now, row.Baseline, StringComparison.OrdinalIgnoreCase))
+            // The node's rotation for this removal, signed by its old key, was applied here. Not its node_state report: that can lag behind the
+            // trusted key, and a stale report would confirm a node that never re-keyed for this process.
+            if (!conflicted.Contains(row.NodeId) && await step.HasKeyForAsync(record.ProcessId, row.NodeId, row.Baseline, ct))
                 await store.SetNodeStateAsync(record.ProcessId, row.NodeId, row.Step, "confirmed");
         }
-        if (step.IsAvailable && record.Progress.S1Started && await NoneWaitingAsync(record.ProcessId, OffboardingSteps.Rekey))
+        if (step.IsAvailable && record.Progress.S1Started && conflicted.Count == 0 && await NoneWaitingAsync(record.ProcessId, OffboardingSteps.Rekey))
             record.Progress.S1Done = true;
     }
+
+    /// <summary>The full nodes a new master key would be sealed to that are in an open identity conflict (which of two announced keys is theirs).</summary>
+    private async Task<List<(Guid NodeId, string Name)>> ConflictedRecipientsAsync(IServiceProvider sp, Guid self)
+    {
+        var open = (await new NodeKeyHistoryStore(connFactory).ListOpenConflictsAsync()).Select(c => c.NodeId).ToHashSet();
+        if (open.Count == 0) return [];
+        return (await sp.GetRequiredService<IWhitelistRepository>().GetAllActiveAsync())
+            .Where(w => w.NodeId != self && !BlindNodeId.IsBlind(w.NodeId) && open.Contains(w.NodeId))
+            .Select(w => (w.NodeId, string.IsNullOrWhiteSpace(w.DisplayName) ? w.NodeId.ToString("D") : w.DisplayName!)).ToList();
+    }
+
+    private static string ConflictSentence(IReadOnlyCollection<(Guid NodeId, string Name)> conflicted) =>
+        $"Two different new identity keys were announced for {string.Join(", ", conflicted.Select(c => c.Name))} (identity conflict): somebody else " +
+        "may hold its old key. Settle it on the Node identity page (Admin > Identity key), or revoke that node (Admin > Devices).";
 
     // ── S2: shared nodes ───────────────────────────────────────────────────────────────────────────────────────
 
@@ -239,8 +259,12 @@ public sealed partial class OffboardingService
     private async Task RunRotationStepAsync(IServiceProvider sp, OffboardingRecord record, Guid self, PasswordHold? hold, CancellationToken ct)
     {
         var p = record.Progress;
-        if (p.S4Done || !(p.S1Done && p.S2Done && p.S3Done)) return;
         var store = new OffboardingStore(connFactory);
+        // A new master key was made and something that holds it was removed since: it is made again (once this node has applied the one in flight).
+        if (p.KeyStaleAt is null && await HolderRemovedAsync(sp, record, self)) p.KeyStaleAt = DateTime.UtcNow;
+        if (p.KeyStaleAt is not null && p.S4CommitId is null) p.KeyStaleAt = null;
+        if (p.KeyStaleAt is not null && p.S4NewDekFp is not null) await RotateAgainAsync(sp, record);
+        if (p.S4Done || !(p.S1Done && p.S2Done && p.S3Done)) return;
         var rotation = sp.GetRequiredService<DekRotationService>();
         var states = sp.GetRequiredService<IDekRotationStateRepository>();
 
@@ -251,6 +275,7 @@ public sealed partial class OffboardingService
             && (await states.GetAsync(held))?.State is DekRotationState.Cancelled or DekRotationState.Rejected)
         {
             p.S4CommitId = null;
+            p.SealedTo = null;
             p.S4NewDekFp = null;
             await store.SaveAsync(record);
             await AuditAsync(sp, "offboarding_rotation_dropped", record.ProcessId, $"Rotation {held} ended without being applied here; a new one is proposed.");
@@ -260,7 +285,9 @@ public sealed partial class OffboardingService
         {
             // A crash between the proposal below and its save: the rotation is on disk - its commit event and its state row - and names
             // this process. It is this process's own: adopted, never proposed a second time (a second proposal is refused while one is pending).
-            var own = (await LiveRotationsAsync(sp)).FirstOrDefault(r => r.Reason == RotationReason(record.ProcessId));
+            // Only one this node wrote itself: a rotation another node signed may carry any reason, and a key of its own choosing.
+            var floor = p.RotationFloor ?? DateTime.MinValue;
+            var own = (await LiveRotationsAsync(sp)).FirstOrDefault(r => r.Reason == RotationReason(record.ProcessId) && r.Author == self && r.CreatedAt >= floor);
             if (own.CommitId is not null)
             {
                 p.S4CommitId = own.CommitId;
@@ -269,13 +296,18 @@ public sealed partial class OffboardingService
             }
         }
 
+        // No new key, its own or another removal's, before every shared server is checked and no recipient is in an identity conflict.
+        if (p.S4CommitId is null && (!await EveryServerCheckedAsync(sp, record, self, ct) || (await ConflictedRecipientsAsync(sp, self)).Count > 0))
+            return;
+
         if (p.S4CommitId is null)
         {
             // Several removals share one rotation (plan E5): a removal rotation (reason offboarding:<some process>) proposed AFTER this
             // one's S3 was done serves this one too. Never one proposed before: it would have re-sealed to the new key a door this one's review removed
             // later. Never a rotation without that reason: peers apply it by their own auto-accept rule, not by themselves.
             var ready = p.S3DoneAt ?? DateTime.MaxValue;
-            var shared = (await LiveRotationsAsync(sp)).FirstOrDefault(r => DekRotationReasons.IsRemoval(r.Reason) && r.CreatedAt >= ready);
+            if (p.RotationFloor is { } notBefore && notBefore > ready) ready = notBefore;
+            var shared = (await LiveRotationsAsync(sp)).FirstOrDefault(r => DekRotationReasons.IsRemoval(r.Reason) && r.CreatedAt >= ready && r.Author == self);
             if (shared.CommitId is not null) p.S4CommitId = shared.CommitId;
         }
 
@@ -284,7 +316,8 @@ public sealed partial class OffboardingService
             if (hold is null) return;   // waits for "continue" with the administrator's password
             try
             {
-                var commitId = await rotation.ProposeRotationAsync(new string(hold.Password), hold.AdminUserId, RotationReason(record.ProcessId));
+                var commitId = await rotation.ProposeRotationAsync(new string(hold.Password), hold.AdminUserId, RotationReason(record.ProcessId),
+                    recipients => RefusalForRecipientsAsync(sp, record, self, recipients, ct));
                 if (AfterRotationProposedForTests is { } crash) await crash();
                 p.S4CommitId = commitId.ToString("D");
                 // Saved before the rotation is applied here. The proposal itself is already on disk: a crash before this save is met by the adoption above.
@@ -297,6 +330,8 @@ public sealed partial class OffboardingService
                 return;
             }
         }
+
+        p.SealedTo ??= await SealedToAsync(sp, p.S4CommitId);
 
         if (p.S4NewDekFp is null)
         {
@@ -320,6 +355,9 @@ public sealed partial class OffboardingService
             var dek = session.GetMasterDek();
             try { p.S4NewDekFp = DekFingerprint.Of(dek); }
             finally { Array.Clear(dek); }
+            await RenewStartUnlockedSecretAsync(ct);
+            // Applied only so that the next one can be proposed: the password is kept for it.
+            if (p.KeyStaleAt is not null) return;
             DropHold(record.ProcessId);
             await AuditAsync(sp, "offboarding_rotated", record.ProcessId, "The master key was changed on this node; waiting for every full node to report it.");
 
@@ -352,23 +390,100 @@ public sealed partial class OffboardingService
     }
 
     /// <summary>
+    /// After a removal's key change, this node's own "start unlocked" secret is replaced: the node that drives the removal at once, every other node
+    /// that applied the change (a shared server) at its next background pass.
+    /// </summary>
+    public async Task RenewStartUnlockedSecretAsync(CancellationToken ct = default)
+    {
+        using var scope = scopes.CreateScope();
+        var sp = scope.ServiceProvider;
+        if (sp.GetService<ServerAutoUnlockService>() is not { Role: HostRole.Server } startUnlocked || !session.IsUnlocked) return;
+        var changes = (await LiveRotationsAsync(sp))
+            .Where(r => r.State == DekRotationState.Applied && DekRotationReasons.IsRemoval(r.Reason)).Select(r => r.CreatedAt).ToList();
+        if (changes.Count == 0) return;
+        // The order of a key change (docs/encryption.md): the key-operation lock, never waited for, then the heavy-operation lock, so no restore or
+        // compaction runs while the slot is replaced. Busy: the next pass does it.
+        using var keyOperation = KeyOperationLock.TryEnter(connFactory.DatabaseId, "a new start-unlocked secret");
+        if (keyOperation is null) return;
+        try
+        {
+            using var heavy = await ExclusiveVault.HoldHeavyAsync(TimeSpan.FromSeconds(10), ct);
+            if (await startUnlocked.RenewNodeSecretAsync(changes.Max(), ct))
+                await sp.GetRequiredService<IAuditLogRepository>().LogAsync("vault", "server-auto-unlock", "server_auto_unlock_renewed", "system",
+                    "The key file of \"start unlocked after a restart\" got a new secret after a removal changed the master key.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning("The secret of \"start unlocked\" could not be replaced now ({Failure}); it is tried again.", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// A node the new master key was sealed to has left the network since, however it did: the removal's own button, the Devices page, another
+    /// superadmin's revoke that arrived by sync. It holds that key.
+    /// </summary>
+    private static async Task<bool> HolderRemovedAsync(IServiceProvider sp, OffboardingRecord record, Guid self)
+    {
+        var p = record.Progress;
+        if (p.S4CommitId is null) return false;
+        p.SealedTo ??= await SealedToAsync(sp, p.S4CommitId);
+        // No list and no event to read it from (a removal started by an earlier release, the log compacted since): the nodes the key step waits for
+        // stand in. They may include one that was not sent the key; a change too many only asks for the password again, a missed one leaves the key out.
+        var holders = p.SealedTo
+            ?? (await new OffboardingStore(sp.GetRequiredService<IDbConnectionFactory>()).NodesAsync(record.ProcessId))
+                .Where(r => r.Step == OffboardingSteps.Rotate && r.NodeId != self).Select(r => r.NodeId).ToList();
+        foreach (var node in holders)
+            if (await IsRevokedAsync(sp, node, self)) return true;
+        return false;
+    }
+
+    /// <summary>The nodes the commit of a rotation carries an envelope for, while this node has its event.</summary>
+    private static async Task<List<Guid>?> SealedToAsync(IServiceProvider sp, string commitId)
+    {
+        if (!Guid.TryParse(commitId, out var id) || await sp.GetRequiredService<IEventLogRepository>().GetByIdAsync(id) is not { } commit) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<DekRotationCommitPayload>(commit.Payload)?.DekEnvelopes?.Peers.Keys
+                .Select(k => Guid.TryParse(k, out var node) ? node : Guid.Empty).Where(n => n != Guid.Empty).ToList();
+        }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>Starts step 5 over: what it waited for is forgotten, and the rotation made before now no longer counts.</summary>
+    private async Task RotateAgainAsync(IServiceProvider sp, OffboardingRecord record)
+    {
+        var p = record.Progress;
+        p.S4CommitId = null;
+        p.SealedTo = null;
+        p.S4NewDekFp = null;
+        p.S4Done = false;
+        p.RotationFloor = p.KeyStaleAt;
+        p.KeyStaleAt = null;
+        var store = new OffboardingStore(connFactory);
+        await store.ClearNodesAsync(record.ProcessId, OffboardingSteps.Rotate);
+        await store.SaveAsync(record);
+        await AuditAsync(sp, "offboarding_rotation_again", record.ProcessId,
+            "Something that holds the new master key was removed after it was made: it is changed again.");
+    }
+
+    /// <summary>
     /// The rotations that are pending, done or may still be accepted again on this node (state Proposed, Committing, Applied or Failed - a restart turns
     /// this node's own Committing row into Failed, and a Failed commit is accepted again), oldest first, each with the reason its commit event carries
     /// (<see cref="DekRotationReasons"/>; null for a rotation with none). Rows whose commit event this node does not have are left out.
     /// </summary>
-    private static async Task<List<(string? CommitId, string? Reason, DateTime CreatedAt, DekRotationState State)>> LiveRotationsAsync(IServiceProvider sp)
+    private static async Task<List<(string? CommitId, string? Reason, DateTime CreatedAt, DekRotationState State, Guid Author)>> LiveRotationsAsync(IServiceProvider sp)
     {
         var states = sp.GetRequiredService<IDekRotationStateRepository>();
         var events = sp.GetRequiredService<IEventLogRepository>();
-        var list = new List<(string?, string?, DateTime, DekRotationState)>();
+        var list = new List<(string?, string?, DateTime, DekRotationState, Guid)>();
         foreach (var state in new[] { DekRotationState.Proposed, DekRotationState.Committing, DekRotationState.Applied, DekRotationState.Failed })
             foreach (var row in await states.GetByStateAsync(state))
             {
-                var commit = await events.GetByIdAsync(row.EventId);
+                var commit = Guid.TryParse(row.EventId, out var commitId) ? await events.GetByIdAsync(commitId) : null;
                 if (commit is null || commit.EventType != EventTypes.DekRotationCommit) continue;   // a proposal's own row, or a commit not here
                 var created = DateTime.TryParse(row.CreatedAt, null, System.Globalization.DateTimeStyles.RoundtripKind, out var at)
                     ? at.ToUniversalTime() : DateTime.MinValue;
-                list.Add((row.EventId, DekRotationReasons.Of(commit), created, row.State));
+                list.Add((row.EventId, DekRotationReasons.Of(commit), created, row.State, commit.NodeId));
             }
         return list.OrderBy(r => r.Item3).ToList();
     }
@@ -397,7 +512,11 @@ public sealed partial class OffboardingService
             await AuditAsync(sp, "offboarding_device_revoked", record.ProcessId, device.OwnerPersonId == record.PersonId
                 ? $"Device '{Printable(device.DisplayName)}' ({device.NodeId}) of the person revoked at the close."
                 : $"Device '{Printable(device.DisplayName)}' ({device.NodeId}), removed by the review and active again, revoked at the close.");
+            if (!BlindNodeId.IsBlind(device.NodeId)) p.KeyStaleAt = DateTime.UtcNow;
         }
+        // A full copy that goes now holds the new master key: the process does not close on that key. Nor after one was revoked meanwhile.
+        if (p.KeyStaleAt is null && self is { } me && await HolderRemovedAsync(sp, record, me)) p.KeyStaleAt = DateTime.UtcNow;
+        if (p.KeyStaleAt is not null) return;
         var userService = sp.GetRequiredService<UserService>();
         if (record.UserId is { } userId)
         {
@@ -473,6 +592,8 @@ public sealed partial class OffboardingService
             }
         }
         lines.AddRange(BlockingFlagLines("this node", draft.AttentionFlags));
+        if (await ConflictedRecipientsAsync(sp, self) is { Count: > 0 } conflicted)
+            lines.Add("Not closed yet: " + ConflictSentence(conflicted));
 
         foreach (var peer in await whitelist.GetAllActiveAsync())
         {
@@ -513,8 +634,8 @@ public sealed partial class OffboardingService
         var orRevoke = name == "this node" ? "" : "; or revoke that node";
         if (set.Contains(EventApplier.RetiredKeyAttentionFlag))
             yield return $"Not closed yet: {Capital(name)} took changes signed by an old identity key of another device that the device's key change did " +
-                         $"not list. Look at them on the Node identity page {on} (Admin > Identity key) and acknowledge them there; if they are not your " +
-                         "device's, revoke the device they came from.";
+                         $"not list, or saw a key change there was nothing to check against. Look at it on the Node identity page {on} (Admin > Identity " +
+                         "key) and acknowledge it there; if it is not your device's, revoke that device.";
         if (set.Contains(SignedAsThisNode.Flag))
             yield return $"Not closed yet: {Capital(name)} received changes signed with its own identity key that it never wrote - somebody holds a copy " +
                          $"of its key. Give it a new identity key, then acknowledge the warning on the Node identity page {on}{orRevoke}.";
@@ -572,7 +693,8 @@ public sealed partial class OffboardingService
         "A stolen device of somebody who stays keeps its access until you revoke it (Admin > Devices): this removal takes away only what this person held.",
         "Which tool answers which theft: a copied database or backup of a node lets somebody pose as that node - give that node a new identity key " +
         "(Admin > Identity key, or bmb node rekey). A copy of the whole vault opens with the master key it was made with - the new master key " +
-        "keeps what is written from now on out of it; to make every copy of the vault useless, re-key the vault offline (bmb rekey).",
+        "keeps what is written from now on out of it; to make every copy of the vault useless, re-key the vault offline (bmb rekey), and then first give " +
+        "that node a new identity key, because the old vault holds the old one.",
     ];
 
     // ── shared ─────────────────────────────────────────────────────────────────────────────────────────────────

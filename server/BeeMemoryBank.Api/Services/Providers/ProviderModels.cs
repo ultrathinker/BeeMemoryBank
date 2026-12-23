@@ -174,6 +174,8 @@ public sealed class ChatProvider
     public int? ApprovalKeyVersion { get; set; }
     public string? ApprovedHost { get; set; }
     public int? ApprovedBy { get; set; }
+    /// <summary>The person id of whoever approved it (kept through a restore, which hands account numbers out again).</summary>
+    public string? ApprovedByPerson { get; set; }
     public DateTime? ApprovedAt { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

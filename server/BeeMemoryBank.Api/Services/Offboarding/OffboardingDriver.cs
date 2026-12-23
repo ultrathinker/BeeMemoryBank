@@ -41,6 +41,7 @@ public sealed class OffboardingDriver(OffboardingService service, IServiceScopeF
         if (scope.ServiceProvider.GetService<IVaultGate>() is { State: not VaultState.Open and not VaultState.Plain }) return;
         var self = (await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync())?.NodeId;
         if (self is null) return;
+        await service.RenewStartUnlockedSecretAsync(ct);
         var store = new OffboardingStore(scope.ServiceProvider.GetRequiredService<IDbConnectionFactory>());
         foreach (var record in await store.ListAsync(openOnly: true))
             if (record.DriverNodeId == self && record.Origin == "local")

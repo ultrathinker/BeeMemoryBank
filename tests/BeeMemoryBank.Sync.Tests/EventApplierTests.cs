@@ -3,6 +3,7 @@ using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Storage;
 using BeeMemoryBank.Storage.Sqlite;
+using Dapper;
 
 namespace BeeMemoryBank.Sync.Tests;
 
@@ -667,6 +668,90 @@ public class EventApplierTests : IAsyncLifetime
             CreatedAt = DateTime.UtcNow,
             ActorType = "user"
         });
+    }
+
+    [Fact]
+    public async Task ArticleProtectEvent_InvalidatesVectorCache_BeforeWorkerRuns()
+    {
+        var article = await _nodeA.ArticleService.CreateAsync("Secret diary", "/", [], "private body");
+        var createEvt = (await _nodeA.EventLogRepo.GetAfterSequenceAsync(0)).Single();
+        await _nodeB.ApplyFromAsync(_nodeA, createEvt);
+
+        var random = new Random(42);
+        const int dim = 16;
+        float[] RandVec() => Enumerable.Range(0, dim).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+        var basis = RandVec();
+        byte[] Bytes(float[] v) => System.Runtime.InteropServices.MemoryMarshal.AsBytes(v.AsSpan()).ToArray();
+
+        // Seed a subject article, the target article with a nearly identical vector, and fillers on node B.
+        var subject = await _nodeB.ArticleService.CreateAsync("Subject", "/", [], "subject body");
+        using (var conn = _nodeB.Factory.CreateConnection())
+        {
+            await conn.ExecuteAsync(
+                "UPDATE tbl_article SET embedding_projection = @b WHERE id = @id",
+                new { id = subject.Id, b = Bytes(basis) });
+            await conn.ExecuteAsync(
+                "UPDATE tbl_article SET embedding_projection = @b WHERE id = @id",
+                new { id = article.Id, b = Bytes(basis.Select(x => x + 0.01f).ToArray()) });
+            var now = DateTime.UtcNow.ToString("o");
+            for (int i = 0; i < 40; i++)
+            {
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_article (id, title, tree_path, status, created_at, updated_at, embedding_projection)
+                      VALUES (@id, @title, '/', 'A', @now, @now, @b)",
+                    new { id = Guid.NewGuid(), title = $"Filler {i}", now, b = Bytes(RandVec()) });
+            }
+        }
+
+        // Warm the vector cache on node B before protection arrives.
+        _nodeB.VectorCache.Invalidate();
+        var beforeSnapshot = _nodeB.VectorCache.GetOrRebuild();
+        beforeSnapshot.Score(basis, 10).Should().Contain(article.Id);
+        (await _nodeB.ArticleRepo.SearchByEmbeddingAsync(basis, 10)).Select(a => a.Id).Should().Contain(article.Id);
+        (await _nodeB.ConceptTagRepo.GetRelatedArticlesAsync(subject.Id)).Select(r => r.Id).Should().Contain(article.Id);
+
+        // Node A enables protection and sends the update event to Node B.
+        await _nodeA.ArticleService.ProtectAsync(article.Id, "pass-123", null);
+        var protectEvt = (await _nodeA.EventLogRepo.GetAfterSequenceAsync(0)).Last();
+        await _nodeB.ApplyFromAsync(_nodeA, protectEvt);
+
+        // Without running the embedding worker, the warm cache must be invalidated immediately.
+        var afterSnapshot = _nodeB.VectorCache.GetOrRebuild();
+        afterSnapshot.Score(basis, 10).Should().NotContain(article.Id);
+        (await _nodeB.ArticleRepo.SearchByEmbeddingAsync(basis, 10)).Select(a => a.Id).Should().NotContain(article.Id);
+        (await _nodeB.ConceptTagRepo.GetRelatedArticlesAsync(subject.Id)).Select(r => r.Id).Should().NotContain(article.Id);
+    }
+
+    [Fact]
+    public async Task ArticleProtectEvent_ClearsSearchQueryCache_Immediately()
+    {
+        const string needle = "protectcacheremoteneedle";
+        var article = await _nodeA.ArticleService.CreateAsync("Remote secret", "/", [], $"body has {needle}");
+        var createEvt = (await _nodeA.EventLogRepo.GetAfterSequenceAsync(0)).Single();
+        await _nodeB.ApplyFromAsync(_nodeA, createEvt);
+
+        var indexBuilder = new BeeMemoryBank.Search.Indexing.IndexBuilder();
+        indexBuilder.AddOrUpdateDocument(article.Id, article.FolderId ?? Guid.Empty, $"body has {needle}");
+        await _nodeB.ArticleRepo.MarkIndexedUnscopedAsync((await _nodeB.ArticleRepo.GetByIdAsync(article.Id))!, indexBuilder.Generation, null);
+
+        var scopeHolder = new CallerScopeHolder();
+        var searchService = new SearchService(
+            _nodeB.ArticleRepo, _nodeB.BodyRepo, _nodeB.FolderRepo,
+            _nodeB.Session, scopeHolder, _nodeB.QueryCache,
+            indexBuilder);
+
+        // Warm the cached web content search path on node B before the protect event arrives.
+        (await searchService.SearchWebContentAsync(needle)).Articles.Select(a => a.Id).Should().Contain(article.Id);
+        _nodeB.QueryCache.EntryCount.Should().Be(1);
+
+        await _nodeA.ArticleService.ProtectAsync(article.Id, "pass-123", null);
+        var protectEvt = (await _nodeA.EventLogRepo.GetAfterSequenceAsync(0)).Last();
+        await _nodeB.ApplyFromAsync(_nodeA, protectEvt);
+
+        _nodeB.QueryCache.EntryCount.Should().Be(0,
+            "a remote protect event must clear the search result cache immediately after commit");
+        (await searchService.SearchWebContentAsync(needle)).Articles.Select(a => a.Id).Should().NotContain(article.Id,
+            "a remote protect event must drop cached web content search results immediately");
     }
 
     // Concrete fixture for test creation

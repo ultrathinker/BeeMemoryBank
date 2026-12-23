@@ -11,6 +11,7 @@ BeeMemoryBank.Core.Interfaces.IFavoriteRepository
 BeeMemoryBank.Core.Interfaces.IProjectionMatrixRepository
 BeeMemoryBank.Core.Interfaces.IRetiredMasterDekStore
 BeeMemoryBank.Core.Models.ArticleChunkEmbeddingRow
+BeeMemoryBank.Core.Models.ArticleSave
 BeeMemoryBank.Core.Models.ArticleVersion
 BeeMemoryBank.Core.Models.AuditLog
 BeeMemoryBank.Core.Models.BeeExportManifest
@@ -26,6 +27,7 @@ BeeMemoryBank.Core.Models.JoinAuthority
 BeeMemoryBank.Core.Models.JoinCode
 BeeMemoryBank.Core.Models.ObsidianImportReport
 BeeMemoryBank.Core.Models.ProjectionMatrixStore
+BeeMemoryBank.Core.Models.ProtectionChange
 BeeMemoryBank.Core.Models.SearchResults
 BeeMemoryBank.Core.Models.Tag
 BeeMemoryBank.Core.Models.TagInfo
@@ -66,6 +68,7 @@ BeeMemoryBank.Core.Services.NodeResetResult
 BeeMemoryBank.Core.Services.NodeResetService
 BeeMemoryBank.Core.Services.NullLamportClock
 BeeMemoryBank.Core.Services.ObsidianImportService
+BeeMemoryBank.Core.Services.ProtectedHistoryCleanup
 BeeMemoryBank.Core.Services.ReciprocalRankFusion
 BeeMemoryBank.Core.Services.RecoveryKeyInfo
 BeeMemoryBank.Core.Services.RecoveryKeyOpen
@@ -174,10 +177,12 @@ BeeMemoryBank.Sync.DekRotation.DekRewrapper+RemoteTokenRow
 BeeMemoryBank.Sync.DekRotation.DekRewrapper+ResealedDoors
 BeeMemoryBank.Sync.DekRotation.DekRotationCompletionRecord
 BeeMemoryBank.Sync.DekRotation.DekRotationMaterial
+BeeMemoryBank.Sync.DekRotation.FailedRotationRetry
 BeeMemoryBank.Sync.DekRotation.PeerDekRotationApplier
 BeeMemoryBank.Sync.DekRotation.PostRotationRecovery
 BeeMemoryBank.Sync.DekRotation.RemovalRotationRecord
 BeeMemoryBank.Sync.DekRotation.RewrapTally
+BeeMemoryBank.Sync.DekRotation.RotationFailures
 BeeMemoryBank.Sync.DekRotation.RotationLinks
 BeeMemoryBank.Sync.DependencyInjection
 BeeMemoryBank.Sync.DependencyInjection+NoOpRestoreInitiator
@@ -207,6 +212,8 @@ BeeMemoryBank.Sync.Recovery.SealedSecretService
 BeeMemoryBank.Sync.Recovery.StateAnchorService
 BeeMemoryBank.Sync.RemoteSentinelVerifier
 BeeMemoryBank.Sync.RemoteSentinelVerifier+SentinelDto
+BeeMemoryBank.Sync.Search.SearchDatabaseReplacedHook
+BeeMemoryBank.Sync.Search.SearchFingerprint
 BeeMemoryBank.Sync.Search.SearchIndexLifecycleService
 BeeMemoryBank.Sync.Search.SearchIndexRuntimeState
 BeeMemoryBank.Sync.SessionNodeAuthSigner
@@ -248,6 +255,7 @@ BeeMemoryBank.Vault.Metadata.ReadinessPeer
 BeeMemoryBank.Vault.Metadata.ReadinessReport
 BeeMemoryBank.Vault.Metadata.ReadinessStatuses
 BeeMemoryBank.Vault.Metadata.VaultEnvelopeOpener
+BeeMemoryBank.Vault.Metadata.VaultExclusion
 BeeMemoryBank.Vault.Sealed.AgentDoors
 BeeMemoryBank.Vault.Sealed.BrokenStart
 BeeMemoryBank.Vault.Sealed.DatabaseKeyCrypto
@@ -334,3 +342,7 @@ BeeMemoryBank.Vault.SharedDoors.SharedDoorsGuards
 BeeMemoryBank.Vault.SharedDoors.SharedDoorsNodeStateContributor
 BeeMemoryBank.Vault.SharedDoors.SuperadminDoorsCrypto
 BeeMemoryBank.Vault.SharedDoors.SuperadminDoorsPublisher
+BeeMemoryBank.Vault.Upgrade.PreUpdateCopy
+BeeMemoryBank.Vault.Upgrade.PreUpdateCopy+CopyNote
+BeeMemoryBank.Vault.Upgrade.PreUpdateCopyFailure
+BeeMemoryBank.Vault.Upgrade.PreUpdateCopyInfo

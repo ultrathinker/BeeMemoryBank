@@ -245,7 +245,7 @@ public class MetadataKeyRotationTests : IAsyncLifetime
             ("POST /api/comments", () => _client.PostAsJsonAsync("/api/comments", new { articleId = article, text = "refused" })),
             ("DELETE /api/comments/{id}", () => _client.DeleteAsync($"/api/comments/{commentId}")),
             ("POST /api/hard-delete/article/{id}", () => _client.PostAsync($"/api/hard-delete/article/{article}", null)),
-            ("POST /api/hard-delete/folder", () => _client.PostAsJsonAsync("/api/hard-delete/folder", new { path = "/Work" })),
+            ("POST /api/hard-delete/folder", () => _client.PostAsJsonAsync("/api/hard-delete/folder", new { folderId = Guid.NewGuid(), status = "A", token = "x" })),
         };
 
         var wrong = new List<string>();
@@ -492,9 +492,22 @@ public class MetadataKeyRotationTests : IAsyncLifetime
         (await CompletionRecordAsync()).Should().NotBeNull("the finish failed and is kept");
         await ExecAsync("DROP TRIGGER fail_audit");
 
+        // The clean-up after the finish can take long: the record is gone by then, and the page still has to say what is going on.
+        var cleaning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        restarted.BeforePostRotationCompactionForTests = async () =>
+        {
+            cleaning.TrySetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        };
         time.Fire();
-        await WaitUntilAsync(async () => await CompletionRecordAsync() is null);
+        await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        (await CompletionRecordAsync()).Should().BeNull();
         (await AuditCountAsync("dek_rotation_completed")).Should().Be(1);
+        restarted.GetProgress().CurrentStep.ToString().Should().Be("Completing");
+
+        release.TrySetResult();
+        await WaitUntilAsync(() => Task.FromResult(restarted.GetProgress().CurrentStep.ToString() == "Completed"));
         restarted.GetProgress().CurrentStep.ToString().Should().Be("Completed");
         restarted.Dispose();
     }

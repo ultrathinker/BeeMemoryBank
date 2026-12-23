@@ -44,40 +44,27 @@ public static class VaultStoreProbe
 
     private static ReadOnlySpan<byte> JournalMagic => [0xD9, 0xD5, 0x05, 0xF9, 0x20, 0xA1, 0x63, 0xD7];
 
-    /// <summary>First 16 bytes are <c>SQLite format 3\0</c>. False for an unreadable or short file.</summary>
-    public static bool HasSqliteMagic(string path)
+    /// <summary>
+    /// First 16 bytes are <c>SQLite format 3\0</c>. False for a missing or short file, and for a link, which is not opened; a file that cannot
+    /// be read throws <see cref="DatabaseUnavailableException"/> and is never answered "not SQLite".
+    /// </summary>
+    public static bool HasSqliteMagic(string path) =>
+        !LinkEntry.IsLink(path) && Readable(path).State == DatabaseHeaderState.Sqlite;   // a link: what is behind it is not this folder's file
+
+    /// <summary>Header bytes 68-71 (big-endian) of a plain SQLite file, or 0; throws like <see cref="HasSqliteMagic"/>.</summary>
+    public static int ReadApplicationId(string path) => LinkEntry.IsLink(path) ? 0 : Readable(path).ApplicationId;
+
+    private static DatabaseHeader Readable(string path)
     {
-        if (LinkEntry.IsLink(path)) return false;   // a link is not opened: what is behind it is not this folder's file
-        try
-        {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            Span<byte> header = stackalloc byte[16];
-            return fs.Read(header) == header.Length && header.SequenceEqual(SqliteMagic);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+        var header = DatabaseFileReader.ReadHeader(path);
+        return header.State == DatabaseHeaderState.Unavailable
+            ? throw new DatabaseUnavailableException(Path.GetFileName(path), header.Reason ?? "it cannot be read")
+            : header;
     }
 
-    /// <summary>Header bytes 68-71 (big-endian) of a plain SQLite file, or 0 when unreadable.</summary>
-    public static int ReadApplicationId(string path)
-    {
-        if (LinkEntry.IsLink(path)) return 0;
-        try
-        {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            Span<byte> header = stackalloc byte[72];
-            return fs.Read(header) == header.Length ? BinaryPrimitives.ReadInt32BigEndian(header[68..]) : 0;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
-    }
-
-    /// <summary>True when the file is a boot store: the SQLite magic and our application id.</summary>
-    public static bool IsBootStore(string path) => HasSqliteMagic(path) && ReadApplicationId(path) == BootApplicationId;
+    /// <summary>True when the file is proven to be a boot store: the SQLite magic and our application id. False when that cannot be read.</summary>
+    public static bool IsBootStore(string path) =>
+        !LinkEntry.IsLink(path) && DatabaseFileReader.ReadHeader(path) is { State: DatabaseHeaderState.Sqlite, ApplicationId: BootApplicationId };
 
     /// <summary>
     /// True when <paramref name="dataDir"/> holds a boot store of ours beside a non-empty database without the SQLite magic whose length is a
@@ -95,7 +82,9 @@ public static class VaultStoreProbe
             if (!File.Exists(boot) || !IsBootStore(boot)) return false;
             if (!File.Exists(db)) return false;
             var length = new FileInfo(db).Length;
-            if (length == 0 || HasSqliteMagic(db) || length % PageSize != 0) return false;
+            // Only a database that was read and has no SQLite magic is an encrypted one: a file that could not be read proves nothing.
+            if (length == 0 || LinkEntry.IsLink(db) || DatabaseFileReader.ReadHeader(db).State != DatabaseHeaderState.NotSqlite
+                || length % PageSize != 0) return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -135,8 +124,11 @@ public static class VaultStoreProbe
         {
             if (LinkEntry.IsLink(path)) return ProbeFileState.Unreadable;   // fail closed: a link is never opened, never read as "fine" or "plain"
             if (!File.Exists(path)) return ProbeFileState.Absent;
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return InspectStream(fs);
+            return DatabaseFileReader.WaitWhileBusy(() =>
+            {
+                using var fs = DatabaseFileReader.OpenRead(path);
+                return InspectStream(fs);
+            });
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

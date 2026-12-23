@@ -122,10 +122,15 @@ public class RemoteAccountFailureMessageTests : SyncTestFixture
         }
     }
 
+    private sealed class HandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
     private RemoteAccountService Service(Scripted handler) => new(
         new RemoteAccountRepository(Factory), new RemoteSubscriptionRepository(Factory),
         new FolderRepository(Factory, new CallerScopeHolder()), NodeRepo, Clock, Session,
-        new HttpClient(handler), new CallerScopeHolder());
+        new HandlerFactory(handler), new CallerScopeHolder());
 
     private async Task UnlockedNodeAsync()
     {

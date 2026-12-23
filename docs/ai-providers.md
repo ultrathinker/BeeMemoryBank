@@ -16,7 +16,7 @@ Embeddings (semantic search) are computed locally by the ONNX model and are not 
 | Protocol | The wire format: `openai-chat` (OpenAI's `POST {base}/chat/completions`), `anthropic-messages` (Anthropic's `POST {base}/messages`) or `gemini` (Google's `POST {base}/models/{model}:generateContent`); see [the native protocols](#the-native-protocols-anthropic-and-gemini). The API refuses to create a provider with a protocol this node has no client for (a blind node has none). |
 | Base URL | Where its endpoints are, e.g. `https://api.z.ai/api/coding/paas/v4`. Stored in one normalized form (lower-case scheme and host, no default port, no trailing slash). |
 | Local | The provider runs on this computer or on your own network: plain `http://` and loopback/private addresses are allowed for it. |
-| Approval | Which host a superadmin approved, by whom and when. |
+| Approval | Which host a superadmin approved, by whom (the person, not only the account number) and when. Removing that person withdraws it. |
 | Wire options | What differs between providers of the same format (below). |
 
 Each provider has its own **keys** (several per provider, with the priority, enable switch, cooldown and last-error display the chat
@@ -153,6 +153,18 @@ never shown to the person and never sent to the browser.
 Not in this version: image generation through either protocol. No preset for Z.ai's Anthropic-format endpoint either: it would need its own
 base path, authorization header and API version, which is exactly the special casing this client avoids; it can be tried as a custom
 provider.
+
+## What is sent, and what counts as an answer
+
+A stored conversation is put in order once, before any protocol client (`ChatConversationNormalizer`): every tool call is followed
+directly by its answers, matched by id wherever they were stored; a call that never ran gets a "not run" answer; a second answer to one
+call is dropped; notes (the attachment list) follow the answers. So a write that was never approved, a message typed instead of Allow, or
+an approval given after the talk had moved on does not break the conversation. Tool answers are bounded (30 KB each, 200 KB for those of
+earlier turns, newest first). A call id a provider repeats within a conversation is replaced, so the confirm card names one call.
+
+A streamed answer of an OpenAI-format provider is complete only with `[DONE]` or a `finish_reason`. An `error` frame or a stream that
+just stops is a failure of the provider: before the first text the next key or model is tried and the key is not marked as having worked;
+after it the person sees an error and no half answer is stored. An answer cut by the output limit says so.
 
 ## The fallback chain
 

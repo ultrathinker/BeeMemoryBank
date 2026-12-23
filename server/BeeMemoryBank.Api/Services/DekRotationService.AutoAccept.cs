@@ -47,13 +47,13 @@ public partial class DekRotationService
         {
             try
             {
-                var commit = await eventRepo.GetByIdAsync(row.EventId);
+                var commit = Guid.TryParse(row.EventId, out var commitId) ? await eventRepo.GetByIdAsync(commitId) : null;
                 if (commit == null) continue;
                 if (commit.NodeId.ToString().Equals(localNodeId, StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 // A removal rotation of a superadmin node is applied whatever the setting says (2.12, DekRotationReasons).
-                if (!(await DekRotationReasons.DecideAutoApplyAsync(commit, whitelistRepo)).Apply) continue;
+                if (!(await DekRotationReasons.DecideAutoApplyAsync(commit, whitelistRepo, _connFactory)).Apply) continue;
 
                 _logger.LogInformation(
                     "Retrying auto-accept for previously-deferred DEK rotation commit {EventId} from {NodeId}",
@@ -67,12 +67,22 @@ public partial class DekRotationService
         }
     }
 
+    /// <summary>Once at each unlock: the rotations recorded as failed are tried again (see <see cref="FailedRotationRetry"/>).</summary>
+    public async Task RetryFailedAutoAcceptsAsync()
+    {
+        if (!_sessionService.IsUnlocked) return;
+        using var scope = _scopeFactory.CreateScope();
+        await FailedRotationRetry.RunAsync(scope.ServiceProvider, _connFactory, AutoAcceptCommitAsync, _logger);
+    }
+
     public async Task AutoAcceptCommitAsync(SyncEvent commitEvent)
     {
         if (!await _executeLock.WaitAsync(TimeSpan.Zero))
             throw new ConflictException("Another rotation is in progress.");
 
         var deferred = false;
+        var settled = false;      // the row is no longer pending: applied, failed or dropped
+        long? rotation = null;    // the number of this flow, when it applied a rotation
         try
         {
             if (!_sessionService.IsUnlocked)
@@ -94,51 +104,47 @@ public partial class DekRotationService
                 throw new InvalidOperationException("Commit event signature verification failed (originator key).");
 
             // The node-local key-operation lock (2.12): busy is "not yet" (the commit stays pending and is retried), not a failure.
-            using var keyOperation = TryEnterKeyOperation(out var refusal);
-            if (keyOperation is null)
+            using (var keyOperation = TryEnterKeyOperation(out var refusal))
             {
-                deferred = true;
-                throw new DekRotationPreconditionException(refusal!);
-            }
-            await HeavyOperationLock.Instance.WaitAsync();
-            bool runPostCompaction = false;
-            try
-            {
+                if (keyOperation is null)
+                    throw new DekRotationPreconditionException(refusal!);
                 _maintenance.Enter("DEK rotation auto-accept in progress\u2026");
                 try
                 {
-                    runPostCompaction = await AutoAcceptCommitCoreAsync(commitEvent, payload);
+                    rotation = await AutoAcceptCommitCoreAsync(commitEvent, payload);
+                    settled = true;
                 }
-                catch (DekRotationPreconditionException)
+                catch (Exception ex) when (ex is not DekRotationPreconditionException && !RotationFailures.IsTemporary(ex))
                 {
-                    deferred = true;
+                    settled = true;   // recorded as failed
                     throw;
                 }
                 finally
                 {
                     _maintenance.Exit();
                 }
-            }
-            finally
-            {
-                HeavyOperationLock.Instance.Release();
-            }
 
-            if (runPostCompaction)
-            {
-                PublishCompleted();
-                _deferredRetry.Reset();
-                try
+                if (rotation is not null)
                 {
-                    using var compactionScope = _scopeFactory.CreateScope();
-                    var compactionService = compactionScope.ServiceProvider.GetRequiredService<CompactionService>();
-                    await compactionService.ExecuteAsync(reason: "dek-rotation-auto-accept");
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "DEK rotation auto-accept: post-rotation compaction failed (non-fatal)");
+                    _deferredRetry.Reset();
+                    try
+                    {
+                        using var compactionScope = _scopeFactory.CreateScope();
+                        var compactionService = compactionScope.ServiceProvider.GetRequiredService<CompactionService>();
+                        await compactionService.ExecuteIfDueAsync("dek-rotation-auto-accept");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "DEK rotation auto-accept: post-rotation compaction failed (non-fatal)");
+                    }
                 }
             }
+        }
+        catch (Exception ex) when (ex is DekRotationPreconditionException
+                                   || (_sessionService.IsUnlocked && RotationFailures.IsTemporary(ex)))
+        {
+            deferred = true;
+            throw;
         }
         finally
         {
@@ -149,12 +155,15 @@ public partial class DekRotationService
             // together would only apply the first; the second would throw "Another rotation
             // in progress" and never retry (its event is already in tbl_event so sync won't
             // redeliver). Fire-and-forget — recursion is bounded by the lock + state row count.
-            // Not after a deferral: that row is
-            // still Committing, so the sweep would pick it straight back up, fail the same
-            // precondition and sweep again, forever. A deferral instead schedules one bounded,
+            // Only after a row was settled: one that is still pending would be picked straight back
+            // up, fail the same way and sweep again, forever. A deferral instead schedules one bounded,
             // backed-off retry (so an always-unlocked server does not wait for an unlock that never
             // comes); the next unlock retries too.
-            if (!deferred)
+            if (deferred)
+            {
+                _deferredRetry.Schedule(RetryPendingAutoAcceptsAsync, _logger);
+            }
+            else if (settled)
             {
                 _ = Task.Run(async () =>
                 {
@@ -162,16 +171,17 @@ public partial class DekRotationService
                     catch (Exception ex) { _logger.LogWarning(ex, "Post-auto-accept retry sweep failed"); }
                 });
             }
-            else
-            {
-                _deferredRetry.Schedule(RetryPendingAutoAcceptsAsync, _logger);
-            }
         }
+
+        // Only now: whoever acts on "Completed" finds the node usable and the rotation's locks free.
+        if (rotation is { } done)
+            PublishCompleted(done);
     }
 
-    /// <returns>True when the rotation was applied; false when it was skipped as already settled.</returns>
-    private async Task<bool> AutoAcceptCommitCoreAsync(SyncEvent commitEvent, DekRotationCommitPayload payload)
+    /// <returns>The number of this rotation flow when it applied the rotation; null when it was skipped as already settled.</returns>
+    private async Task<long?> AutoAcceptCommitCoreAsync(SyncEvent commitEvent, DekRotationCommitPayload payload)
     {
+        using var heavy = await HoldHeavyAsync();
         using var scope = _scopeFactory.CreateScope();
         var stateRepo = scope.ServiceProvider.GetRequiredService<IDekRotationStateRepository>();
 
@@ -185,13 +195,23 @@ public partial class DekRotationService
             _logger.LogInformation(
                 "DEK rotation commit {CommitEventId} is already {State}; auto-accept skipped (no-op)",
                 commitEvent.EventId, existing.State);
-            return false;
+            return null;
         }
 
         var nodeRepo = scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>();
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
 
+        // A commit left behind by a later rotation: opening its envelope would move the vault back to a key it has left.
+        if (payload.NewDekEpoch < identity.DekEpoch)
+        {
+            _logger.LogWarning("DEK rotation commit {CommitEventId} was overtaken by a later key change; it is dropped", commitEvent.EventId);
+            await stateRepo.UpdateStateAsync(commitEvent.EventId.ToString(), DekRotationState.Cancelled, "Overtaken by a later key change.");
+            return null;
+        }
+
+        // Numbered only here, where there is work: a call that finds nothing to do must not take "Completed" from the rotation before it.
+        var rotation = NextRotation();
         _progress.Update(DekRotationFlowStep.Committing, 15, "Auto-accept: decrypting new DEK...", eventId: commitEvent.EventId.ToString());
         _progress.ClearError();
 
@@ -225,18 +245,26 @@ public partial class DekRotationService
             _logger.LogInformation(
                 "DEK rotation auto-accept completed. Epoch {OldEpoch}\u2192{NewEpoch}. AutoUnlockAgentsRemoved={Agents}. OldFormatAutoUnlockDoorsRemoved={Doors}.",
                 payload.NewDekEpoch - 1, payload.NewDekEpoch, agentsDeleted, recoveryDeleted);
-            if (DekRotationReasons.IsRemoval(payload.Reason))
-                await RemovalRotationRecord.WriteAsync(scope.ServiceProvider, commitEvent, payload, _logger);
-            // The rotation's own retired link and the device box of the doors (2.12).
-            PostRotationRecovery.Start(_scopeFactory, _sessionService, _logger);
-            return true;
+            // The rotation is committed from here on: nothing below may record it as failed.
+            try
+            {
+                if (DekRotationReasons.IsRemoval(payload.Reason))
+                    await RemovalRotationRecord.WriteAsync(scope.ServiceProvider, commitEvent, payload, _logger);
+                // The rotation's own retired link and the device box of the doors (2.12).
+                PostRotationRecovery.Start(_scopeFactory, _sessionService, _logger);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "DEK rotation auto-accept: a step after the commit {CommitEventId} failed", commitEvent.EventId);
+            }
+            return rotation;
         }
-        catch (DekRotationPreconditionException ex)
+        catch (Exception ex) when (ex is DekRotationPreconditionException || RotationFailures.IsTemporary(ex))
         {
             // The envelope was made for this node's previous identity key: ask the node that rotated for a fresh one (plan WS-D D4).
             if (ex is BeeMemoryBank.Sync.DekRotation.DekEnvelopeStaleException)
                 await BeeMemoryBank.Sync.DekRotation.DekEnvelopeRefresh.RequestAsync(_connFactory, commitEvent.EventId, commitEvent.NodeId);
-            // Nothing was changed (the rewrap never started), so this is "not yet", not "failed":
+            // Nothing was changed (the rewrap never started, or its transaction rolled back), so this is "not yet", not "failed":
             // the row stays Committing and is retried (bounded automatic retry, next unlock, or an
             // admin applying it from the pending-rotation banner). Failed is terminal — nothing retries it — which would
             // strand this node on the retired DEK for good.
@@ -248,7 +276,9 @@ public partial class DekRotationService
         catch (Exception ex)
         {
             _progress.Update(DekRotationFlowStep.Failed, err: ex.Message, msg: "DEK rotation auto-accept failed.");
-            await stateRepo.UpdateStateAsync(commitEvent.EventId.ToString(), DekRotationState.Failed, ex.Message);
+            // A failure after the transaction committed (the row says so) is not a failed rotation.
+            if ((await stateRepo.GetAsync(commitEvent.EventId.ToString()))?.State != DekRotationState.Applied)
+                await stateRepo.UpdateStateAsync(commitEvent.EventId.ToString(), DekRotationState.Failed, ex.Message);
             _logger.LogError(ex, "DEK rotation auto-accept failed for commit event {CommitEventId}", commitEvent.EventId);
             throw;
         }

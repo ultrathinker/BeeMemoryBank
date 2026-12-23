@@ -35,13 +35,17 @@ public class SyncPositionRepository(DbConnectionFactory factory) : BaseRepositor
     public async Task<bool> TryAdoptAsync(Guid remoteNodeId, long lastSequenceNum)
     {
         using var conn = OpenConnection();
-        // One statement: the check and the insert cannot be split by another writer.
-        var inserted = await conn.ExecuteAsync(
+        // One statement: the check and the write cannot be split by another writer. A position this node has pulled from is
+        // never moved; one a join snapshot brought (SyncPosition.NeverPulled) may move forward.
+        var written = await conn.ExecuteAsync(
             @"INSERT INTO tbl_sync_position (remote_node_id, last_sequence_num, updated_at)
               VALUES (@remoteNodeId, @lastSequenceNum, @updatedAt)
-              ON CONFLICT(remote_node_id) DO NOTHING",
-            new { remoteNodeId, lastSequenceNum, updatedAt = DateTime.UtcNow });
-        return inserted == 1;
+              ON CONFLICT(remote_node_id) DO UPDATE SET
+                last_sequence_num = excluded.last_sequence_num,
+                updated_at = excluded.updated_at
+              WHERE tbl_sync_position.updated_at = @neverPulled AND tbl_sync_position.last_sequence_num < excluded.last_sequence_num",
+            new { remoteNodeId, lastSequenceNum, updatedAt = DateTime.UtcNow, neverPulled = SyncPosition.NeverPulled });
+        return written == 1;
     }
 
     public async Task<List<SyncPosition>> GetAllAsync()

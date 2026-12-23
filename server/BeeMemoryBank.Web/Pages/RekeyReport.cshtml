@@ -33,6 +33,9 @@
             <p>The vault now has a new key. Everything this node holds was sealed again under it, and the old key opens
                 none of it. What lives outside this node was not changed:</p>
             <ul>
+                <li><strong>First, give this node a new identity key</strong> (Admin, Identity key, or
+                    <code>bmb node rekey</code>), before you pair or join anything: a copy of the old vault holds this
+                    node's old identity key and could pose as this node.</li>
                 <li><strong>Re-pair every blind node now.</strong> Until you do, a blind node keeps serving its old copy
                     of the vault to anyone who holds the old credentials.</li>
                 <li><strong>Devices re-join as new profiles.</strong> Only your password opens this vault now.</li>

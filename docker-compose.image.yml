@@ -26,7 +26,7 @@ services:
       # - "127.0.0.1:${BMB_API_PORT:-5300}:5300"
     volumes:
       # A Docker volume by default: it survives `docker compose down` (but NOT `docker compose down -v`), leaves no
-      # root-owned folder next to this file, and keeps SQLite off Docker Desktop's shared folders. To keep the data in a
+      # folder owned by the container's user next to this file, and keeps SQLite off Docker Desktop's shared folders. To keep the data in a
       # folder of yours instead, set BMB_DATA_PATH=./data (or an absolute path) in .env BEFORE the first start.
       - ${BMB_DATA_PATH:-bmb-data}:/app/data
     environment:

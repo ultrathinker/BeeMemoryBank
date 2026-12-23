@@ -30,12 +30,18 @@ public class Role
     /// the whole point of putting rules on "user"), but cannot be renamed or deleted.</summary>
     public bool IsSystem { get; set; }
 
+    /// <summary><see cref="AccessModes"/>: whether holders see the whole vault or only what rules list. Adding an allow rule makes it listed.</summary>
+    public string AccessMode { get; set; } = AccessModes.Listed;
+
     /// <summary>
-    /// What "this role has no allow rows" means — see <see cref="RoleBasePolicy"/>. Has an
-    /// effect ONLY when the role has zero allow rows; a non-empty allow list is a whitelist
-    /// under either policy.
+    /// <see cref="AccessMode"/> in the words of the earlier column (<see cref="RoleBasePolicy"/>): "open" is
+    /// <see cref="AccessModes.All"/>, "closed" is <see cref="AccessModes.Listed"/>. One value, two spellings.
     /// </summary>
-    public string BasePolicy { get; set; } = RoleBasePolicy.Closed;
+    public string BasePolicy
+    {
+        get => AccessMode == AccessModes.All ? RoleBasePolicy.Open : RoleBasePolicy.Closed;
+        set => AccessMode = value == RoleBasePolicy.Open ? AccessModes.All : AccessModes.Listed;
+    }
 
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

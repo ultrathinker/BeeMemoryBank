@@ -7,6 +7,7 @@ using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
 using Dapper;
 
 namespace BeeMemoryBank.Api.Dream;
@@ -20,7 +21,8 @@ public sealed record DreamEmbeddingCoverage(int Total, int Pending, int WithoutV
 /// folder. Bodies are read one at a time, and <see cref="DreamCorpus.ReadBodyAsync"/> checks the flag and
 /// ProtectedContentCodec.IsProtected again immediately before it hands a text out.
 /// </summary>
-public sealed class DreamCorpusBuilder(IDbConnectionFactory mainDb, ArticleService articleService, SearchService search)
+public sealed class DreamCorpusBuilder(IDbConnectionFactory mainDb, ArticleService articleService, SearchService search,
+    IEmbeddingGenerator? embeddings = null)
 {
     public async Task<DreamCorpus> BuildAsync(DreamSettings settings, CancellationToken ct)
     {
@@ -118,10 +120,15 @@ public sealed class DreamCorpusBuilder(IDbConnectionFactory mainDb, ArticleServi
             outside.Add($"(p = @r{i} OR substr(p, 1, length(@r{i}) + 1) = @r{i} || '/')");
         }
         var filter = outside.Count == 0 ? "" : $"WHERE NOT ({string.Join(" OR ", outside)})";
+        // Waiting = no vectors of this version of the article, this matrix and this model (tbl_search_state).
+        args.Add("modelVersion", embeddings?.Version);
+        var vectorsDone = "EXISTS (SELECT 1 FROM tbl_search_state s WHERE s.article_id = a.id " +
+                          "AND (@modelVersion IS NULL OR s.embedding_model_version IS @modelVersion) " +
+                          $"AND {SearchStateSql.VectorsOfThisVersion("a", "s")})";
         var row = await conn.QuerySingleAsync<(long Total, long Pending, long WithoutVector)>(
             $"""
             SELECT COUNT(*), COALESCE(SUM(pending), 0), COALESCE(SUM(novector), 0)
-            FROM (SELECT COALESCE(f.path, '/') AS p, a.embedding_pending != 0 AS pending,
+            FROM (SELECT COALESCE(f.path, '/') AS p, NOT {vectorsDone} AS pending,
                          (a.embedding_projection IS NULL OR length(a.embedding_projection) = 0) AS novector
                   FROM tbl_article a LEFT JOIN tbl_folder f ON f.id = a.folder_id
                   WHERE a.status = 'A' AND a.protected = 0 AND a.remote_subscription_id IS NULL)

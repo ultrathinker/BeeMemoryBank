@@ -1,4 +1,7 @@
+using BeeMemoryBank.Storage.Sqlite;
+using System.Data;
 using System.Text.RegularExpressions;
+using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
@@ -17,7 +20,8 @@ public partial class ArticleService(
     IArticleVersionRepository versionRepo,
     IActorProvider actorProvider,
     ConceptTagService conceptTagService,
-    IDbConnectionFactory connFactory)
+    IDbConnectionFactory connFactory,
+    ISearchResultCacheInvalidator? searchResultCache = null)
 {
     [GeneratedRegex(@"!\[[^\]]*\]\(/api/media/([0-9a-fA-F-]{36})\)")]
     private static partial Regex MediaRefRegex();
@@ -90,7 +94,7 @@ public partial class ArticleService(
             : null;
 
         using (var conn = connFactory.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
@@ -184,9 +188,12 @@ public partial class ArticleService(
 
     /// <summary>
     /// Updates article metadata and/or body.
-    /// If plaintext == null — body is not touched (DEK is preserved).
-    /// If plaintext is provided — re-encrypted with the same DEK but a new IV.
+    /// If plaintext == null - body is not touched (DEK is preserved).
+    /// If plaintext is provided - re-encrypted with the same DEK but a new IV.
+    /// Nothing is written when nothing differs from what is stored.
     /// </summary>
+    /// <param name="expectedVersion">The version the change is based on; a different current one refuses the write.</param>
+    /// <exception cref="VersionConflictException">The article is no longer at <paramref name="expectedVersion"/>.</exception>
     public async Task UpdateAsync(
         Guid id,
         string? title = null,
@@ -195,22 +202,135 @@ public partial class ArticleService(
         string? plaintext = null,
         string? protectionHint = null,
         bool updateHint = false,
-        bool suppressVersion = false)
+        bool suppressVersion = false,
+        string? expectedVersion = null)
     {
         // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
         using var authoring = await eventLogger.BeginAuthoringAsync();
         using var _ = await ArticleWriteLock.AcquireAsync(id);
-        await UpdateCoreAsync(id, title, treePath, tags, plaintext, protectionHint, updateHint, suppressVersion);
+        var article = await LoadForWriteAsync(id, expectedVersion);
+        await UpdateCoreAsync(article, title, treePath, tags, plaintext, protectionHint, updateHint, suppressVersion);
+    }
+
+    /// <summary>
+    /// One save: text, title, folder, tags and a change of protection, checked against one version and written as one
+    /// change and one event. Comments of an article whose protection changes are sealed by the caller afterwards
+    /// (<see cref="CommentService.ReprotectAsync"/>).
+    /// </summary>
+    /// <returns>The article after the save and whether anything was written.</returns>
+    public async Task<(Article Article, bool Changed)> SaveAsync(Guid id, ArticleSave save)
+    {
+        ArgumentNullException.ThrowIfNull(save);
+        // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
+        using var authoring = await eventLogger.BeginAuthoringAsync();
+        using var _ = await ArticleWriteLock.AcquireAsync(id);
+        var article = await LoadForWriteAsync(id, save.ExpectedVersion);
+
+        string? body = null;
+        var hint = save.ProtectionHint;
+        var updateHint = save.UpdateHint;
+        var newProtection = false;
+        var unprotect = false;
+
+        switch (save.Protection)
+        {
+            case ProtectionChange.Keep when save.Content != null && !article.Protected:
+                // A password says the caller takes the article for protected: readable text is not stored on that footing.
+                if (!string.IsNullOrEmpty(save.Passphrase)) throw new InvalidOperationException("Article is not protected.");
+                body = save.Content;
+                break;
+
+            case ProtectionChange.Keep when save.Content != null:
+            {
+                var passphrase = Required(save.Passphrase);
+                // Verifying first means a typo cannot re-seal the article under a different password.
+                var current = ProtectedContentCodec.Unwrap(await GetContentAsync(id), passphrase);
+                if (current != save.Content) body = ProtectedContentCodec.Wrap(save.Content, passphrase);
+                break;
+            }
+
+            case ProtectionChange.Enable:
+            {
+                if (article.Protected)
+                    throw new InvalidOperationException("Article is already protected. Use change-passphrase instead.");
+                // Media (images or attachments) is wrapped by the master DEK, not the article's passphrase (see
+                // MediaService.CreateAsync's own guard, which blocks the reverse direction). Protecting an article that
+                // has media would leave it readable without the passphrase.
+                if ((await mediaRepo.GetByArticleIdAsync(id)).Count > 0)
+                    throw new InvalidOperationException(
+                        "This article has attached media (images or files); remove it before adding password protection.");
+                var current = await GetContentAsync(id);
+                if (ProtectedContentCodec.IsProtected(current))
+                    throw new InvalidOperationException("Article body is already protected.");
+                body = ProtectedContentCodec.Wrap(save.Content ?? current, Required(save.NewPassphrase));
+                updateHint = newProtection = true;
+                break;
+            }
+
+            case ProtectionChange.ChangePassphrase:
+            {
+                if (!article.Protected) throw new InvalidOperationException("Article is not protected.");
+                var current = ProtectedContentCodec.Unwrap(await GetContentAsync(id), Required(save.Passphrase));
+                body = ProtectedContentCodec.Wrap(save.Content ?? current, Required(save.NewPassphrase));
+                updateHint = newProtection = true;
+                break;
+            }
+
+            case ProtectionChange.Disable:
+            {
+                if (!article.Protected) throw new InvalidOperationException("Article is not protected.");
+                var current = ProtectedContentCodec.Unwrap(await GetContentAsync(id), Required(save.Passphrase));
+                body = save.Content ?? current;
+                hint = null;
+                updateHint = unprotect = true;
+                break;
+            }
+        }
+
+        var changed = await UpdateCoreAsync(article, save.Title, save.TreePath, save.Tags, body, hint, updateHint,
+            suppressVersion: false, newProtection, unprotect);
+        return (article, changed);
+
+        static string Required(string? passphrase) =>
+            string.IsNullOrEmpty(passphrase) ? throw new PassphraseRequiredException() : passphrase;
+    }
+
+    /// <summary>The article a write starts from, read under its write lock: every check of a write is made here.</summary>
+    private async Task<Article> LoadForWriteAsync(Guid id, string? expectedVersion)
+    {
+        var article = await articleRepo.GetByIdAsync(id)
+                      ?? throw new KeyNotFoundException($"Article {id} not found.");
+        ThrowIfMirrored(article);
+        if (expectedVersion != null && !ArticleVersionToken.Matches(expectedVersion, article))
+            throw new VersionConflictException(article);
+        return article;
+    }
+
+    // A mirror of another node's article belongs to its owner: a local change would never reach them and would make the
+    // copy differ for good. Refused for every caller, the node itself included; the mirror's own writes do not pass here.
+    private static void ThrowIfMirrored(Article article)
+    {
+        if (article.RemoteSubscriptionId != null) throw new ReadOnlyAccessException(article.TreePath);
+    }
+
+    private static void ThrowIfProtectedBody(Article article)
+    {
+        if (article.Protected) throw new PassphraseRequiredException();
     }
 
     /// <summary>
     /// The update itself, assuming the caller already holds this article's write lock. Exists so
     /// the read-modify-write operations below can hold ONE lock across both the read and the
-    /// write — <see cref="ArticleWriteLock"/> is not reentrant, so they cannot call the public
+    /// write - <see cref="ArticleWriteLock"/> is not reentrant, so they cannot call the public
     /// <see cref="UpdateAsync"/> from inside their own critical section.
     /// </summary>
-    private async Task UpdateCoreAsync(
-        Guid id,
+    /// <param name="article">The row as read under the lock; it is changed to what was written.</param>
+    /// <param name="plaintext">The body to store, as stored (for a protected article the sealed blob).</param>
+    /// <param name="newProtection">Protection switched on or its password changed: no earlier text may remain.</param>
+    /// <param name="unprotect">The one write that may put readable text in place of a protected body.</param>
+    /// <returns>False when nothing differed and nothing was written.</returns>
+    private async Task<bool> UpdateCoreAsync(
+        Article article,
         string? title,
         string? treePath,
         List<string>? tags,
@@ -218,25 +338,39 @@ public partial class ArticleService(
         string? protectionHint,
         bool updateHint,
         bool suppressVersion,
-        int? purgeHistoryKeepCount = null)
+        bool newProtection = false,
+        bool unprotect = false,
+        bool clearHistory = false)
     {
-        var article = await articleRepo.GetByIdAsync(id)
-                       ?? throw new KeyNotFoundException($"Article {id} not found.");
-
+        var id = article.Id;
         var prevTitle = article.Title;
         var prevTreePath = article.TreePath;
+        var wasProtected = article.Protected;
+        var baseVersion = ArticleVersionToken.Of(article);
 
-        if (title != null)
-        {
-            // Same rule CreateAsync enforces: null means "keep the current title", but a provided
-            // title may never be blank — a whitespace-only title is invisible in every tree/list
-            // view that trims.
-            if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Title cannot be empty.");
-            article.Title = title;
-        }
+        // Same rule CreateAsync enforces: null means "keep the current title", but a provided
+        // title may never be blank - a whitespace-only title is invisible in every tree/list
+        // view that trims.
+        if (title != null && string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Title cannot be empty.");
+        if (treePath != null) treePath = TreePathCanonicalizer.Canonicalize(treePath);
+        // Readable text never replaces a sealed body by the way of an ordinary write.
+        if (wasProtected && !unprotect && plaintext != null && !ProtectedContentCodec.IsProtected(plaintext))
+            throw new PassphraseRequiredException();
+
+        if (title == prevTitle) title = null;
+        if (treePath == prevTreePath) treePath = null;
+        if (tags != null && SameTags(await conceptTagService.GetByArticleIdAsync(id), tags)) tags = null;
+        if (updateHint && protectionHint == article.ProtectionHint) updateHint = false;
+        if (plaintext != null && await IsStoredBodyAsync(id, plaintext)) plaintext = null;
+        if (title == null && treePath == null && tags == null && plaintext == null && !updateHint) return false;
+
+        // A body that turns protected by any road counts as new protection.
+        newProtection |= !wasProtected && plaintext != null && ProtectedContentCodec.IsProtected(plaintext);
+        suppressVersion |= newProtection;
+
+        if (title != null) article.Title = title;
         if (treePath != null)
         {
-            treePath = TreePathCanonicalizer.Canonicalize(treePath);
             // Note: Folder auto-vivification stays outside the transaction (see CreateAsync)
             var folder = await EnsureFolderExistsAsync(treePath);
             article.FolderId = folder?.Id;
@@ -261,14 +395,6 @@ public partial class ArticleService(
         {
             article.Protected = ProtectedContentCodec.IsProtected(plaintext);
 
-            // Re-flag both derived-search-artifact pending flags together whenever content
-            // actually changes -- EmbeddingPending/IndexPending both mean "stale, needs
-            // reprocessing," they just drive two independent background processors
-            // (PendingEmbeddingProcessor / PendingIndexProcessor). The Article model's constructor
-            // default only covers brand-new articles; without re-flagging here an edited article's
-            // embedding and index entry would silently go stale after their first generation.
-            article.EmbeddingPending = true;
-            article.IndexPending = true;
         }
         if (updateHint)
             article.ProtectionHint = protectionHint;
@@ -286,17 +412,17 @@ public partial class ArticleService(
             var existingBody = await bodyRepo.GetByArticleIdAsync(id)
                    ?? throw new KeyNotFoundException($"Article body {id} not found.");
 
-            // suppressVersion: skip snapshotting the CURRENT body. Used by Protect/ChangePassphrase,
-            // where the current body is pre-protection plaintext (or old-passphrase ciphertext) that
-            // must NOT linger in history. Those callers purge history via purgeHistoryKeepCount below,
-            // in the SAME transaction as the protected body write — either both land or neither does,
-            // so there is never a window where a protected article has a readable plaintext version.
+            // suppressVersion: skip snapshotting the CURRENT body. Set for new protection, where the
+            // current body is pre-protection plaintext (or old-passphrase ciphertext) that must NOT
+            // linger in history. The history is purged below, in the SAME transaction as the protected
+            // body write — either both land or neither does, so there is never a window where a
+            // protected article has a readable plaintext version.
             if (!suppressVersion)
             {
                 // Read outside the transaction — safe because ArticleWriteLock already serializes
-                // every writer to this article, in-process, for the whole call, and versionRepo has
-                // exactly one caller (this method) that ever creates a version row, so no other
-                // writer can race this read against the eventual INSERT below.
+                // every writer to this article, in-process, for the whole call, the sync applier
+                // (the other writer of version rows) included, so no other writer can race this read
+                // against the eventual INSERT below.
                 var maxVer = await versionRepo.GetMaxVersionNumberAsync(id);
                 var actorName = actorProvider.ActorName ?? actorProvider.ActorType;
                 var nodeDisplayName = identity?.DisplayName;
@@ -356,13 +482,15 @@ public partial class ArticleService(
         }
 
         using (var conn = connFactory.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
-                if (purgeHistoryKeepCount.HasValue)
+                // Same transaction as the write: a protected article or a clean-history move never keeps readable earlier text.
+                if (newProtection || clearHistory)
                 {
-                    await versionRepo.DeleteOldVersionsAsync(id, purgeHistoryKeepCount.Value, tx);
+                    await versionRepo.DeleteOldVersionsAsync(id, 0, tx);
+                    await versionRepo.DeleteConflictCopiesAsync(id, tx);
                 }
 
                 await articleRepo.UpdateAsync(article, tx);
@@ -387,7 +515,7 @@ public partial class ArticleService(
                 // DB-canonical name/casing, not whatever casing the caller happened to pass.
                 var conceptTags = (await conceptTagService.GetByArticleIdAsync(id, tx)).ToArray();
 
-                await eventLogger.LogUpdateAsync(article, body, conceptTags, tx);
+                await eventLogger.LogUpdateAsync(article, body, conceptTags, tx, baseVersion, newProtection);
 
                 tx.Commit();
             }
@@ -398,24 +526,39 @@ public partial class ArticleService(
             }
         }
 
-        // No embedding-vector-cache invalidation here on purpose. This method never sets
-        // `article.EmbeddingProjection` itself -- `article` came from articleRepo.GetByIdAsync above
-        // and only Title/TreePath/Status/EmbeddingPending/etc. are touched, so UpdateAsync's SQL
-        // rewrites the SAME projection bytes that were already cached, byte for byte, even for a
-        // plaintext-changing edit (EmbeddingPending is set true above so the background processor
-        // re-embeds it LATER -- the OLD projection stays correctly cached and searchable until then).
-        // The one path that actually rewrites projection bytes --
-        // EmbeddingProjectionService.ProjectArticleAsync via
-        // ArticleRepository.UpdateEmbeddingUnscopedAsync -- already invalidates (incrementally, see
-        // EmbeddingVectorCache.UpdateOne) the moment it happens. Invalidating here would force a
-        // full corpus-wide cache rebuild (~150MB of SQLite reads at 100k articles) on every edit,
-        // so with many concurrent editors the cache would essentially never be warm. Do not add
-        // this call -- see EmbeddingVectorCache's own doc comment for the full reasoning.
+        // No embedding-vector-cache invalidation for ordinary edits: this method never sets
+        // `article.EmbeddingProjection` itself (the background processor re-embeds later).
+        // The one exception is enabling protection: drop the article from the vector caches and
+        // clear cached search results right away so its former text cannot surface in search or
+        // related-article matching before the worker clears it (or permanently when generation is
+        // disabled).
+        if (newProtection)
+        {
+            articleRepo.InvalidateVectorCache();
+            searchResultCache?.Clear();
+        }
         eventLogger.SignalSync();
 
         if (plaintext != null)
             await LinkOrphanMediaAsync(id, plaintext);
+        return true;
     }
+
+    private async Task<bool> IsStoredBodyAsync(Guid id, string plaintext)
+    {
+        try
+        {
+            return plaintext == await GetContentAsync(id);
+        }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            return false; // a body that does not open is replaced by the write, as it is on any change
+        }
+    }
+
+    private static bool SameTags(IEnumerable<string> current, IEnumerable<string> requested) =>
+        new HashSet<string>(current, StringComparer.OrdinalIgnoreCase)
+            .SetEquals(requested.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim()));
 
     /// <summary>
     /// Appends text to the end of an article's body, reading and writing under one lock.
@@ -428,27 +571,31 @@ public partial class ArticleService(
     /// </para>
     /// </summary>
     /// <returns>The new body length, for the caller's confirmation message.</returns>
-    public async Task<int> AppendAsync(Guid id, string text)
+    public async Task<int> AppendAsync(Guid id, string text, string? expectedVersion = null)
     {
         // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
         using var authoring = await eventLogger.BeginAuthoringAsync();
         using var _ = await ArticleWriteLock.AcquireAsync(id);
+        var article = await LoadForWriteAsync(id, expectedVersion);
+        ThrowIfProtectedBody(article);
         var content = await GetContentAsync(id);
         var newContent = content + "\n\n" + text;
-        await UpdateCoreAsync(id, null, null, null, newContent, null, false, false);
+        await UpdateCoreAsync(article, null, null, null, newContent, null, false, false);
         return newContent.Length;
     }
 
     /// <summary>Prepends text to an article's body. See <see cref="AppendAsync"/> for why it locks.</summary>
     /// <returns>The new body length.</returns>
-    public async Task<int> PrependAsync(Guid id, string text)
+    public async Task<int> PrependAsync(Guid id, string text, string? expectedVersion = null)
     {
         // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
         using var authoring = await eventLogger.BeginAuthoringAsync();
         using var _ = await ArticleWriteLock.AcquireAsync(id);
+        var article = await LoadForWriteAsync(id, expectedVersion);
+        ThrowIfProtectedBody(article);
         var content = await GetContentAsync(id);
         var newContent = text + "\n\n" + content;
-        await UpdateCoreAsync(id, null, null, null, newContent, null, false, false);
+        await UpdateCoreAsync(article, null, null, null, newContent, null, false, false);
         return newContent.Length;
     }
 
@@ -456,15 +603,19 @@ public partial class ArticleService(
     /// Replaces every occurrence of <paramref name="search"/> with <paramref name="replace"/>.
     /// See <see cref="AppendAsync"/> for why it locks.
     /// </summary>
+    /// <param name="expectedCount">When given, the article is changed only if it holds exactly this many occurrences.</param>
     /// <returns>
     /// Occurrences replaced. Zero means the article was left completely untouched — no version
-    /// snapshot, no updatedAt change, no event.
+    /// snapshot, no updatedAt change, no event. With <paramref name="expectedCount"/>, a different number is the number
+    /// found: nothing was changed either.
     /// </returns>
-    public async Task<int> ReplaceInAsync(Guid id, string search, string replace)
+    public async Task<int> ReplaceInAsync(Guid id, string search, string replace, string? expectedVersion = null, int? expectedCount = null)
     {
         // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
         using var authoring = await eventLogger.BeginAuthoringAsync();
         using var _ = await ArticleWriteLock.AcquireAsync(id);
+        var article = await LoadForWriteAsync(id, expectedVersion);
+        ThrowIfProtectedBody(article);
         var content = await GetContentAsync(id);
 
         int count = 0, idx = 0;
@@ -473,9 +624,9 @@ public partial class ArticleService(
             count++;
             idx += search.Length;
         }
-        if (count == 0) return 0;
+        if (count == 0 || (expectedCount is not null && count != expectedCount)) return count;
 
-        await UpdateCoreAsync(id, null, null, null, content.Replace(search, replace), null, false, false);
+        await UpdateCoreAsync(article, null, null, null, content.Replace(search, replace), null, false, false);
         return count;
     }
 
@@ -497,7 +648,7 @@ public partial class ArticleService(
     /// completely untouched — no event, no version, no <c>updatedAt</c> change.
     /// </returns>
     /// <exception cref="KeyNotFoundException">The article does not exist or is not visible to the caller.</exception>
-    public async Task<int> AddTagsAsync(Guid id, IEnumerable<string> names)
+    public async Task<int> AddTagsAsync(Guid id, IEnumerable<string> names, string? expectedVersion = null)
     {
         ArgumentNullException.ThrowIfNull(names);
         // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
@@ -505,7 +656,7 @@ public partial class ArticleService(
         using var _ = await ArticleWriteLock.AcquireAsync(id);
 
         // First, so that nothing about an article the caller may not see is read: the tag tables are not scope-filtered.
-        if (await articleRepo.GetByIdAsync(id) == null) throw new KeyNotFoundException($"Article {id} not found.");
+        var article = await LoadForWriteAsync(id, expectedVersion);
 
         var current = await conceptTagService.GetByArticleIdAsync(id);
         var present = new HashSet<string>(current, StringComparer.OrdinalIgnoreCase);
@@ -513,7 +664,7 @@ public partial class ArticleService(
         var added = names.Where(n => !string.IsNullOrWhiteSpace(n)).Where(present.Add).ToList();
         if (added.Count == 0) return 0;
 
-        await UpdateCoreAsync(id, null, null, [.. current, .. added], null, null, false, false);
+        await UpdateCoreAsync(article, null, null, [.. current, .. added], null, null, false, false);
         return added.Count;
     }
 
@@ -527,20 +678,20 @@ public partial class ArticleService(
     /// no <c>updatedAt</c> change.
     /// </returns>
     /// <exception cref="KeyNotFoundException">The article does not exist or is not visible to the caller.</exception>
-    public async Task<bool> RemoveTagAsync(Guid id, string name)
+    public async Task<bool> RemoveTagAsync(Guid id, string name, string? expectedVersion = null)
     {
         ArgumentNullException.ThrowIfNull(name);
         // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
         using var authoring = await eventLogger.BeginAuthoringAsync();
         using var _ = await ArticleWriteLock.AcquireAsync(id);
 
-        if (await articleRepo.GetByIdAsync(id) == null) throw new KeyNotFoundException($"Article {id} not found.");
+        var article = await LoadForWriteAsync(id, expectedVersion);
 
         var current = await conceptTagService.GetByArticleIdAsync(id);
         var remaining = current.Where(t => !string.Equals(t, name, StringComparison.OrdinalIgnoreCase)).ToList();
         if (remaining.Count == current.Count) return false;
 
-        await UpdateCoreAsync(id, null, null, remaining, null, null, false, false);
+        await UpdateCoreAsync(article, null, null, remaining, null, null, false, false);
         return true;
     }
 
@@ -550,9 +701,10 @@ public partial class ArticleService(
         // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
         using var authoring = await eventLogger.BeginAuthoringAsync();
         using var _ = await ArticleWriteLock.AcquireAsync(id);
+        if (await articleRepo.GetByIdAsync(id) is { } existing) ThrowIfMirrored(existing);
 
         using (var conn = connFactory.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
@@ -589,7 +741,26 @@ public partial class ArticleService(
         => articleRepo.CountAsync(treePath, updatedAfter);
 
     /// <summary>Moves an article to another folder (tree_path only, no content re-signing).</summary>
-    public Task MoveAsync(Guid id, string newPath) => UpdateAsync(id, treePath: newPath);
+    public Task MoveAsync(Guid id, string newPath, string? expectedVersion = null) =>
+        UpdateAsync(id, treePath: newPath, expectedVersion: expectedVersion);
+
+    /// <summary>
+    /// Moves the article to <paramref name="newPath"/>; when <paramref name="clearHistory"/> is true,
+    /// deletes previous version rows and suppresses snapshotting the old state in the same transaction.
+    /// </summary>
+    public async Task MoveAsync(Guid id, string newPath, bool clearHistory, string? expectedVersion = null)
+    {
+        if (!clearHistory)
+        {
+            await UpdateAsync(id, treePath: newPath, expectedVersion: expectedVersion);
+            return;
+        }
+        using var authoring = await eventLogger.BeginAuthoringAsync();
+        using var _ = await ArticleWriteLock.AcquireAsync(id);
+        var article = await LoadForWriteAsync(id, expectedVersion);
+        await UpdateCoreAsync(article, title: null, treePath: newPath, tags: null, plaintext: null,
+            protectionHint: null, updateHint: false, suppressVersion: true, clearHistory: true);
+    }
 
     public async Task<int> DeleteByPathAsync(string path)
     {

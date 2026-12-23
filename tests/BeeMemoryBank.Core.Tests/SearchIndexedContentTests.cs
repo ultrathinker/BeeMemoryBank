@@ -1,4 +1,8 @@
+using BeeMemoryBank.Core.Embeddings;
 using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.Storage.Sqlite;
+using Dapper;
+using System.Runtime.InteropServices;
 
 namespace BeeMemoryBank.Core.Tests;
 
@@ -90,5 +94,173 @@ public class SearchIndexedContentTests : TestFixture
 
         var results = await act();
         results.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SearchIndexedContentAsync_RestrictedCaller_WidensPastHiddenResultsToReturn20Visible()
+    {
+        var secretFolder = Guid.NewGuid();
+        var publicFolder = Guid.NewGuid();
+        var now = DateTime.UtcNow.ToString("o");
+        var visibleIds = new List<Guid>();
+
+        using (var conn = Factory.CreateConnection())
+        {
+            await conn.ExecuteAsync(
+                @"INSERT INTO tbl_folder (id, path, name, parent_path, status, created_at, updated_at)
+                  VALUES (@s, '/Secret', 'Secret', '/', 'A', @now, @now),
+                         (@p, '/Public', 'Public', '/', 'A', @now, @now)",
+                new { s = secretFolder, p = publicFolder, now });
+
+            // 250 hidden articles rank higher than all 20 visible ones (widens 20 -> 200 -> 2000).
+            for (int i = 0; i < 250; i++)
+            {
+                var id = Guid.NewGuid();
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_article (id, title, tree_path, folder_id, status, created_at, updated_at)
+                      VALUES (@id, @title, '/Secret', @folderId, 'A', @now, @now)",
+                    new { id, title = $"Secret {i}", folderId = secretFolder, now });
+                IndexBuilder.AddOrUpdateDocument(id, secretFolder, "widenneedle widenneedle widenneedle widenneedle");
+            }
+
+            for (int i = 0; i < 20; i++)
+            {
+                var id = Guid.NewGuid();
+                visibleIds.Add(id);
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_article (id, title, tree_path, folder_id, status, created_at, updated_at)
+                      VALUES (@id, @title, '/Public', @folderId, 'A', @now, @now)",
+                    new { id, title = $"Public {i}", folderId = publicFolder, now });
+                IndexBuilder.AddOrUpdateDocument(id, publicFolder, "widenneedle filler filler filler filler");
+            }
+        }
+
+        ScopeHolder.Scope = new HttpCallerScope(false,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "/Public" });
+
+        var results = await SearchService.SearchIndexedContentAsync("widenneedle", topK: 20);
+
+        results.Should().HaveCount(20);
+        results.Select(a => a.Id).Should().BeEquivalentTo(visibleIds);
+    }
+
+    [Fact]
+    public async Task SearchByEmbeddingAndChunk_RestrictedCaller_WidensPastHiddenResultsToReturn20Visible()
+    {
+        var secretFolder = Guid.NewGuid();
+        var publicFolder = Guid.NewGuid();
+        var now = DateTime.UtcNow.ToString("o");
+        var visibleIds = new List<Guid>();
+        float[] query = [1f, 0f, 0f, 0f];
+        float[] highVec = [1f, 0f, 0f, 0f];
+        float[] lowVec = [0.8f, 0.6f, 0f, 0f];
+        var highBytes = MemoryMarshal.AsBytes(highVec.AsSpan()).ToArray();
+        var lowBytes = MemoryMarshal.AsBytes(lowVec.AsSpan()).ToArray();
+        var (highQ, highScale, _) = Int8Quantizer.Quantize(highVec);
+        var (lowQ, lowScale, _) = Int8Quantizer.Quantize(lowVec);
+
+        var chunkCache = new ChunkEmbeddingVectorCache(Factory);
+        var chunkRepo = new ArticleChunkEmbeddingRepository(Factory, chunkCache);
+        var articleRepo = new ArticleRepository(Factory, ScopeHolder, VectorCache, searchMetrics: null, chunkCache);
+
+        using (var conn = Factory.CreateConnection())
+        {
+            await conn.ExecuteAsync(
+                @"INSERT INTO tbl_folder (id, path, name, parent_path, status, created_at, updated_at)
+                  VALUES (@s, '/Secret', 'Secret', '/', 'A', @now, @now),
+                         (@p, '/Public', 'Public', '/', 'A', @now, @now)",
+                new { s = secretFolder, p = publicFolder, now });
+
+            for (int i = 0; i < 250; i++)
+            {
+                var id = Guid.NewGuid();
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_article (id, title, tree_path, folder_id, status, embedding_projection, created_at, updated_at)
+                      VALUES (@id, @title, '/Secret', @folderId, 'A', @vec, @now, @now)",
+                    new { id, title = $"Secret {i}", folderId = secretFolder, vec = highBytes, now });
+                await chunkRepo.ReplaceChunksAsync(id, [(highQ, highScale)], "m1");
+            }
+
+            for (int i = 0; i < 20; i++)
+            {
+                var id = Guid.NewGuid();
+                visibleIds.Add(id);
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_article (id, title, tree_path, folder_id, status, embedding_projection, created_at, updated_at)
+                      VALUES (@id, @title, '/Public', @folderId, 'A', @vec, @now, @now)",
+                    new { id, title = $"Public {i}", folderId = publicFolder, vec = lowBytes, now });
+                await chunkRepo.ReplaceChunksAsync(id, [(lowQ, lowScale)], "m1");
+            }
+        }
+
+        VectorCache.Invalidate();
+        ScopeHolder.Scope = new HttpCallerScope(false,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "/Public" });
+
+        var byFull = await articleRepo.SearchByEmbeddingAsync(query, topK: 20);
+        byFull.Should().HaveCount(20);
+        byFull.Select(a => a.Id).Should().BeEquivalentTo(visibleIds);
+
+        var byChunk = await articleRepo.SearchByChunkEmbeddingAsync(query, topK: 20);
+        byChunk.Should().HaveCount(20);
+        byChunk.Select(a => a.Id).Should().BeEquivalentTo(visibleIds);
+    }
+
+    [Fact]
+    public async Task SearchByEmbeddingAndChunk_ProtectedOldVectors_DoNotTakeTopKSlots()
+    {
+        var now = DateTime.UtcNow.ToString("o");
+        var liveIds = new List<Guid>();
+        var protectedIds = new List<Guid>();
+        float[] query = [1f, 0f, 0f, 0f];
+        float[] highVec = [1f, 0f, 0f, 0f];
+        float[] lowVec = [0.8f, 0.6f, 0f, 0f];
+        var highBytes = MemoryMarshal.AsBytes(highVec.AsSpan()).ToArray();
+        var lowBytes = MemoryMarshal.AsBytes(lowVec.AsSpan()).ToArray();
+        var (highQ, highScale, _) = Int8Quantizer.Quantize(highVec);
+        var (lowQ, lowScale, _) = Int8Quantizer.Quantize(lowVec);
+
+        var chunkCache = new ChunkEmbeddingVectorCache(Factory);
+        var chunkRepo = new ArticleChunkEmbeddingRepository(Factory, chunkCache);
+        var articleRepo = new ArticleRepository(Factory, ScopeHolder, VectorCache, searchMetrics: null, chunkCache);
+
+        using (var conn = Factory.CreateConnection())
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                var id = Guid.NewGuid();
+                protectedIds.Add(id);
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_article (id, title, tree_path, status, protected, embedding_projection, created_at, updated_at)
+                      VALUES (@id, @title, '/', 'A', 1, @vec, @now, @now)",
+                    new { id, title = $"Protected {i}", vec = highBytes, now });
+                await chunkRepo.ReplaceChunksAsync(id, [(highQ, highScale)], "m1");
+            }
+
+            for (int i = 0; i < 5; i++)
+            {
+                var id = Guid.NewGuid();
+                liveIds.Add(id);
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_article (id, title, tree_path, status, protected, embedding_projection, created_at, updated_at)
+                      VALUES (@id, @title, '/', 'A', 0, @vec, @now, @now)",
+                    new { id, title = $"Live {i}", vec = lowBytes, now });
+                await chunkRepo.ReplaceChunksAsync(id, [(lowQ, lowScale)], "m1");
+            }
+        }
+
+        VectorCache.Invalidate();
+
+        var byFull = await articleRepo.SearchByEmbeddingAsync(query, topK: 5);
+        byFull.Should().HaveCount(5);
+        byFull.Select(a => a.Id).Should().BeEquivalentTo(liveIds);
+        byFull.Select(a => a.Id).Should().NotContain(protectedIds);
+
+        var byChunk = await articleRepo.SearchByChunkEmbeddingAsync(query, topK: 5);
+        byChunk.Should().HaveCount(5);
+        byChunk.Select(a => a.Id).Should().BeEquivalentTo(liveIds);
+        byChunk.Select(a => a.Id).Should().NotContain(protectedIds);
     }
 }

@@ -194,6 +194,9 @@ public sealed class HubProbeAddressGuardTests : IAsyncLifetime
     [InlineData("::ffff:168.63.129.16")]
     [InlineData("64:ff9b::6464:64c8")]        // NAT64 of 100.100.100.200
     [InlineData("64:ff9b::a83f:8110")]        // NAT64 of 168.63.129.16
+    [InlineData("64:ff9b:1::7f00:1")]         // local-use NAT64 /96 of 127.0.0.1
+    [InlineData("64:ff9b:1:7f01:2:304:506:708")] // local-use NAT64 with loopback in /48 reading
+    [InlineData("64:ff9b:1::")]               // local-use NAT64 all-zero
     [InlineData("2002:6464:64c8::1")]         // 6to4 of 100.100.100.200
     [InlineData("::100.100.100.200")]         // IPv4-compatible
     public void TheseAddresses_AreNeverAHub(string address) =>
@@ -257,6 +260,9 @@ public sealed class HubProbeAddressGuardTests : IAsyncLifetime
     [InlineData("::ffff:10.0.0.5")]
     [InlineData("::ffff:192.168.1.1")]
     [InlineData("64:ff9b::a00:1")]            // NAT64 of 10.0.0.1: a LAN address stays a LAN address
+    [InlineData("64:ff9b:1::c0a8:0114")]      // local-use NAT64 /96 of 192.168.1.20
+    [InlineData("64:ff9b:1::6440:1")]         // local-use NAT64 /96 of 100.64.0.1 (Tailscale)
+    [InlineData("64:ff9b:1::808:808")]        // local-use NAT64 /96 of 8.8.8.8
     [InlineData("8.8.8.8")]
     [InlineData("172.32.0.1")]
     [InlineData("192.169.0.1")]

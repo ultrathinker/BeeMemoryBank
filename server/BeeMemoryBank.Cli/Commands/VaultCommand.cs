@@ -282,7 +282,7 @@ public static class VaultCommand
             object body;
             if (route.Role == "desktop")
             {
-                body = new { };
+                body = new { password };
             }
             else
             {
@@ -321,7 +321,7 @@ public static class VaultCommand
             using var http = NodeApi.CreateClient(dataPath);
             var password = CliSealed.ResolvePassword();
             if (password is null) return 1;
-            using var response = await http.PostAsJsonAsync(route.Prefix + "/disable", route.Role == "desktop" ? new { } : (object)new { password });
+            using var response = await http.PostAsJsonAsync(route.Prefix + "/disable", new { password });
             if (response.IsSuccessStatusCode)
             {
                 await output.WriteLineAsync("Auto-unlock is off.");

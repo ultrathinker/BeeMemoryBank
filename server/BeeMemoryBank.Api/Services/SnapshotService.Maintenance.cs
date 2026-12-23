@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BeeMemoryBank.Api.Models;
+using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
@@ -134,6 +135,37 @@ public partial class SnapshotService
     /// </summary>
     internal SqliteConnection OpenStaged(string path, bool readOnly = false) => _connFactory.OpenFile(path, readOnly);
 
+    /// <summary>
+    /// The join state of a staged copy, before it is filtered: the ids of the content events its log holds join the covered
+    /// ones (the log itself does not travel), what names this node's people or titles leaves the purge trace, and the pull
+    /// positions are returned for the signed manifest.
+    /// </summary>
+    private List<JoinPosition> PrepareJoinState(string tempDbPath)
+    {
+        using var conn = OpenStaged(tempDbPath);
+        BeeMemoryBank.Sync.CoveredEvents.RecordAsync(conn, null).GetAwaiter().GetResult();
+        using (var scrub = conn.CreateCommand())
+        {
+            // User and agent ids are per node, and a title is content the purge removed: neither means anything to the joiner.
+            scrub.CommandText = "PRAGMA secure_delete = ON; UPDATE tbl_hard_delete_audit SET user_id = NULL, agent_id = NULL, entity_title = NULL;";
+            scrub.ExecuteNonQuery();
+        }
+
+        var positions = new List<JoinPosition>();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT remote_node_id, last_sequence_num FROM tbl_sync_position";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            if (Guid.TryParse(reader.GetString(0), out var node))
+                positions.Add(new JoinPosition(node, reader.GetInt64(1)));
+        return positions;
+    }
+
+    /// <summary>One entry of the manifest's <c>positions</c> (<see cref="SnapshotTableImport.ImportJoinState"/>).</summary>
+    private sealed record JoinPosition(
+        [property: System.Text.Json.Serialization.JsonPropertyName("node")] Guid Node,
+        [property: System.Text.Json.Serialization.JsonPropertyName("sequence")] long Sequence);
+
     private void FilterSecretsFrom(string tempDbPath, IReadOnlyCollection<string>? alsoKeep = null)
     {
         using var conn = OpenStaged(tempDbPath);
@@ -208,29 +240,44 @@ public partial class SnapshotService
         roleCmd.CommandText = "DELETE FROM tbl_role WHERE is_system = 0";
         try { roleCmd.ExecuteNonQuery(); } catch (SqliteException) { /* pre-009 archive */ }
 
-        Compact(conn);
+        conn.Dispose();
+        CompactInPlace(tempDbPath);
     }
 
     /// <summary>
     /// Rewrites the copy from its live rows only, as a single self-contained file: rollback journal
     /// (deleted when done) rather than WAL, so no -wal file holds pages the archive would not show.
+    ///
+    /// <para>A plain copy is rebuilt in place, with VACUUM's own copy in temporary files (temp_store defaults to
+    /// memory in the current native SQLite, SQLite3 Multiple Ciphers; the archive can be as large as the vault).
+    /// An encrypted copy is not: the engine does not encrypt temporary files, so that copy would be held in memory
+    /// (spec 7.1). It is written out, encrypted under the same key, into a second file that takes its place.</para>
     /// </summary>
-    private void Compact(SqliteConnection conn)
-    {
-        using var cmd = conn.CreateCommand();
-        // temp_store=FILE: VACUUM builds its copy in the temp store, which defaults to memory in the current native SQLite
-        // (SQLite3 Multiple Ciphers); the restored archive can be as large as the vault. Not on a sealed node: the engine does not encrypt
-        // temporary files, so the keyed connection keeps its temporary pages in memory (spec 7.1).
-        cmd.CommandText = _connFactory.IsSealed
-            ? "PRAGMA journal_mode = DELETE; VACUUM;"
-            : "PRAGMA temp_store = FILE; PRAGMA journal_mode = DELETE; VACUUM;";
-        cmd.ExecuteNonQuery();
-    }
-
     private void CompactInPlace(string dbPath)
     {
-        using var conn = OpenStaged(dbPath);
-        Compact(conn);
+        if (!_connFactory.IsSealed)
+        {
+            using var conn = OpenStaged(dbPath);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA temp_store = FILE; PRAGMA journal_mode = DELETE; VACUUM;";
+            cmd.ExecuteNonQuery();
+            Fts5IndexVerifier.VerifyAndRebuild(conn);
+            return;
+        }
+
+        // Named after the copy, so the sweep of a start that died here removes it with the copy.
+        var rewritten = dbPath + ".compact";
+        OwnerOnlyFile.CreateNew(rewritten).Dispose();
+        using (var conn = OpenStaged(dbPath))
+        {
+            using var cmd = conn.CreateCommand();
+            // From a keyed connection the copy is written under the same page key; no key is named here.
+            cmd.CommandText = $"PRAGMA journal_mode = DELETE; VACUUM INTO '{rewritten.Replace("'", "''")}'";
+            cmd.ExecuteNonQuery();
+        }
+        using (var copy = OpenStaged(rewritten))
+            Fts5IndexVerifier.VerifyAndRebuild(copy);
+        File.Move(rewritten, dbPath, overwrite: true);
     }
 
     private static async Task ExtractTarGzAsync(string archivePath, string destDir, long? compressedSize = null)

@@ -124,7 +124,8 @@ public class AnthropicMessagesClientTests
             new() { Role = "user", Content = "next" },
         ];
 
-        await ProviderTestKit.Anthropic(handler).CompleteWithToolsAsync(Call(), messages, null, CancellationToken.None);
+        await ProviderTestKit.Anthropic(handler).CompleteWithToolsAsync(Call(), ChatConversationNormalizer.Prepare(messages), null,
+            CancellationToken.None);
 
         var turns = Body(handler).GetProperty("messages");
         var foreign = AnthropicMessagesClient.WireId("functions.bee_search:0");

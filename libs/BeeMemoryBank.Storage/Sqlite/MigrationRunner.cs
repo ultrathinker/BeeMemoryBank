@@ -7,6 +7,9 @@ using Microsoft.Extensions.Logging;
 
 namespace BeeMemoryBank.Storage.Sqlite;
 
+/// <summary>An existing database that this program is about to migrate: the highest migration it has and the highest it will have.</summary>
+public sealed record PendingUpgrade(int FromSchema, int ToSchema);
+
 /// <summary>
 /// Applies the embedded migrations and keeps the ledger <c>tbl_migration (version, filename)</c>. Since 2.6.2 the vault has ONE migration, the
 /// baseline <c>040_baseline.sql</c>: the whole schema as the 39 migrations of 2.6.0 / 2.6.1 left it, numbered 40 so that "schema version"
@@ -45,14 +48,23 @@ public class MigrationRunner
     /// 49 is <c>049_node_key_history.sql</c> (two new tables of the node identity re-key, tbl_node_key_history and tbl_node_key_conflict, and an index).
     /// 50 is <c>050_shared_doors.sql</c> (tbl_user.replicated, tbl_accounts_home, tbl_shared_doors_state).
     /// 51 is <c>051_offboarding.sql</c> (account_state on tbl_user with a default, three new tables of the removal process and its tombstones).
+    /// 52 is <c>052_search_state.sql</c> (the local table tbl_search_state and an index of tbl_article; the old search flags are set to 1).
+    /// 53 is <c>053_access_mode.sql</c> (access_mode on tbl_user and tbl_role with a default, two tables of rules kept by path, two triggers on the rule tables).
+    /// 54 is <c>054_replaced_versions.sql</c> (replaced_kind on tbl_article_version, changed_at on tbl_article with an index and two triggers).
+    /// 55 is <c>055_event_indexes.sql</c> (three indexes on tbl_event: article history, recent by type, case-insensitive event_id).
+    /// 57 is <c>057_removal_checks.sql</c> (tbl_removal_check, tbl_recovery_box_covered and four columns with defaults or NULL: two of tbl_user, tbl_node_key_history.reason, tbl_recovery_box_pending_retire.same_door).
+    /// 58 is <c>058_media_received.sql</c> (tbl_media.received_at with a trigger that sets it, and the local tables tbl_sync_covered_event and tbl_media_waiting_link).
     /// </summary>
-    internal static readonly int[] AdditiveMigrations = [41, 42, 43, 44, 45, 46, 47, 49, 50, 51];
+    internal static readonly int[] AdditiveMigrations = [41, 42, 43, 44, 45, 46, 47, 49, 50, 51, 52, 53, 54, 55, 57, 58];
 
     /// <summary>The resource name of the baseline, which is also its ledger row's file name.</summary>
     public const string BaselineResourceName = LegacyMigrationChain.ResourcePrefix + "040_baseline.sql";
 
     /// <summary>Test seam only: called with the version of a migration this runner has decided to apply, right before it opens the transaction for it.</summary>
     internal Action<int>? BeforeTransaction { get; set; }
+
+    /// <summary>Test seam only: migrations a later release would add (resource name to SQL), applied after the embedded ones.</summary>
+    internal IReadOnlyDictionary<string, string>? TestOnly_LaterMigrations { get; set; }
 
     public MigrationRunner(DbConnectionFactory factory, ILogger<MigrationRunner>? logger = null)
     {
@@ -63,14 +75,7 @@ public class MigrationRunner
     public async Task RunMigrationsAsync()
     {
         var assembly = Assembly.GetExecutingAssembly();
-        var resourceNames = assembly.GetManifestResourceNames()
-            .Where(r => r.EndsWith(".sql", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(r => r)
-            .ToList();
-        var assemblyByVersion = new Dictionary<int, string>();
-        foreach (var r in resourceNames)
-            if (TryParseVersion(r, out var v))
-                assemblyByVersion[v] = r;
+        var (resourceNames, assemblyByVersion) = Migrations(assembly);
 
         // Read before writing: a database that is refused must be left exactly as it was: not given an empty ledger table, not switched to
         // WAL (the factory's connection initialization does that, and writes two header bytes of a rollback-journal file), not given
@@ -103,10 +108,14 @@ public class MigrationRunner
 
             if (applied.Contains(version)) continue;
 
-            using var stream = assembly.GetManifestResourceStream(resourceName);
-            if (stream == null) continue;
-            using var reader = new StreamReader(stream);
-            var sql = await reader.ReadToEndAsync();
+            var sql = TestOnly_LaterMigrations?.GetValueOrDefault(resourceName);
+            if (sql is null)
+            {
+                using var stream = assembly.GetManifestResourceStream(resourceName);
+                if (stream == null) continue;
+                using var reader = new StreamReader(stream);
+                sql = await reader.ReadToEndAsync();
+            }
 
             // Replace {{ENV:VAR_NAME}} placeholders with environment variable values.
             // If the variable is not set, substitutes NULL (SQL null literal).
@@ -140,7 +149,7 @@ public class MigrationRunner
 
             BeforeTransaction?.Invoke(version);
             // IMMEDIATE (Serializable in Microsoft.Data.Sqlite; also what the default is): the write lock is taken here, before anything is decided.
-            using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable);
+            using var transaction = connection.BeginWriteTransaction();
             try
             {
                 // The set of applied versions was read before this loop, without a lock. Another program that started together with this one
@@ -208,19 +217,75 @@ public class MigrationRunner
             // the rewrite happens here, once, right after its transaction has committed. Doubles
             // disk usage for its duration and takes seconds per hundred MB; on a migration that
             // just shed a third of the file that is the right trade.
-            if (sql.Contains(VacuumAfterMarker, StringComparison.Ordinal))
+            //
+            // Not on an encrypted database: there the temporary copy is kept in memory (temporary files are not
+            // encrypted), so the rewrite would hold the whole database in RAM. The freed pages stay on the
+            // freelist and are used again.
+            if (sql.Contains(VacuumAfterMarker, StringComparison.Ordinal) && !_factory.IsSealed)
             {
                 // Best effort. The migration itself has committed; failing to reclaim space (no
                 // room for VACUUM's temporary copy on a full phone, say) is not a reason to refuse
                 // to start — and since the tbl_migration row is already written, a throw here would
                 // only crash this one launch without ever being retried anyway.
-                try { await connection.ExecuteAsync("VACUUM"); }
+                var vacuumed = false;
+                try
+                {
+                    await connection.ExecuteAsync("VACUUM");
+                    vacuumed = true;
+                }
                 catch (SqliteException) { }
+                if (vacuumed)
+                {
+                    // tbl_article and tbl_folder use TEXT PRIMARY KEY, so VACUUM may renumber
+                    // implicit rowids that external-content FTS5 tables join against.
+                    // Run outside the VACUUM catch so an index-verification failure is not swallowed.
+                    await Fts5IndexVerifier.VerifyAndRebuildAsync(connection);
+                }
             }
         }
 
         // Every start: a baseline row without its guard (a database that came from elsewhere, a tool that dropped it) gets it back. No write when it is there.
         await connection.ExecuteAsync(DowngradeGuardSql);
+
+        // Every start of every kind of node, and every open of an encrypted one, comes through here: an attachment waiting for
+        // an article that is here (the process died between the two writes) is linked.
+        await connection.ExecuteAsync(WaitingAttachments.AttachSql);
+    }
+
+    /// <summary>The migration files this program applies, in order, and by number.</summary>
+    private (List<string> Names, Dictionary<int, string> ByVersion) Migrations(Assembly assembly)
+    {
+        var names = assembly.GetManifestResourceNames()
+            .Where(r => r.EndsWith(".sql", StringComparison.OrdinalIgnoreCase))
+            .Concat(TestOnly_LaterMigrations?.Keys ?? [])
+            .OrderBy(r => r)
+            .ToList();
+        var byVersion = new Dictionary<int, string>();
+        foreach (var name in names)
+            if (TryParseVersion(name, out var version))
+                byVersion[version] = name;
+        return (names, byVersion);
+    }
+
+    /// <summary>
+    /// What <see cref="RunMigrationsAsync"/> is about to change in an existing database, judged from its ledger: null for a new (or empty)
+    /// database, for one that has every migration of this program, and for one the runner refuses (it says why itself). Reads only.
+    /// </summary>
+    public async Task<PendingUpgrade?> FindPendingUpgradeAsync()
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        var (_, byVersion) = Migrations(assembly);
+
+        var verdict = ProbeOnDisk(assembly, byVersion);
+        if (verdict is LedgerVerdict.New or LedgerVerdict.Older or LedgerVerdict.Unknown) return null;
+
+        using var connection = _factory.CreateConnection();
+        verdict ??= Classify(connection, byVersion);
+        if (verdict is not (LedgerVerdict.Current or LedgerVerdict.Adopt)) return null;
+
+        var applied = (await connection.QueryAsync<int>("SELECT version FROM tbl_migration")).ToHashSet();
+        if (verdict == LedgerVerdict.Current && byVersion.Keys.All(applied.Contains)) return null;
+        return new PendingUpgrade(applied.Max(), byVersion.Keys.Max());
     }
 
     /// <summary>

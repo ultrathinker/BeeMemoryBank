@@ -69,11 +69,16 @@ public static class AutoUnlockEndpoints
             if (!session.IsUnlocked)
                 return Results.Json(new ErrorResponse("Session is locked. Unlock first."), statusCode: 403);
 
+            var password = await ReadPasswordAsync(ctx);
+            if (string.IsNullOrEmpty(password) || !await session.VerifyMasterPasswordAsync(password))
+                return Results.Json(new ErrorResponse("Invalid master password"), statusCode: StatusCodes.Status401Unauthorized);
+
             var alreadyEnabled = await svc.IsEnabledAsync();
             if (alreadyEnabled)
                 return Results.Json(new ErrorResponse("OS auto-unlock is already enabled."), statusCode: 409);
 
             await svc.EnableAsync();
+            await AuditOsAutoUnlockAsync(ctx, "os_auto_unlock_enabled");
             return Results.Ok(new AutoUnlockStatusResponse(true, true));
         }).RequireSuperadmin().RequireNonAgent();
 
@@ -87,11 +92,44 @@ public static class AutoUnlockEndpoints
             if (!session.IsUnlocked)
                 return Results.Json(new ErrorResponse("Session is locked. Unlock first."), statusCode: 403);
 
+            var password = await ReadPasswordAsync(ctx);
+            if (string.IsNullOrEmpty(password) || !await session.VerifyMasterPasswordAsync(password))
+                return Results.Json(new ErrorResponse("Invalid master password"), statusCode: StatusCodes.Status401Unauthorized);
+
             await svc.DisableAsync();
+            await AuditOsAutoUnlockAsync(ctx, "os_auto_unlock_disabled");
             return Results.Ok(new AutoUnlockStatusResponse(false, true));
         }).RequireSuperadmin().RequireNonAgent();
 
         MapServerAutoUnlock(app);
+    }
+
+    private sealed record AutoUnlockPasswordRequest(string? Password);
+
+    private static async Task<string?> ReadPasswordAsync(HttpContext ctx)
+    {
+        if (ctx.Request.ContentLength is 0) return null;
+        try
+        {
+            var req = await ctx.Request.ReadFromJsonAsync<AutoUnlockPasswordRequest>(ctx.RequestAborted);
+            return req?.Password;
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task AuditOsAutoUnlockAsync(HttpContext ctx, string action)
+    {
+        var audit = ctx.RequestServices.GetService<IAuditLogRepository>();
+        if (audit is null) return;
+        var actor = CallerIdentity.Extract(ctx).UserId;
+        var actorType = actor.HasValue ? "web" : "system";
+        var detail = actor.HasValue
+            ? $"OS auto-unlock changed by user #{actor.Value}"
+            : "OS auto-unlock changed by local caller";
+        await audit.LogAsync("key_slot", "os_auto_unlock", action, actorType, detail);
     }
 
     /// <summary>The role of this process: the registered one, else the environment's (anything but <c>desktop</c> is a server, spec 11.0).</summary>
@@ -152,7 +190,7 @@ public static class AutoUnlockEndpoints
             }
             catch (ServerAutoUnlockException ex)
             {
-                return Results.Json(new ErrorResponse(ex.Message, ex.Code), statusCode: ex.Code == "role_desktop" ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest);
+                return Results.Json(new ErrorResponse(ex.Message, ex.Code), statusCode: ex.Code is "role_desktop" or "key_operation_busy" or "already_on" ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest);
             }
             return Results.Ok(Body(await svc.GetStatusAsync(ctx.RequestAborted)));
         });

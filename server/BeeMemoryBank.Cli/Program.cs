@@ -3,6 +3,9 @@ using System.CommandLine.Builder;
 using System.CommandLine.Parsing;
 using BeeMemoryBank.Cli.Commands;
 
+// In the full node's container `docker exec` enters as root while the node runs as another user: continue as that user (before anything is opened).
+BeeMemoryBank.Cli.ContainerUser.Apply();
+
 // Where the master password comes from on an encrypted folder (docs/design/step-b-spec.md 5.9): read before the parser runs.
 BeeMemoryBank.Cli.CliSealed.Capture(args);
 
@@ -404,16 +407,18 @@ var continueAsOpt = new Option<string?>("--as", "Your user name, when the review
 var continueAcceptReviewOpt = new Option<bool>("--accept-review", "Take the pre-selected choice of every review item still open, except the superadmins");
 var continueKeepOpt = new Option<string[]>("--keep", "Keep this review item (e.g. superadmin:12); repeat for several") { AllowMultipleArgumentsPerToken = false };
 var continuePasswordStdinOpt = new Option<bool>("--password-stdin", "Read your password from the first line of stdin");
+var continueServerCleanOpt = new Option<string[]>("--server-clean", "<node id>=<fingerprint shown on that server>: you checked that shared server; repeat for several") { AllowMultipleArgumentsPerToken = false };
 var offboardingContinueCmd = new Command("continue", "Run every step of a removal that can run now");
 offboardingContinueCmd.AddArgument(continueIdArg);
 offboardingContinueCmd.AddOption(continueAsOpt);
 offboardingContinueCmd.AddOption(continueAcceptReviewOpt);
 offboardingContinueCmd.AddOption(continuePasswordStdinOpt);
 offboardingContinueCmd.AddOption(continueKeepOpt);
-offboardingContinueCmd.SetHandler(async (data, id, actingUser, acceptReview, passwordStdin, keep) =>
+offboardingContinueCmd.AddOption(continueServerCleanOpt);
+offboardingContinueCmd.SetHandler(async (data, id, actingUser, acceptReview, passwordStdin, keep, serverClean) =>
 {
-    Environment.Exit(await OffboardingCommand.ContinueAsync(data, id, actingUser, acceptReview, passwordStdin, keep: keep));
-}, dataOption, continueIdArg, continueAsOpt, continueAcceptReviewOpt, continuePasswordStdinOpt, continueKeepOpt);
+    Environment.Exit(await OffboardingCommand.ContinueAsync(data, id, actingUser, acceptReview, passwordStdin, keep: keep, serverClean: serverClean));
+}, dataOption, continueIdArg, continueAsOpt, continueAcceptReviewOpt, continuePasswordStdinOpt, continueKeepOpt, continueServerCleanOpt);
 offboardingCmd.AddCommand(offboardingContinueCmd);
 root.AddCommand(offboardingCmd);
 

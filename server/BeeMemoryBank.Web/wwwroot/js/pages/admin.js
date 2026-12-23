@@ -16,7 +16,7 @@
     var pageOpts = pageSignal ? { signal: pageSignal } : false;
     var pageCaptureOpts = pageSignal ? { signal: pageSignal, capture: true } : true;
 
-    // Auto-refresh for an in-progress software update and an active DEK rotation: the page reloads itself until the work is done. The pages of the area are swapped in
+    // Auto-refresh for an active DEK rotation: the page reloads itself until the work is done. The pages of the area are swapped in
     // by the single-page navigation (site-spa.js), so the timer must die with the page that started it: otherwise it reloads the NEXT page, and the flag that keeps
     // two runs of this script from starting two timers stays set for good, so that a return to the page never refreshes again.
     function reloadWhileBusy(selector, flag, ms) {
@@ -25,17 +25,7 @@
         var timer = setTimeout(function () { location.reload(); }, ms);
         if (pageSignal) pageSignal.addEventListener('abort', function () { clearTimeout(timer); window[flag] = false; });
     }
-    reloadWhileBusy('[data-is-updating="true"]', '_updateRefreshing', 2000);
     reloadWhileBusy('[data-dek-active="true"]', '_dekRotationRefreshing', 3000);
-
-    // Check for updates dialog
-    var btnOpenCheckUpdate = document.getElementById('btn-open-check-update');
-    if (btnOpenCheckUpdate) {
-        btnOpenCheckUpdate.addEventListener('click', function () {
-            var dlg = document.getElementById('dlg-check-update');
-            if (dlg) dlg.show();
-        });
-    }
 
     // Local sync events counter
     var localCounter = document.getElementById('local-events-counter');
@@ -61,9 +51,14 @@
             var labelInput = document.getElementById('recovery-key-label');
             var label = labelInput && labelInput.value ? labelInput.value.trim() : null;
             bmbBusy.run(issueRecoveryBtn, function () {
+                var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
                 return bmbBusy.request('/api-proxy/keys/add-recovery', {
                     method: 'POST',
-                    headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+                    headers: {
+                        'Accept': 'application/json',
+                        'Content-Type': 'application/json',
+                        'RequestVerificationToken': tokenInput ? tokenInput.value : ''
+                    },
                     body: JSON.stringify({ label: label })
                 })
                     .then(function (res) {
@@ -129,6 +124,23 @@
             bmbBusy.run(embeddingsBackfillBtn, function () {
                 return bmbBusy.request('/api-proxy/admin/search/embeddings/backfill', { method: 'POST' });
             }, { success: 'Started — check the server logs or the metrics below in a bit.' });
+        });
+    }
+
+    var rebuildIndexBtn = document.getElementById('search-index-rebuild-btn');
+    if (rebuildIndexBtn) {
+        rebuildIndexBtn.addEventListener('click', function () {
+            bmbBusy.run(rebuildIndexBtn, function () {
+                var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
+                return bmbBusy.request('/api-proxy/admin/search/index/rebuild', {
+                    method: 'POST',
+                    headers: { 'RequestVerificationToken': tokenInput ? tokenInput.value : '' }
+                });
+            }, {
+                success: function (res) {
+                    return 'Rebuild started: ' + ((res.body && res.body.waiting) || 0) + ' article(s) are being indexed in the background.';
+                }
+            });
         });
     }
 
@@ -411,7 +423,11 @@
         if (createBtn) {
             // A long operation (BMB-311): a second press is refused by the page and by the node (409); a refusal is written next to the button.
             bmbBusy.run(createBtn, function () {
-                return bmbBusy.request('/api-proxy/snapshots', { method: 'POST' }).then(function () { window.location.reload(); });
+                var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
+                return bmbBusy.request('/api-proxy/snapshots', {
+                    method: 'POST',
+                    headers: { 'RequestVerificationToken': tokenInput ? tokenInput.value : '' }
+                }).then(function () { window.location.reload(); });
             }, { quiet: true, long: true, title: 'Creating the snapshot', text: 'This may take a while for large databases. Do not close this page.' });
             return;
         }

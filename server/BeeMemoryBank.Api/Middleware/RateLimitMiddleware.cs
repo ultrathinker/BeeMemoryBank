@@ -1,3 +1,4 @@
+using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Hosting.AspNetCore;
 
 namespace BeeMemoryBank.Api.Middleware;
@@ -10,6 +11,13 @@ public class RateLimitMiddleware(RequestDelegate next, ILogger<RateLimitMiddlewa
 {
     // 5 attempts per 5 minutes — after that, 429 Too Many Requests
     private static readonly SlidingWindowRateLimiter Limiter = new(5, TimeSpan.FromMinutes(5));
+
+    // The sign-ins among them: a refusal because the node is busy is not one of the attempts.
+    private static readonly HashSet<string> SignInPaths = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "/api/session/unlock",
+        "/api/session/login",
+    };
 
     // Endpoints to protect
     private static readonly HashSet<string> ProtectedPaths = new(StringComparer.OrdinalIgnoreCase)
@@ -71,7 +79,8 @@ public class RateLimitMiddleware(RequestDelegate next, ILogger<RateLimitMiddlewa
                 return;
             }
 
-            if (!Limiter.TryAcquire($"{ip}:{path}"))
+            var key = $"{ip}:{path}";
+            if (!Limiter.TryAcquire(key))
             {
                 logger.LogWarning("Rate limit exceeded for {IP} on {Path}", ip, path);
                 context.Response.StatusCode = 429;
@@ -80,6 +89,17 @@ public class RateLimitMiddleware(RequestDelegate next, ILogger<RateLimitMiddlewa
                 await context.Response.WriteAsync("{\"error\":\"Too many attempts. Try again later.\"}");
                 return;
             }
+
+            try
+            {
+                await next(context);
+            }
+            catch (VaultBusyException) when (SignInPaths.Contains(path))
+            {
+                Limiter.Refund(key);
+                throw;
+            }
+            return;
         }
 
         await next(context);

@@ -47,6 +47,7 @@ public sealed class PeerDekRotationApplier(
             throw new InvalidOperationException("Another rotation is in progress.");
 
         var deferred = false;
+        var settled = false;      // the row is no longer pending: applied, failed or dropped
         try
         {
             // A locked node cannot rewrap: it has no master DEK to unwrap the new one with. This
@@ -76,36 +77,26 @@ public sealed class PeerDekRotationApplier(
             using (var keyOperation = KeyOperationLock.TryEnter(connFactory.DatabaseId, "a key rotation"))
             {
                 if (keyOperation is null)
-                {
-                    deferred = true;
                     throw new DekRotationPreconditionException(KeyOperationLock.Busy(connFactory.DatabaseId, "A key rotation"));
-                }
-                await HeavyOperationLock.Instance.WaitAsync();
+                maintenance.Enter("DEK rotation auto-accept in progress…");
                 try
                 {
-                    maintenance.Enter("DEK rotation auto-accept in progress…");
-                    try
-                    {
-                        if (await ApplyCoreAsync(commitEvent, payload))
-                            _deferredRetry.Reset();
-                    }
-                    catch (DekRotationPreconditionException)
-                    {
-                        deferred = true;
-                        throw;
-                    }
-                    finally
-                    {
-                        maintenance.Exit();
-                    }
+                    if (await ApplyCoreAsync(commitEvent, payload))
+                        _deferredRetry.Reset();
+                    settled = true;
+                }
+                catch (Exception ex) when (ex is not DekRotationPreconditionException && !RotationFailures.IsTemporary(ex))
+                {
+                    settled = true;   // recorded as failed
+                    throw;
                 }
                 finally
                 {
-                    HeavyOperationLock.Instance.Release();
+                    maintenance.Exit();
                 }
             }
 
-            if (!deferred && sessionService.IsUnlocked)
+            if (sessionService.IsUnlocked)
             {
                 _ = Task.Run(async () =>
                 {
@@ -119,6 +110,12 @@ public sealed class PeerDekRotationApplier(
                 });
             }
         }
+        catch (Exception ex) when (ex is DekRotationPreconditionException
+                                   || (sessionService.IsUnlocked && RotationFailures.IsTemporary(ex)))
+        {
+            deferred = true;
+            throw;
+        }
         finally
         {
             _executeLock.Release();
@@ -126,10 +123,14 @@ public sealed class PeerDekRotationApplier(
             // Two COMMITs delivered in one sync batch: the second would hit "another rotation in
             // progress" and never retry, because its event is already in tbl_event and sync will
             // not redeliver it. Sweep once the lock is free. Bounded by the lock plus the number
-            // of Committing rows. Not after a deferral: this row is still Committing, so the sweep
-            // would pick it straight back up, fail the same precondition, and sweep again, forever.
+            // of Committing rows. Only after a row was settled: one that is still pending would be
+            // picked straight back up, fail the same way and sweep again, forever.
             // A deferral schedules one bounded, backed-off retry instead; the next unlock retries too.
-            if (!deferred)
+            if (deferred)
+            {
+                _deferredRetry.Schedule(RetryPendingAutoAcceptsAsync, logger);
+            }
+            else if (settled)
             {
                 _ = Task.Run(async () =>
                 {
@@ -137,16 +138,21 @@ public sealed class PeerDekRotationApplier(
                     catch (Exception ex) { logger.LogWarning(ex, "Post-auto-accept retry sweep failed"); }
                 });
             }
-            else
-            {
-                _deferredRetry.Schedule(RetryPendingAutoAcceptsAsync, logger);
-            }
         }
+    }
+
+    /// <summary>Once at each unlock: the rotations recorded as failed are tried again (see <see cref="FailedRotationRetry"/>).</summary>
+    public async Task RetryFailedAutoAcceptsAsync()
+    {
+        if (!sessionService.IsUnlocked) return;
+        using var scope = scopeFactory.CreateScope();
+        await FailedRotationRetry.RunAsync(scope.ServiceProvider, connFactory, AutoAcceptCommitAsync, logger);
     }
 
     /// <returns>True when the rotation was applied; false when it was skipped as already settled.</returns>
     private async Task<bool> ApplyCoreAsync(SyncEvent commitEvent, DekRotationCommitPayload payload)
     {
+        using var heavy = await HoldHeavyAsync();
         using var scope = scopeFactory.CreateScope();
         var stateRepo = scope.ServiceProvider.GetRequiredService<IDekRotationStateRepository>();
 
@@ -167,12 +173,24 @@ public sealed class PeerDekRotationApplier(
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
 
+        // A commit left behind by a later rotation: opening its envelope would move the vault back to a key it has left.
+        if (payload.NewDekEpoch < identity.DekEpoch)
+        {
+            logger.LogWarning("DEK rotation commit {CommitEventId} was overtaken by a later key change; it is dropped", commitEvent.EventId);
+            await stateRepo.UpdateStateAsync(commitEvent.EventId.ToString(), DekRotationState.Cancelled, "Overtaken by a later key change.");
+            return false;
+        }
+
         byte[]? oldDek = null;
         byte[]? newDek = null;
         bool completed = false;
 
         try
         {
+            // The sync loop and sessions, local writes and event writes held off for the rewrap, in the one order (ExclusiveVault); the
+            // heavy-operation lock is held already.
+            using var exclusive = await HoldVaultAsync(scope.ServiceProvider);
+
             // Host-side data still sealed under the outgoing DEK is moved first, while that DEK is
             // still the session's current one; a failure aborts before anything is changed. None
             // registered on mobile/CLI today; see IDekRotationHook.
@@ -197,23 +215,33 @@ public sealed class PeerDekRotationApplier(
                 chainIvB64: chainIvB64);
 
             completed = true;
-            await DekEnvelopeRefresh.ForgetAsync(connFactory, commitEvent.EventId);
+            exclusive.Dispose();
             logger.LogInformation(
                 "DEK rotation auto-accept completed. Epoch {OldEpoch}→{NewEpoch}. AutoUnlockAgentsRemoved={Agents}. OldFormatAutoUnlockDoorsRemoved={Doors}.",
                 payload.NewDekEpoch - 1, payload.NewDekEpoch, agentsDeleted, recoveryDeleted);
-            if (DekRotationReasons.IsRemoval(payload.Reason))
-                await RemovalRotationRecord.WriteAsync(scope.ServiceProvider, commitEvent, payload, logger);
 
-            // The rotation wrote its retired link in its transaction (RotationLinks): publish it now, and the device box of the doors.
-            PostRotationRecovery.Start(scopeFactory, sessionService, logger);
+            // The rotation is committed from here on: nothing below may record it as failed.
+            try
+            {
+                await DekEnvelopeRefresh.ForgetAsync(connFactory, commitEvent.EventId);
+                if (DekRotationReasons.IsRemoval(payload.Reason))
+                    await RemovalRotationRecord.WriteAsync(scope.ServiceProvider, commitEvent, payload, logger);
+
+                // The rotation wrote its retired link in its transaction (RotationLinks): publish it now, and the device box of the doors.
+                PostRotationRecovery.Start(scopeFactory, sessionService, logger);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "DEK rotation auto-accept: a step after the commit {CommitEventId} failed", commitEvent.EventId);
+            }
             return true;
         }
-        catch (DekRotationPreconditionException ex)
+        catch (Exception ex) when (ex is DekRotationPreconditionException || RotationFailures.IsTemporary(ex))
         {
             // The envelope was made for this node's previous identity key: ask the node that rotated for a fresh one (plan WS-D D4).
             if (ex is DekEnvelopeStaleException)
                 await DekEnvelopeRefresh.RequestAsync(connFactory, commitEvent.EventId, commitEvent.NodeId);
-            // Nothing was changed (the rewrap never started), so this is "not yet", not "failed":
+            // Nothing was changed (the rewrap never started, or its transaction rolled back), so this is "not yet", not "failed":
             // the row stays Committing and is retried (bounded automatic retry, next unlock).
             // Failed is terminal — nothing retries it — which would strand this node on the
             // retired DEK for good.
@@ -222,7 +250,9 @@ public sealed class PeerDekRotationApplier(
         }
         catch (Exception ex)
         {
-            await stateRepo.UpdateStateAsync(commitEvent.EventId.ToString(), DekRotationState.Failed, ex.Message);
+            // A failure after the transaction committed (the row says so) is not a failed rotation.
+            if ((await stateRepo.GetAsync(commitEvent.EventId.ToString()))?.State != DekRotationState.Applied)
+                await stateRepo.UpdateStateAsync(commitEvent.EventId.ToString(), DekRotationState.Failed, ex.Message);
             logger.LogError(ex, "DEK rotation auto-accept failed for commit event {CommitEventId}", commitEvent.EventId);
             throw;
         }
@@ -235,6 +265,34 @@ public sealed class PeerDekRotationApplier(
                 if (oldDek != null) Array.Clear(oldDek);
                 if (newDek != null) Array.Clear(newDek);
             }
+        }
+    }
+
+    /// <summary>The heavy-operation lock, held from before the first check to the end of the rewrap.</summary>
+    private static async Task<IDisposable> HoldHeavyAsync()
+    {
+        try
+        {
+            return await ExclusiveVault.HoldHeavyAsync();
+        }
+        catch (ExclusiveVaultBusyException ex)
+        {
+            throw new DekRotationPreconditionException(
+                "DEK rotation was not started: another long operation of this node did not finish in time. Nothing was changed.", ex);
+        }
+    }
+
+    private static async Task<ExclusiveVaultHold> HoldVaultAsync(IServiceProvider services)
+    {
+        try
+        {
+            return await ExclusiveVault.EnterAsync(
+                BeeMemoryBank.Vault.Metadata.VaultExclusion.Options(services) with { HeavyOperationHeld = true });
+        }
+        catch (ExclusiveVaultBusyException ex)
+        {
+            throw new DekRotationPreconditionException(
+                "DEK rotation was not started: writes that were in progress did not finish in time. Nothing was changed.", ex);
         }
     }
 
@@ -262,7 +320,7 @@ public sealed class PeerDekRotationApplier(
         {
             try
             {
-                var commit = await eventRepo.GetByIdAsync(row.EventId);
+                var commit = Guid.TryParse(row.EventId, out var commitId) ? await eventRepo.GetByIdAsync(commitId) : null;
                 if (commit == null) continue;
 
                 // Never auto-accept our own commit — the initiating path owns that.
@@ -272,7 +330,7 @@ public sealed class PeerDekRotationApplier(
                 // Auto-accept is opt-in per peer. Without this check a node would silently apply a
                 // vault-wide key rotation from any whitelisted peer the operator had not agreed to
                 // follow. A removal rotation of a superadmin node is the exception (2.12, DekRotationReasons).
-                if (!(await DekRotationReasons.DecideAutoApplyAsync(commit, whitelistRepo)).Apply)
+                if (!(await DekRotationReasons.DecideAutoApplyAsync(commit, whitelistRepo, connFactory)).Apply)
                     continue;
 
                 logger.LogInformation(

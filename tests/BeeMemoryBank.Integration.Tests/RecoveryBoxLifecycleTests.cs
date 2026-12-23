@@ -240,6 +240,48 @@ public class RecoveryBoxLifecycleTests : IAsyncLifetime
         (await StatusOfAsync(box)).Status.Should().Be("A");
     }
 
+    // --- two superadmins on one machine -------------------------------------------------
+
+    /// <summary>One strong box per node is made from one person's password: the other person keeps a box of their own.</summary>
+    [Fact]
+    public async Task Two_superadmins_on_one_pc_each_password_still_opens_the_copy()
+    {
+        const string BobPassword = "BobsPassword1";
+        await AddPeerAsync(BlindNodeId.NewId(), "Blind");
+        using (var scope = _factory.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<UserService>()
+                .CreateUserAsync("bob", "Bob", BobPassword, UserRoles.Superadmin, passwordHint: "his hint");
+
+        await Triggers().OnSuperadminLogin(await AdminAsync(), Password);
+        (await WaitUntilAsync(async () => (await OwnStrongBoxesAsync()).Count == 1)).Should().BeTrue();
+        await Triggers().OnSuperadminLogin(await AdminAsync(), Password);
+        await Triggers().OnSuperadminLogin(await BobAsync(), BobPassword);
+        await Triggers().OnSuperadminLogin(await AdminAsync(), Password);
+        await Triggers().OnSuperadminLogin(await BobAsync(), BobPassword);
+
+        var dbPath = new SqliteConnectionStringBuilder(Db().DatabaseId).DataSource;
+        (await ActiveBoxesThePasswordOpensAsync(Password)).Should().NotBeEmpty("the first person's password opens the copy");
+        (await ActiveBoxesThePasswordOpensAsync(BobPassword)).Should().NotBeEmpty("and so does the second person's");
+
+        async Task<User> BobAsync()
+        {
+            using var scope = _factory.Services.CreateScope();
+            return (await scope.ServiceProvider.GetRequiredService<IUserRepository>().GetByUsernameAsync("bob"))!;
+        }
+    }
+
+    private async Task<List<string>> ActiveBoxesThePasswordOpensAsync(string password)
+    {
+        using var conn = Db().CreateConnection();
+        var boxes = (await conn.QueryAsync<(string Id, string Preset, byte[] Salt, byte[] Wrapped, byte[] Iv)>(
+            "SELECT box_id, kdf_preset, salt, wrapped, iv FROM tbl_recovery_box WHERE status = 'A'")).ToList();
+        var opened = new List<string>();
+        foreach (var b in boxes)
+            if (await HeavyDerivationQueue.RunAsync(() => RecoveryBoxCrypto.TryUnwrap(password, b.Preset, b.Salt, b.Wrapped, b.Iv)) is not null)
+                opened.Add(b.Id);
+        return opened;
+    }
+
     // --- the old password after a change ------------------------------------------------
 
     [Fact]
@@ -364,12 +406,14 @@ public class RecoveryBoxLifecycleTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// The cleanup never opens the covering box — it compares fingerprints — so its material can be
-    /// anything well-formed.
+    /// The cleanup opens the covering box with the password before it retires anything, so the box is a real one; the light preset keeps
+    /// the test cheap (the preset of a strong box is heavy, and nothing here reads it as more than a way to derive).
     /// </summary>
-    private async Task<string> PlantOwnStrongBoxAsync() =>
-        await PlantBoxAsync(Guid.Parse(await MyNodeIdAsync()), "strong", "s512t6", CurrentFingerprint(),
-            new byte[32], new byte[49], new byte[12]);
+    private async Task<string> PlantOwnStrongBoxAsync(string password = Password)
+    {
+        var seal = RecoveryBoxCrypto.Wrap(CurrentDek(), password, RecoveryBoxKdf.Device64);
+        return await PlantBoxAsync(Guid.Parse(await MyNodeIdAsync()), "strong", seal.KdfPreset, CurrentFingerprint(), seal.Salt, seal.Wrapped, seal.Iv);
+    }
 
     private async Task<string> PlantDeviceBoxAsync(Guid author, string password)
     {

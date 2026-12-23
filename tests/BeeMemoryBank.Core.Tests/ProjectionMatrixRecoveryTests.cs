@@ -41,6 +41,14 @@ public class ProjectionMatrixRecoveryTests : TestFixture
 
     private const string MatrixPassword = "matrixRecoveryPwd1!";
 
+    // What the background processor leaves behind: a vector, and the record of what it was computed from.
+    private async Task EmbeddedAsync(Guid id)
+    {
+        await _articleRepo.UpdateEmbeddingUnscopedAsync(id, new byte[16], "test-model");
+        await _articleRepo.MarkEmbeddedUnscopedAsync((await _articleRepo.GetByIdAsync(id))!, "test-model",
+            await _articleRepo.GetProjectionMatrixStampUnscopedAsync(), null);
+    }
+
     [Fact]
     public async Task AnUndecryptableMatrix_IsRegeneratedAndAllArticlesReFlaggedForEmbedding()
     {
@@ -50,7 +58,7 @@ public class ProjectionMatrixRecoveryTests : TestFixture
 
         var article = await ArticleService.CreateAsync("Indexed", "/Recovery", [], "some body text");
         // Simulate the article having already been embedded under the doomed matrix.
-        await _articleRepo.UpdateEmbeddingUnscopedAsync(article.Id, new byte[16], "test-model");
+        await EmbeddedAsync(article.Id);
         (await _articleRepo.GetByIdAsync(article.Id))!.EmbeddingPending.Should().BeFalse();
 
         // Reproduce the post-rotation state: same matrix bytes, sealed under a DEK nobody holds.
@@ -89,7 +97,7 @@ public class ProjectionMatrixRecoveryTests : TestFixture
         var original = await _matrixRepo.GetAsync();
 
         var article = await ArticleService.CreateAsync("Indexed", "/Recovery", [], "some body text");
-        await _articleRepo.UpdateEmbeddingUnscopedAsync(article.Id, new byte[16], "test-model");
+        await EmbeddedAsync(article.Id);
 
         // Idempotent no-op — the repair path must not fire on a matrix that opens fine, or every
         // background cycle would re-embed the whole vault.

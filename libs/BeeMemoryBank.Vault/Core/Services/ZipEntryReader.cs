@@ -24,11 +24,14 @@ public sealed class ZipExtractionLimitException(string message) : InvalidOperati
 ///
 /// <para>
 /// <see cref="ZipArchiveEntry.Length"/> is NOT a usable control here: it is a field the archive
-/// declares about itself. A stored (uncompressed) entry whose central-directory size field has
-/// been rewritten to 1 KB still streams out every byte that is physically present, so a check
-/// against the declared length passes while the read runs away. The ceiling below is therefore
-/// charged against bytes as they come off the decompressor, and the read is abandoned the moment
-/// it is crossed rather than after the entry has been materialised.
+/// declares about itself. On runtimes up to .NET 10.0.15, a stored (uncompressed) entry whose
+/// central-directory size field has been rewritten to 1 KB still streams out every byte that is
+/// physically present, so a check against the declared length passes while the read runs away.
+/// Starting with .NET 10.0.16 the runtime itself caps a stored entry at the declared length (and
+/// .NET 11+ fails CRC32 validation with <see cref="InvalidDataException"/>), but counting bytes as
+/// they are read remains necessary for older runtimes and for deflated entries. The ceiling below
+/// is therefore charged against bytes as they come off the decompressor, and the read is abandoned
+/// the moment it is crossed rather than after the entry has been materialised.
 /// </para>
 ///
 /// <para>

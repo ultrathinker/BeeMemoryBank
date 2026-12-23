@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
@@ -24,7 +25,8 @@ public sealed class RemovedPersonEnforcer(
     IDbConnectionFactory db,
     IUserRepository users,
     IServiceProvider services,
-    ILogger<RemovedPersonEnforcer>? logger = null) : IRemovedPersonEnforcer, IOffboardingReplicaObserver
+    ILogger<RemovedPersonEnforcer>? logger = null,
+    IEnumerable<IPersonRemovedHook>? personRemoved = null) : IRemovedPersonEnforcer, IOffboardingReplicaObserver
 {
     // Resolved when needed, not injected: the event applier depends on this enforcer, and the user service (through the recovery-box publisher)
     // on the applier; a constructor dependency would be a cycle the container cannot see through the factory registrations.
@@ -38,23 +40,24 @@ public sealed class RemovedPersonEnforcer(
         await Gate.WaitAsync(ct);
         try
         {
-            List<(string PersonId, string Outcome)> tombstones;
+            List<(string PersonId, string Outcome, string RemovedAt)> tombstones;
             using (var conn = db.CreateConnection())
             {
                 if (!await TableExistsAsync(conn, "tbl_removed_person")) return 0;
-                tombstones = (await conn.QueryAsync<(string, string)>(
+                tombstones = (await conn.QueryAsync<(string, string, string)>(
                     personId is { } one
-                        ? "SELECT person_id, outcome FROM tbl_removed_person WHERE person_id = @p COLLATE NOCASE"
-                        : "SELECT person_id, outcome FROM tbl_removed_person",
+                        ? "SELECT person_id, outcome, removed_at FROM tbl_removed_person WHERE person_id = @p COLLATE NOCASE"
+                        : "SELECT person_id, outcome, removed_at FROM tbl_removed_person",
                     new { p = personId?.ToString("D") })).ToList();
             }
             if (tombstones.Count == 0) return 0;
 
             var byPerson = (await users.ListActiveAsync()).ToLookup(u => u.PersonId);
             var changed = 0;
-            foreach (var (pid, outcome) in tombstones)
+            foreach (var (pid, outcome, removedAt) in tombstones)
             {
                 if (!Guid.TryParse(pid, out var person)) continue;
+                await ForgetBesideTheVaultAsync(person, outcome, removedAt, ct);
                 foreach (var user in byPerson[person])
                 {
                     ct.ThrowIfCancellationRequested();
@@ -79,6 +82,25 @@ public sealed class RemovedPersonEnforcer(
         finally
         {
             Gate.Release();
+        }
+    }
+
+    private async Task ForgetBesideTheVaultAsync(Guid person, string outcome, string removedAt, CancellationToken ct)
+    {
+        if (personRemoved is null || await HeldByLocalProcessAsync(person)) return;
+        var before = DateTime.TryParse(removedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : DateTime.UtcNow;
+        foreach (var hook in personRemoved)
+        {
+            try
+            {
+                // Settings carry no date: only for a person who is gone, or a demoted one would lose theirs at every start.
+                await hook.AfterPersonRemovedAsync(person, before, settingsToo: outcome != "demoted", ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogError("What is kept beside the vault about a removed person could not be deleted ({Failure}); the next start tries again.",
+                    ex.GetType().Name);
+            }
         }
     }
 

@@ -22,6 +22,7 @@ public static class LanSurfaces
         ("POST", "/api/sync/challenge"),
         ("POST", "/api/sync/authenticate"),
         ("GET", "/api/sync/events"),
+        ("GET", "/api/sync/events/{eventId}"),
         ("POST", "/api/sync/events"),
         ("POST", "/api/sync/report-position"),
         ("POST", "/api/sync/blobs"),
@@ -64,5 +65,14 @@ public static class LanSurfaces
 
     private static bool Matches((string Method, string Path)[] routes, string method, PathString path) =>
         path.HasValue && routes.Any(r => string.Equals(r.Method, method, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(r.Path, path.Value!.TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
+            && SamePath(r.Path, path.Value!.TrimEnd('/')));
+
+    /// <summary>A listed path, or one that fills its trailing "{...}" with a GUID and nothing else.</summary>
+    private static bool SamePath(string route, string path)
+    {
+        var parameter = route.IndexOf('{');
+        if (parameter < 0) return string.Equals(route, path, StringComparison.OrdinalIgnoreCase);
+        return path.Length > parameter && path.StartsWith(route[..parameter], StringComparison.OrdinalIgnoreCase)
+            && Guid.TryParse(path.AsSpan(parameter), out _);
+    }
 }

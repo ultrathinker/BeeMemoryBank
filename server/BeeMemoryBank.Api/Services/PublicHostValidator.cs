@@ -55,6 +55,9 @@ public sealed class DnsPublicHostValidator : IPublicHostValidator
 /// </summary>
 public static class HostAddressPolicy
 {
+    /// <summary>The open internet only (<see cref="IsPublic"/>), resolved by the system. Shared by model providers, the chat image fetch and the reachability probe relay.</summary>
+    public static readonly PeerNetwork PublicNetwork = new(IsPublic, (host, ct) => Dns.GetHostAddressesAsync(host, ct));
+
     /// <summary>
     /// Open internet only: not this machine, not link-local, not multicast, not a private LAN range, and nothing else the IANA special-purpose
     /// address registries say is not globally reachable (<see cref="IsSpecialPurpose"/>: the shared address space of carrier NAT and Tailscale,
@@ -78,6 +81,12 @@ public static class HostAddressPolicy
         if (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) return true;
         var v = Unwrap(ip);
         if (IPAddress.IsLoopback(v) || v.Equals(IPAddress.Any)) return true;
+        if (PeerNetworkRules.IsLocalUseNat64(v))
+        {
+            var readings = PeerNetworkRules.LocalUseNat64Readings(v);
+            if (readings.Any(IPAddress.IsLoopback) || readings.All(r => r.GetAddressBytes()[0] == 0))
+                return true;
+        }
 
         var b = v.GetAddressBytes();
         if (v.AddressFamily == AddressFamily.InterNetwork)
@@ -116,10 +125,10 @@ public static class HostAddressPolicy
                 || (b[0] == 203 && b[1] == 0 && b[2] == 113);      // 203.0.113.0/24 TEST-NET-3
 
         // The local-use NAT64 prefix 64:ff9b:1::/48 (RFC 8215) may carry the IPv4 address at any of the RFC 6052 positions its operator chose:
-        // it passes only when every reading is a public IPv4 address. (64:ff9b::/96, 6to4 and the IPv4-mapped and -compatible forms were
-        // unwrapped above.)
-        if (b is [0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01, ..])
-            return !LocalUseNat64Readings(b).All(IsPublic);
+        // it passes only when every reading is a public IPv4 address. (64:ff9b::/96, 6to4 and the IPv4-mapped, -translated and -compatible forms
+        // were unwrapped above.)
+        if (PeerNetworkRules.IsLocalUseNat64(v))
+            return !PeerNetworkRules.LocalUseNat64Readings(v).All(IsPublic);
 
         return (b[0] & 0xE0) != 0x20                               // outside 2000::/3 global unicast: ::/128, ::1, 100::/64 discard, 5f00::/16 SRv6,
                                                                    // fc00::/7, fec0::/10, fe80::/10, ff00::/8 and everything not yet allocated
@@ -127,15 +136,6 @@ public static class HostAddressPolicy
             || (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) // 2001:db8::/32 documentation
             || (b[0] == 0x3F && b[1] == 0xFF && (b[2] & 0xF0) == 0x00); // 3fff::/20 documentation
     }
-
-    /// <summary>The IPv4 address 64:ff9b:1::/48 carries, read at each RFC 6052 position (prefix /48, /56, /64 and /96; the u octet, byte 8, skipped).</summary>
-    private static IEnumerable<IPAddress> LocalUseNat64Readings(byte[] b) =>
-    [
-        new IPAddress(new[] { b[6], b[7], b[9], b[10] }),
-        new IPAddress(new[] { b[7], b[9], b[10], b[11] }),
-        new IPAddress(new[] { b[9], b[10], b[11], b[12] }),
-        new IPAddress(new[] { b[12], b[13], b[14], b[15] }),
-    ];
 
     private static IPAddress Unwrap(IPAddress ip) => PeerNetworkRules.Unwrap(ip);
 }

@@ -43,6 +43,9 @@ namespace BeeMemoryBank.Web.Middleware;
 /// </summary>
 public class PublicRateLimitMiddleware(RequestDelegate next, ILogger<PublicRateLimitMiddleware> logger)
 {
+    /// <summary>A page puts this in <c>HttpContext.Items</c> when the node was too busy to take the request: it used up none of the budget.</summary>
+    public const string NotAnAttempt = "rate-limit.not-an-attempt";
+
     // Sign-in: generous enough that an office sharing one NAT address does not lock itself out on
     // a Monday morning, and any success clears the bucket outright (see OnSuccess below), so the
     // window only fills while nobody is getting in. Still turns "unlimited guesses" into ~240/hour.
@@ -108,6 +111,8 @@ public class PublicRateLimitMiddleware(RequestDelegate next, ILogger<PublicRateL
 
         if (IsSuccess(path, context.Response.StatusCode))
             limiter.Reset(key);
+        else if (context.Items.ContainsKey(NotAnAttempt))
+            limiter.Refund(key);
     }
 
     /// <summary>

@@ -147,9 +147,10 @@ Each superadmin has their own key slot wrapping the Master DEK with their passwo
 **A demotion is one transaction and says what the person may see afterwards.** `UserService.DemoteSuperadminAsync` changes the role, deletes
 the person's key slot (its boot-store copies are retired first, as for every slot deletion), writes the per-user folder rules, deletes the remote
 tokens, revokes the agents and bumps the security stamp together: there is no moment at which the person is an ordinary user who can see every
-folder. A demotion that carries no explicit access choice is refused: a role that is not open (closed base policy, or a role with allow rules), per-user
+folder. A demotion that carries no explicit access choice is refused: a role that lists folders (access mode `listed`), per-user
 `folderRules` (built-in `user` role only, the same limit `/api/restrictions/user` has; they replace any rows left from before a promotion), or
-`allowOpenRole = true`, the caller saying out loud that the open built-in role is meant. The built-in open role is never the default. `PUT /api/users/{id}`
+`allowOpenRole = true`, the caller saying out loud that the open built-in role is meant. The built-in open role is never the default. The person's own
+`access_mode` is `all` only with that `allowOpenRole` on an open role and without an allow rule of their own; every other demotion leaves them `listed`. `PUT /api/users/{id}`
 with a superadmin target and a different role takes these fields (`allowOpenRole`, `folderRules`); `UpdateUserAsync` itself refuses to demote.
 
 Because "another superadmin exists" no longer implies "another superadmin can unlock", demoting or deleting a user refuses to drop their slot unless some **other active superadmin still holds one** (`EnsureAnotherSuperadminHoldsAKeySlotAsync`). Counting rows in `tbl_key_slot` is not equivalent and was the earlier, weaker check: a `recovery` slot opens only with the recovery key, and an `os_auto_unlock` slot has no KDF parameters at all so `UnlockAsync` skips it — either one pads the count past the guard while leaving nobody able to unlock with a password. For the same reason, `KeyManagementService.RemoveSlotAsync` clears `tbl_user.key_slot_id` for the slot it deletes: a dangling id makes the user look provisioned and silently suppresses re-provisioning at their next login. Since 2.12 the transition also revokes the person's **recovery keys** (a recovery key is personal): `PersonDoors.RevokeAllOfAsync` retires and deletes their user door, their recovery keys and their auto-unlock agents' doors in the same transaction, in the boot-store order.
@@ -455,6 +456,15 @@ The rotation is initiated by a superadmin on one node and propagates to all peer
 
 Returns `202 Accepted` immediately; the destructive work runs in the background. Progress is polled via `GET /api/dek-rotation/progress`.
 
+The rewrap has the node to itself. It takes, in this order, the key-operation lock (never waited for), the heavy-operation lock,
+the sync loop paused and every sync session finished, the authoring barrier (local writes finish, new ones wait) and the
+event-write gate (`ExclusiveVault`; wipe and seed of a blind node, a network restore and encrypting the node use the same
+order). Each gate is closed only when whoever is waited for at it can still finish: a compaction holding the heavy-operation lock
+and a sync cycle may still author. Pausing the sync loop is shared, not exclusive. A rotation takes the heavy-operation lock before
+it reads or checks the state of the bank (an auto-accept verifies the commit's signature first), so that no restore or compaction
+runs between the check and the rewrap. Each wait is limited to two minutes; one that
+runs out changes nothing and leaves the commit pending.
+
 The accept phase:
 
 1. Creates a **pre-rotation snapshot** automatically (`VACUUM INTO`).
@@ -470,7 +480,8 @@ The accept phase:
      before DEK versioning existed (pre-`v1`, no AAD) keep that original framing instead of being
      silently relabelled `v1` and permanently corrupted. Uses keyset pagination (500 rows/batch) for
      linear performance. A completion tally reports rewrapped / already-on-new-key / unreadable counts
-     by name, rather than a bare pass/fail.
+     by name, rather than a bare pass/fail. A row still sealed under a key that an earlier rotation retired (it arrived late) is
+     opened with that key and moved to the new one, not counted unreadable.
    - Re-wraps every node data key in `tbl_node_data_key` (see "Node data keys" below) — the only
      thing chat.db needs from a rotation.
    - Re-encrypts every remote-account bearer token (`tbl_remote_account.encrypted_token`, sealed
@@ -509,8 +520,15 @@ tight loop. Every apply path (initiator accept, server auto-accept, the mobile/C
 a commit that is already `Applied`, `Cancelled` or `Rejected` as settled, checked under the same
 locks as the rewrap: a re-delivered COMMIT is a no-op.
 
-The progress endpoint reports `Completed` only after the accept path has left maintenance mode, so a
-caller acting on it is never answered 503.
+**Temporary or final.** A failure that can pass (the session or the encrypted database closed, SQLite busy, locked, full or an I/O
+error, any `IOException`) is a deferral: the commit stays `Committing` and is retried as above. A constraint violation, a damaged
+database or an envelope that does not open is recorded as `Failed`. A `Failed` rotation of another node that this node would
+apply by itself is tried once more at every unlock (releases before this one recorded temporary failures there too), and one that
+a later rotation has overtaken is closed as `Cancelled`. The server's pending-rotation banner lists `Failed` rotations with an
+Apply button.
+
+The progress endpoint reports `Completed` only after the accept path has left maintenance mode, run the clean-up and released its
+locks, so a caller acting on it is never answered 503 or 409.
 
 **Not carried by a rotation, by design:** `bee_continue` continuation files (`McpResponseManager`,
 temp files sealed under the Master DEK). They expire after 24 hours; one written before a rotation
@@ -580,7 +598,7 @@ Stored in `tbl_dek_rotation_state`:
 | `Committing` | COMMIT event received, waiting for accept |
 | `Applied` | Rotation completed successfully |
 | `Cancelled` | Admin cancelled before destructive phase |
-| `Failed` | Destructive phase threw an exception |
+| `Failed` | The destructive phase failed for good (see "Temporary or final"); it can be applied again |
 | `Rejected` | Peer admin rejected the rotation |
 
 ### Audit Trail

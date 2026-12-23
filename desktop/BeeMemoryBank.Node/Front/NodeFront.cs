@@ -70,6 +70,12 @@ public class NodeFront
     public LanControl? Lan { get; init; }
 
     /// <summary>
+    /// Optional live provider of ready child info for <c>GET /node/status</c> so the endpoint
+    /// reflects current PIDs and URLs after a child restart. Falls back to the startup snapshot.
+    /// </summary>
+    public Func<IReadOnlyDictionary<string, ReadyFileInfo>>? ChildrenProvider { get; init; }
+
+    /// <summary>
     /// <c>POST /node/lock</c>, the shell's "lock the vault now" (sleep). Null when the node's internal key is not known to the front
     /// (it always is in a packaged node): the route then stays the 501 stub it was, which the shell's sleep handler already treats
     /// as "this node does not offer lock-on-sleep".
@@ -298,15 +304,17 @@ public class NodeFront
         nodeGroup.MapGet("/status", () =>
         {
             var version = BeeMemoryBank.Hosting.AssemblyVersion.Of(typeof(NodeFront).Assembly);
+            var currentChildren = ChildrenProvider?.Invoke() ?? _children;
             var status = new
             {
                 version,
-                children = _children.ToDictionary(
+                children = currentChildren.ToDictionary(
                     kvp => kvp.Key,
                     kvp => new
                     {
                         state = "Running",
-                        pid = kvp.Value.Pid
+                        pid = kvp.Value.Pid,
+                        urls = kvp.Value.Urls
                     }
                 )
             };
@@ -472,12 +480,19 @@ public static class NodeFrontBuilder
         LanControl? lan = null,
         NodeLockControl? lockControl = null,
         NodeAlarmsControl? alarmsControl = null,
-        int httpsPort = NodeFront.HttpsPort)
+        int httpsPort = NodeFront.HttpsPort,
+        Func<IReadOnlyDictionary<string, ReadyFileInfo>>? childrenProvider = null)
     {
         if (builder == null) throw new ArgumentNullException(nameof(builder));
         if (children == null) throw new ArgumentNullException(nameof(children));
 
-        var front = new NodeFront(children) { Lan = lan, Lock = lockControl, Alarms = alarmsControl };
+        var front = new NodeFront(children)
+        {
+            Lan = lan,
+            Lock = lockControl,
+            Alarms = alarmsControl,
+            ChildrenProvider = childrenProvider
+        };
         front.RegisterServices(builder.Services, enableHttps, dataPath, httpsPort);
         builder.Services.AddSingleton(front);
 

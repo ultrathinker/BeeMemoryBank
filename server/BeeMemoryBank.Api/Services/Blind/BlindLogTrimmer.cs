@@ -19,17 +19,34 @@ public sealed class BlindLogTrimmer(IServiceScopeFactory scopeFactory, ILogger<B
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var outerFailures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await TrimAsync();
-            }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            while (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogWarning(ex, "Blind log trim failed; retrying in {Interval}", Interval);
+                try
+                {
+                    await TrimAsync();
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    logger.LogWarning(ex, "Blind log trim failed; retrying in {Interval}", Interval);
+                }
+                outerFailures = 0;
+                await Task.Delay(Interval, stoppingToken);
             }
-            await Task.Delay(Interval, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            break;
+        }
+        catch (Exception ex)
+        {
+            if (!await BeeMemoryBank.Core.Services.BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(BlindLogTrimmer), ex, ++outerFailures, stoppingToken))
+                break;
+        }
         }
     }
 

@@ -40,9 +40,9 @@ public class EmbeddingVectorCacheTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    private async Task<Guid> InsertArticleAsync(string title, float[]? projection)
+    private async Task<Guid> InsertArticleAsync(string title, float[]? projection, Guid? withId = null)
     {
-        var id = Guid.NewGuid();
+        var id = withId ?? Guid.NewGuid();
         var now = DateTime.UtcNow.ToString("o");
         byte[]? bytes = projection == null ? null : MemoryMarshal.AsBytes(projection.AsSpan()).ToArray();
         using var conn = _factory.CreateConnection();
@@ -91,7 +91,8 @@ public class EmbeddingVectorCacheTests : IAsyncLifetime
         // One article with no embedding at all, and one with a mismatched dimension — both must
         // score 0 / never crash, matching the earlier behavior exactly.
         await InsertArticleAsync("No embedding", null);
-        var mismatchId = await InsertArticleAsync("Mismatched dim", [1f, 2f, 3f]);
+        // The largest id: the cache takes its dimension from the first row it reads, and the rows come in the order of their ids.
+        var mismatchId = await InsertArticleAsync("Mismatched dim", [1f, 2f, 3f], Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"));
 
         var query = RandomVector(random, Dim);
         const int topK = 5;

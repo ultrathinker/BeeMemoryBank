@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Text.Json;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
@@ -116,7 +117,7 @@ public partial class EventApplier
         // GetContentAsync throwing forever. One transaction means a crash rolls all of it back and
         // the redelivered event creates cleanly. Mirrors ArticleService.CreateAsync's transaction shape.
         using (var conn = connFactory.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
@@ -158,10 +159,12 @@ public partial class EventApplier
         if (treePath != "/" && await folderRepo.GetByPathAsync(treePath) == null)
         {
             var deleted = await folderRepo.GetLatestDeletedByPathAsync(treePath);
+            var write = new RowVersion(evt.LamportTs, evt.NodeId);
             if (deleted != null &&
-                !ConflictResolver.IncomingWins(
-                    RowVersion.Of(deleted.LamportTs, deleted.SourceNodeId),
-                    new RowVersion(evt.LamportTs, evt.NodeId)))
+                !ConflictResolver.IncomingWins(RowVersion.Of(deleted.LamportTs, deleted.SourceNodeId), write))
+                return null;
+            // The deleted row may have been purged since: the purge audit keeps its version for this.
+            if (await IsPurgedAsync(treePath, write, HardDeleteService.DeletedFolderPathTrace))
                 return null;
         }
         await folderRepo.EnsureExistsAsync(treePath, evt.NodeId);
@@ -195,39 +198,20 @@ public partial class EventApplier
             return;
         }
 
-        // Named once because the conflict-version row below has to record the SAME version this
-        // comparison just ruled against — that row is how a human recovers the losing body, and it
-        // is worthless if its (lamport, node) does not match what actually lost.
+        // Named once because the history rows below have to record the SAME version this comparison just ruled
+        // against - that row is how a human recovers the text the article no longer shows.
         var existingVersion = RowVersion.Of(existing.LamportTs, existing.SourceNodeId);
+        var sender = (await whitelistRepo.GetByNodeIdAsync(evt.NodeId))?.DisplayName;
 
         if (ConflictResolver.IncomingWins(existingVersion, new RowVersion(evt.LamportTs, evt.NodeId)))
         {
-            // Incoming event wins — save current as conflict_version (with metadata for recovery).
-            // Deliberately OUTSIDE the transaction below and BEFORE it: IConflictVersionRepository
-            // doesn't take a transaction (unlike the article/body/tag repos), so it can't join that
-            // transaction. Ordering it first instead of last keeps retries safe: if the process
-            // crashes between this write and the transactional update, the old content is already
-            // preserved, and a redelivered event just re-reads the same still-unchanged `existing`
-            // row, re-runs IncomingWins the same way, and writes a second (harmless, duplicate)
-            // conflict-version row before completing the update — no data is ever lost either way.
             var existingBody = await bodyRepo.GetByArticleIdAsync(existing.Id);
-            if (existingBody != null && existing.LamportTs > 0)
-            {
-                await conflictRepo.CreateAsync(new ConflictVersion
-                {
-                    Id = Guid.NewGuid(),
-                    ArticleId = existing.Id,
-                    SourceNodeId = existingVersion.SourceNodeId,
-                    LamportTs = existingVersion.LamportTs,
-                    Ciphertext = existingBody.Ciphertext,
-                    IV = existingBody.IV,
-                    EncryptedDek = existingBody.EncryptedDek,
-                    DekIV = existingBody.DekIV,
-                    MetadataJson = JsonSerializer.Serialize(new { existing.Title, existing.TreePath }),
-                    CreatedAt = DateTime.UtcNow,
-                    ExpiresAt = DateTime.UtcNow.AddDays(7)
-                });
-            }
+            var replacedTitle = existing.Title;
+            var replacedPath = existing.TreePath;
+            // No text from before the protection, or from under the old password, may stay readable here: the event
+            // that switches protection on says so by the flag turning on, a password change by its own member (an
+            // ordinary edit of a protected article must not take its history away).
+            var dropHistory = (!existing.Protected && p.Protected == true) || p.ProtectionReset == true;
 
             existing.Title = p.Title;
             existing.TreePath = p.TreePath;
@@ -257,18 +241,36 @@ public partial class EventApplier
             // ApplyArticleCreateCoreAsync.
             var precomputedEmbeddings = await conceptTagService.PrecomputeNewTagEmbeddingsAsync(tags);
 
-            // Article row + body + concept tags land together or not at all — same reason as in
+            // Article row + body + concept tags + the replaced text land together or not at all — same reason as in
             // ApplyArticleCreateCoreAsync, on the update path: a crash between UpdateAsync and
             // UpsertAsync would leave new metadata paired with the OLD body permanently, since the
             // retry ties on (LamportTs, SourceNodeId) and loses IncomingWins.
             using (var conn = connFactory.CreateConnection())
-            using (var tx = conn.BeginTransaction())
+            using (var tx = conn.BeginWriteTransaction())
             {
                 try
                 {
                     await articleRepo.UpdateAsync(existing, tx);
                     await bodyRepo.UpsertAsync(body, tx);
                     await conceptTagService.SetForArticleAsync(articleId, tags, precomputedEmbeddings, tx);
+
+                    if (dropHistory)
+                    {
+                        await conflictRepo.PurgeHistoryAsync(articleId, tx);
+                    }
+                    else if (existingBody != null && existingVersion.LamportTs > 0)
+                    {
+                        // The 7-day copy of what stood here before, its title and folder included.
+                        await conflictRepo.CreateAsync(
+                            ConflictCopy(existingBody, existingVersion, replacedTitle, replacedPath), tx);
+                        // The history row, which a person can read and restore. The same bytes mean the text was not
+                        // edited (a title, tags or folder change), and then there is no earlier text to keep.
+                        if (!existingBody.Ciphertext.AsSpan().SequenceEqual(body.Ciphertext))
+                            await conflictRepo.AddReplacedTextAsync(new ReplacedText(articleId, replacedTitle, replacedPath,
+                                existingBody.Ciphertext, existingBody.IV, existingBody.EncryptedDek, existingBody.DekIV,
+                                sender, CreatedAt: null, KindOfReplaced(p.BaseVersion, existingVersion)), tx);
+                    }
+
                     tx.Commit();
                 }
                 catch
@@ -277,26 +279,71 @@ public partial class EventApplier
                     throw;
                 }
             }
+
+            if (dropHistory)
+            {
+                articleRepo.InvalidateVectorCache();
+                searchResultCache?.Clear();
+            }
         }
         else
         {
+            // A readable copy of an article that is protected here is not kept at all.
+            if (existing.Protected && p.Protected != true) return;
+
             var incomingBody = await PayloadToBodyAsync(articleId, p);
-            await conflictRepo.CreateAsync(new ConflictVersion
+            var existingBody = await bodyRepo.GetByArticleIdAsync(articleId);
+            var textDiffers = existingBody == null || !existingBody.Ciphertext.AsSpan().SequenceEqual(incomingBody.Ciphertext);
+
+            // Written without having seen the article's own version, so parallel to it — unless the sender says
+            // nothing about what it edited, which is then not claimed.
+            var kind = p.BaseVersion == null ? ReplacedKind.UnknownNotShown : ReplacedKind.ConflictNotShown;
+            using var conn = connFactory.CreateConnection();
+            using var tx = conn.BeginWriteTransaction();
+            try
             {
-                Id = Guid.NewGuid(),
-                ArticleId = articleId,
-                SourceNodeId = evt.NodeId,
-                LamportTs = evt.LamportTs,
-                Ciphertext = incomingBody.Ciphertext,
-                IV = incomingBody.IV,
-                EncryptedDek = incomingBody.EncryptedDek,
-                DekIV = incomingBody.DekIV,
-                MetadataJson = JsonSerializer.Serialize(new { p.Title, p.TreePath }),
-                CreatedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddDays(7)
-            });
+                if (textDiffers)
+                    await conflictRepo.AddReplacedTextAsync(new ReplacedText(articleId, p.Title, p.TreePath,
+                        incomingBody.Ciphertext, incomingBody.IV, incomingBody.EncryptedDek, incomingBody.DekIV,
+                        sender, DateTime.UtcNow, kind), tx);
+                await conflictRepo.CreateAsync(
+                    ConflictCopy(incomingBody, new RowVersion(evt.LamportTs, evt.NodeId), p.Title, p.TreePath), tx);
+                tx.Commit();
+            }
+            catch
+            {
+                try { tx.Rollback(); } catch { /* SQLite may have already auto-rolled back; don't mask the real failure */ }
+                throw;
+            }
         }
     }
+
+    /// <summary>
+    /// What to call the text a winning edit takes the place of. The sender names the version it edited: this very one
+    /// means a plain later edit; an older one means it never saw this text; a newer one means edits in between have
+    /// not reached this node, and nothing can be said.
+    /// </summary>
+    private static string KindOfReplaced(string? baseVersion, RowVersion replaced)
+    {
+        if (!ArticleVersionToken.TryParse(baseVersion, out var lamportTs, out var node)) return ReplacedKind.Unknown;
+        if (lamportTs == replaced.LamportTs && node == replaced.SourceNodeId) return ReplacedKind.Replaced;
+        return lamportTs > replaced.LamportTs ? ReplacedKind.Unknown : ReplacedKind.Conflict;
+    }
+
+    private static ConflictVersion ConflictCopy(EncryptedArticleBody body, RowVersion version, string title, string treePath) => new()
+    {
+        Id = Guid.NewGuid(),
+        ArticleId = body.ArticleId,
+        SourceNodeId = version.SourceNodeId,
+        LamportTs = version.LamportTs,
+        Ciphertext = body.Ciphertext,
+        IV = body.IV,
+        EncryptedDek = body.EncryptedDek,
+        DekIV = body.DekIV,
+        MetadataJson = JsonSerializer.Serialize(new { Title = title, TreePath = treePath }),
+        CreatedAt = DateTime.UtcNow,
+        ExpiresAt = DateTime.UtcNow.AddDays(7)
+    };
 
     private async Task ApplyArticleDeleteAsync(SyncEvent evt)
     {

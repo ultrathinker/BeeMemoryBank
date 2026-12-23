@@ -470,6 +470,15 @@
   <data name="UnsavedDesc" xml:space="preserve">
     <value>The article has unsaved edits.</value>
   </data>
+  <data name="ChangedElsewhereTitle" xml:space="preserve">
+    <value>Changed elsewhere</value>
+  </data>
+  <data name="ChangedElsewhereDesc" xml:space="preserve">
+    <value>This article was changed elsewhere while you were editing it, so nothing was saved. Save yours over it? The other text stays in the version history. Cancel keeps yours in the editor.</value>
+  </data>
+  <data name="SaveMine" xml:space="preserve">
+    <value>Save mine</value>
+  </data>
   <data name="DontSave" xml:space="preserve">
     <value>Don't save</value>
   </data>
@@ -649,11 +658,23 @@ Note text…</value>
   <data name="NothingToChangeTitle" xml:space="preserve">
     <value>Nothing to change</value>
   </data>
+  <data name="AddressSavedHereOnlyTitle" xml:space="preserve">
+    <value>Saved on this phone only</value>
+  </data>
+  <data name="AddressSavedHereOnlyDesc" xml:space="preserve">
+    <value>Your other devices would not accept this change from this phone. To change the address for all of them, do it on an administrator device, such as your server.</value>
+  </data>
   <data name="AddressAddedTitle" xml:space="preserve">
     <value>Address added</value>
   </data>
   <data name="RemoveAddressDesc" xml:space="preserve">
     <value>Remove this address? Only this phone forgets it; the device and its other addresses stay.</value>
+  </data>
+  <data name="RemovedHereOnlyTitle" xml:space="preserve">
+    <value>Removed from this phone only</value>
+  </data>
+  <data name="RemovedHereOnlyDesc" xml:space="preserve">
+    <value>Your other devices would not accept this removal from this phone. To remove the device for all of them, do it on an administrator device, such as your server.</value>
   </data>
   <data name="RemoveDeviceDescFormat" xml:space="preserve">
     <value>Remove "{0}" from your devices? They will no longer sync with this phone.</value>

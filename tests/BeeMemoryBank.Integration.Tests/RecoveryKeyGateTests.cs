@@ -251,7 +251,11 @@ public sealed class RecoveryKeyGateTests : IAsyncLifetime
     public async Task ANodeThatAlreadyHoldsARecoveryKey_ShowsNoNotice()
     {
         var browser = await WebLogin.LoginAsync(_web, "admin", Password);
-        (await browser.PostAsync("/api-proxy/keys/add-recovery", content: null)).EnsureSuccessStatusCode();
+        using var initial = await browser.GetAsync("/Tree");
+        var token = TokenField.Match(await initial.Content.ReadAsStringAsync()).Groups[1].Value;
+        using var addReq = new HttpRequestMessage(HttpMethod.Post, "/api-proxy/keys/add-recovery");
+        addReq.Headers.TryAddWithoutValidation("RequestVerificationToken", token);
+        (await browser.SendAsync(addReq)).EnsureSuccessStatusCode();
 
         using var tree = await browser.GetAsync("/Tree");
         var html = await tree.Content.ReadAsStringAsync();

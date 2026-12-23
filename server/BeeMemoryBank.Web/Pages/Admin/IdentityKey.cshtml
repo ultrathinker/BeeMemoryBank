@@ -88,11 +88,22 @@
             <h3 style="margin-top:0;">Changes signed by an old identity key</h3>
             @foreach (var a in attention)
             {
-                <p>
-                    This node took @a.Count change(s) of <strong>@(a.DisplayName ?? a.NodeId.ToString())</strong> that were signed by an identity key
-                    that device had already replaced, and that it did not list as its own. Somebody else may have held its old key. Look at that
-                    device's recent changes; if it is not yours any more, remove it from the network.
-                </p>
+                @if (a.Count > 0)
+                {
+                    <p>
+                        This node took @a.Count change(s) of <strong>@(a.DisplayName ?? a.NodeId.ToString())</strong> that were signed by an identity key
+                        that device had already replaced, and that it did not list as its own. Somebody else may have held its old key. Look at that
+                        device's recent changes; if it is not yours any more, remove it from the network.
+                    </p>
+                }
+                else
+                {
+                    <p>
+                        The new identity key of <strong>@(a.DisplayName ?? a.NodeId.ToString())</strong> was announced in a way that leaves nothing to
+                        check its old key against: whoever holds that old key can announce a key like this. Compare the fingerprint shown on the device
+                        itself (Admin, Identity key) with the one this node holds; if they differ, remove it from the network.
+                    </p>
+                }
                 <form method="post" asp-page-handler="Acknowledge" data-busy="short">
                     <input type="hidden" name="nodeId" value="@a.NodeId" />
                     <sl-button type="submit" variant="default" size="small">I have looked at it</sl-button>

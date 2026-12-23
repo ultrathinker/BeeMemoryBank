@@ -7,6 +7,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+#### 2.13.0 (2026-12-23)
+
+A release of repairs. The whole program was reviewed end to end, and what the review found is fixed: changes that could
+be lost in sync, a key change that could stop half way, restores that took more than they should, access rules that
+could widen by themselves, and search that missed or showed too much. There is little new to learn.
+Six additive migrations (052-055, 057 and 058) bring the database schema to 58.
+**Update every node of a network together and read the [upgrade notes](docs/deployment.md#upgrading-to-2130) first.**
+
+### Security
+
+- **What an account may see is an explicit choice**: the whole vault, or only the listed folders. Removing the last rule,
+  deleting a role or purging a folder never shows more than before. Existing accounts keep exactly the access they had;
+  a new account sees only listed folders unless "the whole vault" is chosen. A folder made again at a deleted path keeps
+  the deny and read-only rules of that path. Changes of rules and of access mode are written to the audit log.
+- Earlier readable texts of an article no longer stay on other devices after it is protected with a password, and a
+  protected article is no longer returned by semantic or hybrid search.
+- The tag graph and the search cache are kept apart per reader, so one account's cached view never reaches another.
+- Outgoing requests (chat images, reachability probes, mirrors of other accounts) go through one address check that
+  follows redirects and DNS answers, including the IPv6 forms that carry an IPv4 address.
+- Plain-text exports and restore working files are staged in the node's own private folder, not in the shared temporary
+  folder of the system, and are swept at the start.
+- Destructive actions in the web app need an anti-forgery token everywhere; turning automatic unlock on or off needs the
+  master password; issuing a remote API token is written to the audit log.
+- `bee_get_log` pages through the events the caller may see without telling how many are hidden.
+- **Removing a superadmin**: the master key changes only after every shared server has been looked through and its
+  identity fingerprint confirmed. The review also lists AI providers the person approved, passwords they set and folder
+  access they changed. A device or recovery door removed after the key change now changes the key again.
+
+### Fixed: keys and locking
+
+- A busy or full database while a node takes over a key change no longer leaves it on the old key: changes recorded as
+  failed are tried again at the next unlock and can be applied from the admin page.
+- Locking the vault while its key is being changed can no longer leave the session open, and a sign-in during somebody
+  else's password reset or node reset says that the node is busy instead of opening a session over a closed database.
+- An article that arrived under an earlier key is moved to the new key at the next key change.
+- Wiping a blind node while it is syncing no longer hangs.
+
+### Fixed: sync
+
+- **An edit no longer overwrites a change made meanwhile.** The web editor and the phones show both texts and let you
+  choose; a text replaced or lost in a sync conflict stays in the article's history, marked, and can be restored.
+- "Delete Forever" on a folder no longer removes the live folder that has the same path, here or on other devices.
+- An attachment is no longer removed as unused after an interrupted sync, a join or a restore, or while a device syncs.
+- One change that cannot be applied no longer stops the changes behind it, and a full or busy disk no longer makes
+  a device give up on incoming changes. The Devices page lists changes a device gave up on and offers "Try again".
+- A device that joins an existing bank keeps the folders and tags it was given: older changes of other devices are
+  no longer replayed over them. Event log compaction judges a device by what it has actually read.
+
+### Fixed: restore and storage
+
+- On Linux and macOS, looking at a database file while the node had it open could make changes written by a `bmb` command
+  running beside the node disappear. A live database is no longer opened past the database engine.
+- A database that is busy is reported as busy or unavailable, not as "encrypted, boot store missing".
+- A network restore no longer changes how far a node has read its peers' logs, keeps the current metadata keys, and works
+  with "Continue without backup" on every node, the one that started it included.
+- "Restore this node only" keeps removed people removed, purged content purged and deny rules in place. After a restore a
+  new user can no longer see another person's AI chats, and search no longer finds text of the replaced content.
+- Clean-up of attachments no longer holds the database while it reads the whole event log; article history and event
+  look-ups are faster.
+- **A copy before every update.** Before a newer version changes the database, a full node copies it to
+  `pre-update/` in the data folder (the last two are kept), so there is a way back to the previous version.
+
+### Search
+
+- Short words find their own forms (`note`/`notes`, `server`/`servers`, and the Russian endings) and nothing else that
+  merely begins the same way; exact titles come first, and a match in the folder path ranks below a match in the title.
+- An account with folder rules gets as many results as there are, not only those among the first few candidates.
+- A new "Rebuild the index" button in Admin. After the update every node rebuilds its keyword index and recomputes its
+  vectors once; until then a search says that the index is catching up.
+
+### AI chat and MCP
+
+- A conversation no longer stops working after an unanswered action, and broken or cut-off model answers are reported
+  instead of saved as complete. Large tool results are cut with a way to read the rest.
+- MCP refusals are marked as errors. Searches report totals and return at most 50 results by default. Write tools accept
+  `expectedVersion` (`version` is now an opaque string), saving and appending accept a `requestId` that makes a retry
+  safe, and replacing accepts the expected number of matches.
+- Dream tries failed model examinations again on later runs and keeps every paid draft; its move dialog names who will
+  start or stop seeing the note.
+
+### Desktop, web and deployment
+
+- The desktop app shows the reason and a Retry button when its node stops, keeps the node's port over a restart, and no
+  longer stops a node that needs more than 30 seconds to start. A failing background service no longer takes the node down.
+- Folder names with quotes, backslashes or brackets no longer break the sidebar.
+- The full node Docker image runs as an unprivileged user (uid 1654); existing volumes are handed over at the
+  first start. The in-app update steps that never worked were removed from Admin → Software Updates.
+
 #### 2.12.0 (2026-11-18)
 
 "People leave": taking a superadmin's rights away becomes a process that closes every way back in, personal things go

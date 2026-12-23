@@ -18,7 +18,7 @@ public class BeeConceptTools(
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
-        WriteIndented = true,
+        WriteIndented = false,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
@@ -118,7 +118,8 @@ public class BeeConceptTools(
     [BeeMemoryBank.Api.Helpers.RequiresUnlockedSession]
     public async Task<string> AddTags(
         [Description("Article ID (GUID).")] Guid id,
-        [Description("List of tag names to add. Pass as a JSON array of strings: [\"tag1\", \"tag2\"]. NOT a comma-separated string. Duplicates and tags already on the article are ignored silently.")] List<string> tags)
+        [Description("List of tag names to add. Pass as a JSON array of strings: [\"tag1\", \"tag2\"]. NOT a comma-separated string. Duplicates and tags already on the article are ignored silently.")] List<string> tags,
+        [Description(BeeMemoryBank.Api.Helpers.VersionConflictMessage.ParameterDescription)] string? expectedVersion = null)
     {
         try
         {
@@ -130,7 +131,7 @@ public class BeeConceptTools(
             // writes it back under the article's write lock, as an article_update that carries the whole set,
             // and counts what was really new from that same read. A bare write stores the tag on this node
             // only, and the next article_update from any other node wipes it.
-            var added = await articleService.AddTagsAsync(id, tags);
+            var added = await articleService.AddTagsAsync(id, tags, expectedVersion);
             return $"Added {added} tag(s) to article '{article.Title}'.";
         }
         catch (UnauthorizedAccessException ex)
@@ -143,6 +144,10 @@ public class BeeConceptTools(
         catch (KeyNotFoundException)
         {
             return $"Error: article {id} not found";
+        }
+        catch (BeeMemoryBank.Core.Exceptions.VersionConflictException ex)
+        {
+            return $"Error: {VersionConflictMessage.For(id, ex)}";
         }
         catch (Exception ex)
         {
@@ -162,7 +167,8 @@ public class BeeConceptTools(
     [BeeMemoryBank.Api.Helpers.RequiresUnlockedSession]
     public async Task<string> RemoveTag(
         [Description("Article ID (GUID).")] Guid id,
-        [Description("Tag name to remove (case-insensitive match).")] string tag)
+        [Description("Tag name to remove (case-insensitive match).")] string tag,
+        [Description(BeeMemoryBank.Api.Helpers.VersionConflictMessage.ParameterDescription)] string? expectedVersion = null)
     {
         try
         {
@@ -172,7 +178,7 @@ public class BeeConceptTools(
 
             // Honest response: report no-op distinctly so a typo in tag name is visible to the caller.
             // The service decides it from the same read it writes from, under the article's write lock.
-            var removed = await articleService.RemoveTagAsync(id, tag);
+            var removed = await articleService.RemoveTagAsync(id, tag, expectedVersion);
             return removed
                 ? $"Removed tag '{tag}' from article '{article.Title}'."
                 : $"Tag '{tag}' was not on article '{article.Title}' (no-op).";
@@ -187,6 +193,10 @@ public class BeeConceptTools(
         catch (KeyNotFoundException)
         {
             return $"Error: article {id} not found";
+        }
+        catch (BeeMemoryBank.Core.Exceptions.VersionConflictException ex)
+        {
+            return $"Error: {VersionConflictMessage.For(id, ex)}";
         }
         catch (Exception ex)
         {

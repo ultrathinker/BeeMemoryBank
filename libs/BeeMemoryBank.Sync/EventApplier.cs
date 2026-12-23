@@ -87,7 +87,8 @@ public partial class EventApplier(
     NodeStateAnnouncer? nodeStateAnnouncer = null,
     // The removal of a superadmin (release 2.12.0): full nodes enforce a tombstone on their own accounts and lock a person out while a replicated process is open.
     IRemovedPersonEnforcer? removedPersons = null,
-    IOffboardingReplicaObserver? offboardingObserver = null)
+    IOffboardingReplicaObserver? offboardingObserver = null,
+    ISearchResultCacheInvalidator? searchResultCache = null)
 {
     // whitelistRepoWrite is the same whitelist, just separated for read/write intent clarity
     // In reality it's the same object from DI
@@ -137,6 +138,9 @@ public partial class EventApplier(
         // whitelist lookup (a node does not whitelist itself). A row in any state counts: a held
         // or relayed event is here, and storing it twice would apply it twice.
         if (await eventLogRepo.ExistsAsync(evt.EventId)) return EventApplyResult.Applied;
+        // The same answer for an event whose effect came here without its row (a join snapshot, a compaction): applied again
+        // it would undo what happened since.
+        if (await CoveredEvents.ContainsAsync(connFactory, evt.EventId)) return EventApplyResult.Applied;
 
         // Signature verification
         Originator originator;
@@ -412,7 +416,7 @@ public partial class EventApplier(
         var identifier = view.EntityId;
         if (view.EventType != EventTypes.HardDelete && !string.IsNullOrEmpty(identifier))
         {
-            if (await eventLogRepo.IsHardDeletedAsync(identifier, view.LamportTs))
+            if (await IsPurgedAsync(identifier, new RowVersion(view.LamportTs, view.NodeId)))
             {
                 logger.LogWarning("Event {EventId} ({Type}) refers to a hard-deleted entity, skipping",
                     view.EventId, view.EventType);
@@ -443,6 +447,12 @@ public partial class EventApplier(
             logger.LogWarning(
                 "Dropping pre-restore event {EventId} from {NodeId} (lamport_ts={LamportTs} < shield threshold {Threshold})",
                 original.EventId, original.NodeId, original.LamportTs, shieldThreshold.Value);
+            return EventApplyResult.SilentlyDropped;
+        }
+
+        if (view.EventType != EventTypes.HardDelete && await IsBuriedByPurgeAsync(view))
+        {
+            logger.LogWarning("Event {EventId} ({Type}) refers to a hard-deleted folder, skipping", view.EventId, view.EventType);
             return EventApplyResult.SilentlyDropped;
         }
 
@@ -540,7 +550,7 @@ public partial class EventApplier(
                 await ApplyConceptTagDeleteAsync(evt);
                 break;
             case EventTypes.MediaLink:
-                await ApplyMediaLinkAsync(evt);
+                await ApplyMediaLinkAsync(evt, originator.IsSuperadmin);
                 break;
             case EventTypes.HardDelete:
                 await ApplyHardDeleteAsync(evt);
@@ -581,6 +591,10 @@ public partial class EventApplier(
                 await LateEventReplay.RecordUnknownAsync(connFactory, original.EventId, evt.EventType);
                 break;
         }
+
+        // Attachments that arrived before this article (or before the newer write that brought it back after a purge).
+        if (evt.EventType is EventTypes.ArticleCreate or EventTypes.ArticleUpdate && evt.ArticleId is { } written)
+            await mediaRepo.AttachAwaitingAsync(written);
 
         // Record event AFTER successful apply. INSERT OR IGNORE handles the
         // TOCTOU race: if another process already inserted this event (concurrent apply),

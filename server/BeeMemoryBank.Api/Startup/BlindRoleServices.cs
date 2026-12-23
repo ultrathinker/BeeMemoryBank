@@ -104,13 +104,26 @@ public static partial class BlindRoleServices
                 sp.GetService<ISyncProtocolPolicy>(),
                 sp.GetService<IVaultGate>())
             {
-                // The tombstones of removed people (release 2.12.0, plan R1): a restored database closes every account they name before the
-                // restore is reported (a full node only; a blind host registers no enforcer).
+                // What lives beside the database follows a restore (chat.db), and the tombstones of removed people (release 2.12.0, plan R1) close
+                // every account they name before the restore is reported (a full node only; a blind host registers neither).
                 AfterRestoreAsync = async () =>
                 {
                     using var scope = sp.CreateScope();
+                    var followed = false;
+                    try
+                    {
+                        var nodeId = (await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync())?.NodeId;
+                        followed = await DatabaseReplaced.RunHooksAsync(dataPath, nodeId, scope.ServiceProvider.GetServices<IDatabaseReplacedHook>(),
+                            sp.GetRequiredService<ILogger<SnapshotService>>());
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // Reported below. The mark stays, and the removals are applied whatever became of the hooks.
+                        sp.GetRequiredService<ILogger<SnapshotService>>().LogError("The steps that follow a replaced database could not run ({Failure}).", ex.GetType().Name);
+                    }
                     if (scope.ServiceProvider.GetService<BeeMemoryBank.Core.Interfaces.IRemovedPersonEnforcer>() is { } enforcer)
                         await enforcer.EnforceAsync();
+                    if (!followed) throw new InvalidOperationException("A step that follows a replaced database failed.");
                 },
             });
     }

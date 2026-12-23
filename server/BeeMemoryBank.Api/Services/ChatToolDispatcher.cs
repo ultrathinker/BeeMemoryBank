@@ -1,6 +1,5 @@
 ﻿using System.Diagnostics;
 using System.Text.Json;
-using System.Text.Encodings.Web;
 using BeeMemoryBank.Api.Helpers;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Services;
@@ -11,16 +10,14 @@ namespace BeeMemoryBank.Api.Services;
 /// <summary>
 /// Curated, deny-by-default READ-ONLY tool surface for the native AI chat.
 ///
-/// <para>Each tool calls the SAME scope-checked Core service methods the REST endpoints and the
-/// MCP read tools use (<see cref="SearchService"/>, <see cref="ArticleService"/>,
-/// <see cref="ConceptTagService"/>, <see cref="FolderAccessService"/>), running under the
-/// request's ambient <c>CallerScope</c> (set by <c>CallerScopeMiddleware</c>). The repos filter
-/// reads automatically by that scope, so the AI can only ever see what the calling user can see —
-/// this is also the prompt-injection backstop.</para>
+/// <para>The body of each tool that MCP has too is one class of <c>BeeMemoryBank.Api.Tools</c>, running under the request's ambient
+/// <c>CallerScope</c> (set by <c>CallerScopeMiddleware</c>). The repos filter reads automatically by that scope, so the AI can only
+/// ever see what the calling user can see — this is also the prompt-injection backstop. Here: the arguments, the confirm gate, the
+/// audit tag and how an answer is worded and bounded (<see cref="ChatToolAnswers"/>).</para>
 ///
 /// <para><b>CRITICAL ACL gate:</b> <c>bee_get_article</c>'s content branch runs through
-/// <see cref="BeeMemoryBank.Api.Helpers.ArticleContentPolicy"/> — the SAME shared gate
-/// <c>BeeReadTools.GetArticle</c> (MCP) uses — which mirrors the <c>ArticleEndpoints</c>
+/// <see cref="BeeMemoryBank.Api.Helpers.ArticleContentPolicy"/> (in <c>ArticleReadTool</c>, shared with MCP), which mirrors the
+/// <c>ArticleEndpoints</c>
 /// <c>/{id}/content</c> handler exactly: <see cref="ArticleService.GetMetadataAsync"/>
 /// (scope-filtered, null if denied) → <see cref="FolderAccessService.IsAccessDenied"/> on the
 /// metadata's TreePath → only then <see cref="ArticleService.GetContentAsync"/>. Calling
@@ -46,19 +43,16 @@ public sealed partial class ChatToolDispatcher(
     ArticleService articleService,
     SearchService searchService,
     HybridSearchService hybridSearchService,
-    IFolderRepository folderRepo,
-    ConceptTagService conceptTagService,
+    TreeService treeService,
+    IConceptTagRepository conceptTags,
     FolderAccessService folderAccess,
     SessionService session,
     ChatAttachmentRepository attachRepo,
     MediaService mediaService,
-    McpToolRegistry mcpToolRegistry)
+    McpToolRegistry mcpToolRegistry,
+    IArticleVersionRepository versionRepo)
 {
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        WriteIndented = false,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
+    private static readonly JsonSerializerOptions JsonOpts = ChatToolLimits.Json;
 
     /// <summary>The tool definitions declared to the model (deny-by-default: only these are exposed).</summary>
     public static IReadOnlyList<Models.ChatToolDefinition> ToolDefinitions { get; } = BuildToolDefinitions();
@@ -250,7 +244,7 @@ public sealed partial class ChatToolDispatcher(
                 "bee_get_article" => await GetArticleAsync(args, ctx),
                 "bee_search_content" => await SearchContentAsync(args),
                 "bee_save_article" => await SaveArticleAsync(args),
-                "bee_update_article" => await UpdateArticleAsync(args),
+                "bee_update_article" => await UpdateArticleAsync(args, ctx),
                 "bee_append_to_article" => await AppendToArticleAsync(args),
                 "bee_replace_in_article" => await ReplaceInArticleAsync(args),
                 "bee_delete_article" => await DeleteArticleAsync(args),

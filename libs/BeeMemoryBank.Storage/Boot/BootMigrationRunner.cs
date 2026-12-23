@@ -76,7 +76,7 @@ public sealed class BootMigrationRunner(BootStoreConnectionFactory factory)
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .ToList();
 
-            using var transaction = connection.BeginTransaction();
+            using var transaction = connection.BeginWriteTransaction();
             try
             {
                 foreach (var statement in statements)

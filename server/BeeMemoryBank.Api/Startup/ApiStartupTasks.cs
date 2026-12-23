@@ -40,6 +40,13 @@ public static class ApiStartupTasks
         var readyFilePath = Environment.GetEnvironmentVariable("BMB_READY_FILE");
         if (!string.IsNullOrEmpty(readyFilePath))
         {
+            // The work below (migrations, the open of a database) can take longer than the parent waits for a ready file: it is told
+            // that the start goes on. The sign ends when the ready file is there, or when the process gives up.
+            // A copy of the database before an update can take longer than any fixed limit: while it grows, the start moves on.
+            var copier = app.Services.GetService<BeeMemoryBank.Vault.Upgrade.PreUpdateCopy>();
+            Func<long>? copied = copier is null ? null : copier.BytesBeingCopied;
+            var starting = BeeMemoryBank.Hosting.StartupHeartbeat.Start(readyFilePath, copied);
+            app.Lifetime.ApplicationStopping.Register(starting.Dispose);
             app.Lifetime.ApplicationStarted.Register(() =>
             {
                 var readyInfo = new BeeMemoryBank.Hosting.ReadyFileInfo(
@@ -50,6 +57,7 @@ public static class ApiStartupTasks
                     StartupTimeUtc: DateTime.UtcNow
                 );
                 BeeMemoryBank.Hosting.ReadyFileManager.Write(readyFilePath, readyInfo);
+                starting.Dispose();
             });
         }
 
@@ -64,6 +72,13 @@ public static class ApiStartupTasks
         var services = app.Services;
         var isBlind = services.GetRequiredService<INodeRole>().IsBlind;
         var gate = services.GetService<IVaultGate>();
+
+        // Start precomputing the unknown-user dummy password hash as early as possible, in parallel
+        // with startup tasks (migrations, bootstrap, sweeps). Does not read the vault, never delays
+        // readiness, and ignores a saturated KDF gate; logins arriving before it finishes burn one
+        // derivation directly on DummySalt without waiting.
+        if (!isBlind)
+            _ = Task.Run(UserService.WarmUpDummyPasswordHash);
 
         // A blind seed's cutover interrupted by a crash is finished or rolled back before anything opens the database.
         if (isBlind)

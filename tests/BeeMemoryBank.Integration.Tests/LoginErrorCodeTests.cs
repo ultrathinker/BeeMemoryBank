@@ -87,4 +87,33 @@ public class LoginErrorCodeTests : IAsyncLifetime
         if (body.TryGetProperty("code", out var code))
             code.ValueKind.Should().Be(JsonValueKind.Null);
     }
+
+    [Fact]
+    public async Task Startup_WarmsUpDummyPasswordHash_InBackground()
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!UserService.IsDummyPasswordHashReady && DateTime.UtcNow < deadline)
+            await Task.Delay(25);
+
+        UserService.IsDummyPasswordHashReady.Should().BeTrue(
+            "ApiStartupTasks must precompute the dummy Argon2id hash so the steady-state missing-user login uses VerifyPassword directly");
+    }
+
+    [Fact]
+    public void ApiStartupTasks_StartsDummyPasswordHashWarmUp_BeforeStartupWork()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BeeMemoryBank.slnx")))
+            dir = dir.Parent;
+        dir.Should().NotBeNull();
+
+        var source = File.ReadAllText(Path.Combine(dir!.FullName, "server", "BeeMemoryBank.Api", "Startup", "ApiStartupTasks.cs"));
+        var warmUp = source.IndexOf("Task.Run(UserService.WarmUpDummyPasswordHash)", StringComparison.Ordinal);
+        var sealedStart = source.IndexOf("await RunSealedPreOpenAsync(", StringComparison.Ordinal);
+        var plainStart = source.IndexOf("await RunPlainStartAsync(", StringComparison.Ordinal);
+
+        warmUp.Should().BeGreaterThan(0, "startup must kick off dummy-hash warm-up in the background");
+        warmUp.Should().BeLessThan(sealedStart, "warm-up must start before sealed pre-open work");
+        warmUp.Should().BeLessThan(plainStart, "warm-up must start before plain startup work");
+    }
 }

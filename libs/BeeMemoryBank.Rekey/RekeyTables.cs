@@ -34,16 +34,18 @@ public static class RekeyTables
         (TableFate.Cleared,
         [
             "tbl_article_chunk_embedding", "tbl_search_index_manifest", "tbl_search_segment_tombstone",
-            "tbl_search_index_key", "tbl_projection_matrix",
+            "tbl_search_index_key", "tbl_projection_matrix", "tbl_search_state",
         ]),
         // KeyMaterialStep (L): recovery boxes, links and their bookkeeping.
         // EventLogResetStep (L): the event log, quarantine, and what is positioned in the old log (sync positions,
         // restore replay state, state anchors).
         (TableFate.Cleared,
         [
-            "tbl_recovery_box", "tbl_recovery_box_check", "tbl_recovery_box_pending_retire", "tbl_dek_retired_link",
+            "tbl_recovery_box", "tbl_recovery_box_check", "tbl_recovery_box_pending_retire", "tbl_recovery_box_covered", "tbl_dek_retired_link",
             "tbl_event", "tbl_sync_quarantine", "tbl_sync_position", "tbl_sync_push_position",
             "tbl_restore_event_state", "tbl_restore_replay_shield", "tbl_state_anchor",
+            // Migration 058: ids of events whose effect is here, and links still waiting. Both are about the old network's log.
+            "tbl_sync_covered_event", "tbl_media_waiting_link",
             // A blind host's adopted baseline and its blob list (migration 039, step-a-spec 9.1): positioned in the old log
             // (local_cut). A full node holds none; cleared with the log all the same.
             "tbl_baseline", "tbl_baseline_blob",
@@ -76,9 +78,13 @@ public static class RekeyTables
             "tbl_folder", "tbl_article", "tbl_concept_tag", "tbl_article_concept_tag", "tbl_concept_tag_edge",
             "tbl_tombstone",
             "tbl_user", "tbl_role", "tbl_role_folder_acl_entry", "tbl_folder_acl_entry",
+            // Rules kept by path after their folder was deleted for good (migration 053): paths, not secrets sealed under the DEK.
+            "tbl_folder_acl_path", "tbl_role_folder_acl_path",
             // The removal of a superadmin (migration 051): closed processes and their per-node waits (a re-key is refused while one is open), and the
             // tombstones of removed people, which must outlive every key change.
             "tbl_offboarding", "tbl_offboarding_node", "tbl_removed_person",
+            // What an administrator confirmed about the shared servers of a removal (migration 057): a fingerprint and a name, no secret.
+            "tbl_removal_check",
             "tbl_favorite", "tbl_remote_api_token", "tbl_remote_subscription",
             "tbl_audit_log", "tbl_hard_delete_audit", "tbl_compaction_log",
             "tbl_whitelist", "tbl_blind_state", "tbl_blind_restore_code",

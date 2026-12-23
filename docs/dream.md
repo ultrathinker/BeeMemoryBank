@@ -55,8 +55,12 @@ and from the numbers in the code and the settings, so it cannot drift from what 
 
 A nightly run stops after the first two tiers of the pairs phase; a manual run works through
 everything and can
-be continued by the next manual run — what was already examined is remembered, so it is not paid for
-twice. When a run finishes, it records what ended it: the candidates ran out (`completed`), the
+be continued by the next manual run — what was already examined successfully with the same model is
+remembered, so it is not paid for twice. A failed examination is not recorded as examined (it is
+tried again on a later run, not repeated within the same run), and switching to another model
+re-examines candidates. If the advice limit is reached midway through a single model candidate's
+drafts, the remaining already-paid-for drafts of that candidate are still saved and the candidate is
+recorded as examined before the run ends `advice_limit`. When a run finishes, it records what ended it: the candidates ran out (`completed`), the
 advice limit, the time limit or the model budget was reached (`advice_limit`, `time_limit`,
 `budget_limit`), it was stopped (`stopped`), the vault was locked mid-run (`locked`), a heavy
 operation began (`heavy_operation`), the model provider kept failing (`provider_error`), the process
@@ -138,7 +142,8 @@ Nothing, until you press a button. Every card carries the buttons its advice all
 
 - **Apply** makes the change right away, in your own session, through the ordinary services:
   - `move_article` — `ArticleService.MoveAsync` (the note keeps its id; links that go by path do not
-    follow, and the new folder's access rules apply — the confirmation dialog says both);
+    follow, and the confirmation dialog lists which active people and roles start or stop seeing the
+    note, computed with the same rules as `FolderAccessService`);
   - `move_articles` — create the target folder if needed, then move each note; a note that changed
     since the advice stays where it is and is listed, the others still move;
   - before either move, the target and the folder each note is in now are checked against the tree
@@ -242,7 +247,7 @@ vault database and its schema number are not touched, and blind nodes have none 
 | `dream_advice` | one row per advice; **the payload is sealed**: titles, paths, tag names, the explanation, quotes, the fingerprint | yes, under the chat key |
 | `dream_rule` | dismiss rules (what they suppress, the reason in your words) | yes |
 | `dream_run_event` | the detailed journal of a run (phases, candidates, calls, skips, errors) | yes, kept **7 days**, never note text |
-| `dream_examined` | "already examined, do not pay twice": a hash of the task and the note ids, a hash of the content it covered, the verdict | no (hashes of ids only, nothing secret) |
+| `dream_examined` | "already examined, do not pay twice": a hash of the task and the note ids, a hash of the content it covered, `prompt_version`, `model_id`, the verdict | no (hashes of ids, prompt version, model id and verdict only, nothing secret) |
 
 Sealed means sealed with the chat's row scheme under the **chat key** — the same key the chat
 transcripts use (see [encryption.md](encryption.md), "Node data keys and chat.db"). On an unencrypted

@@ -59,7 +59,7 @@ public static class CliSealed
     public static string? ResolvePassword() =>
         PasswordInput.Resolve(_passwordOnCommandLine, _passwordFromStdin, "Master password: ", Stdin, StdinIsRedirected(), Error);
 
-    public static bool IsSealed(string dataPath) => VaultStoreFiles.DetectMode(dataPath) == VaultStoreMode.Sealed;
+    public static bool IsSealed(string dataPath) => VaultStoreFiles.Diagnose(dataPath).Mode == VaultStoreMode.Sealed;
 
     /// <summary>
     /// The sealed half of the command line's container: the boot store and its pieces, the gate over the vault file, and the unlock material.

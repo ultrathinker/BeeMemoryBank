@@ -36,6 +36,20 @@ public static class SessionEndpoints
         }
     }
 
+    /// <summary>
+    /// The database is being opened by somebody else's sign-in. That is over in a moment as a rule and is waited for; after an update, with
+    /// the copy and the migrations, it can take long, and then the caller is told (no attempt is used up).
+    /// </summary>
+    private static async Task WaitForAnotherOpeningAsync(SessionService session)
+    {
+        for (var tenth = 0; session.IsBeingOpenedByAnUnlock; tenth++)
+        {
+            if (tenth == 50)
+                throw new VaultBusyException("The node is still opening its database (after an update this takes a while). Sign in again in a minute.");
+            await Task.Delay(100);
+        }
+    }
+
     public static void MapSessionEndpoints(this WebApplication app)
     {
         // Clear any cached protected-article passphrases the instant the vault
@@ -81,6 +95,10 @@ public static class SessionEndpoints
             if (gate is { IsSealed: true, IsUsable: false })
             {
                 if (gate.IsHeld) return BusyAnswer();
+                await WaitForAnotherOpeningAsync(session);
+            }
+            if (gate is { IsSealed: true, IsUsable: false })
+            {
                 var openResult = await session.OpenSessionForLoginAsync(req.Password);
                 if (!openResult.Unlocked) return SealedLoginRefusal();
                 openedByThisLogin = true;

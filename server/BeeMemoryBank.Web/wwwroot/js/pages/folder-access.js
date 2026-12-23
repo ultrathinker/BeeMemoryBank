@@ -28,6 +28,8 @@ window.folderAccess = (function () {
     var inheritedRoleName = null; // role whose rules also apply, when the subject is a user
     var selectedFolderId = null;
     var searchTimer = null;
+    var access = null;            // what /access answered for the subject
+    var ownRows = [];             // the subject's own rules as they were listed (the inherited ones cannot be removed here)
 
     function getSearchInput() { return document.getElementById('restriction-folder-search'); }
     function getDropdown() { return document.getElementById('restriction-folder-dropdown'); }
@@ -56,6 +58,8 @@ window.folderAccess = (function () {
         var managedNote = document.getElementById('restriction-managed-note');
         if (managedNote) managedNote.style.display = readOnlySubject ? '' : 'none';
 
+        access = null;
+        showAccess();
         selectedFolderId = null;
         var searchInput = getSearchInput();
         if (searchInput) searchInput.value = '';
@@ -73,14 +77,75 @@ window.folderAccess = (function () {
         if (dlg) dlg.show();
     }
 
+    // The subject sees only what Allow rules list: the role says so, or the account itself does.
+    function isListed() {
+        return !!access && (access.accessMode === 'listed' || access.roleAccessMode === 'listed');
+    }
+
+    function accessText() {
+        if (!access) return '';
+        if (access.seesNothing) return 'Sees nothing: limited to the listed folders, and none is listed.';
+        if (isListed()) return 'Sees only the listed folders.';
+        return 'Sees the whole vault, except denied folders.';
+    }
+
+    // The explicit choice: open the whole vault, or limit to the listed folders. It is about the subject itself; a user's role has its own.
+    function showAccess() {
+        var box = document.getElementById('restriction-access');
+        if (!box) return;
+        box.style.display = access ? 'flex' : 'none';
+        if (!access) return;
+        var text = document.getElementById('restriction-access-text');
+        var note = subjectType === 'user' && access.roleAccessMode === 'listed' ? ' The role limits this account too: see the Roles page.' : '';
+        if (text) text.textContent = accessText() + note;
+        var button = document.getElementById('btn-restriction-access');
+        if (button) button.textContent = access.accessMode === 'listed' ? 'Open the whole vault...' : 'Limit to listed folders...';
+    }
+
+    async function changeAccess() {
+        if (!access) return;
+        var open = access.accessMode === 'listed';
+        var message = open
+            ? 'Open the whole vault? All Allow rules of this ' + subjectType + ', the read-only ones too, are removed. Deny rules stay.' +
+              (subjectType === 'user' && access.roleAccessMode === 'listed' ? ' The role still limits this account.' : '')
+            : 'Limit this ' + subjectType + ' to the listed folders? Without an Allow rule nothing will be visible.';
+        if (!confirm(message)) return;
+        hideDlgError('restriction-error');
+        await bmbBusy.run(document.getElementById('btn-restriction-access'), function () {
+            return bmbBusy.request(basePath() + '/access', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ accessMode: open ? 'all' : 'listed' })
+            }).then(function () { changed(); });
+        }, { quiet: true, error: function (err) { showDlgError('restriction-error', err.message); } });
+    }
+
+    // Removing the last Allow rule of a limited subject leaves it with nothing: say so before it happens. Only the subject's own rules go.
+    function removalIsFine(folderId) {
+        var taken = ownRows.filter(function (r) { return r.folderId === folderId && r.effect === 'allow' && r.folderState === 'live'; }).length;
+        if (!taken || !isListed() || access.allowRules > taken) return true;
+        return confirm('This is the last Allow rule. After removing it, this ' + subjectType + ' will see nothing. Continue?');
+    }
+
     function renderRow(r, editable) {
         var effectLabel = r.effect === 'allow' ? 'Allow' : 'Deny';
         var roBadge = (r.effect === 'allow' && r.isReadOnly)
             ? ' <sl-badge variant="warning" pill style="margin-left:4px;" title="Read-only"><sl-icon slot="prefix" name="lock-fill"></sl-icon>RO</sl-badge>'
             : '';
+        var stateBadge = '';
+        if (r.folderState === 'deleted') {
+            stateBadge = ' <sl-badge variant="neutral" pill style="margin-left:4px;" title="An Allow of a deleted folder grants nothing">folder deleted</sl-badge>';
+        } else if (r.folderState === 'kept') {
+            stateBadge = ' <sl-badge variant="neutral" pill style="margin-left:4px;" title="The folder was deleted for good; this rule stays with its path">kept for this path</sl-badge>';
+        }
         var actions = '';
+        if (editable && r.confirmFolderId) {
+            actions += '<sl-button size="small" variant="warning" outline class="acl-confirm" data-folder="' + escapeHtml(r.confirmFolderId) +
+                '" data-ro="' + (r.isReadOnly ? 'true' : 'false') + '" title="A folder was made again at this path: confirm that this Allow applies to it">Confirm for the new folder</sl-button>';
+        }
         if (editable) {
-            if (r.effect === 'allow') {
+            // Read-only is switched on a rule of a folder that is there: one of a deleted folder is only a restriction, to keep or remove.
+            if (r.effect === 'allow' && r.folderState === 'live') {
                 actions += '<sl-icon-button name="lock' + (r.isReadOnly ? '-fill' : '') + '" label="Toggle read-only"' +
                     ' data-folder="' + escapeHtml(r.folderId) + '" data-ro="' + (r.isReadOnly ? 'false' : 'true') +
                     '" class="acl-toggle-ro"></sl-icon-button>';
@@ -91,7 +156,7 @@ window.folderAccess = (function () {
         }
         return '<div class="' + (editable ? '' : 'acl-inherited') + '" style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--sl-color-neutral-200);">' +
             '<span><sl-icon name="folder2"></sl-icon> ' + escapeHtml(r.folderPath) +
-            ' <sl-badge variant="' + (r.effect === 'allow' ? 'success' : 'danger') + '" pill style="margin-left:8px;">' + effectLabel + '</sl-badge>' + roBadge + '</span>' +
+            ' <sl-badge variant="' + (r.effect === 'allow' ? 'success' : 'danger') + '" pill style="margin-left:8px;">' + effectLabel + '</sl-badge>' + roBadge + stateBadge + '</span>' +
             '<span>' + actions + '</span></div>';
     }
 
@@ -100,6 +165,8 @@ window.folderAccess = (function () {
         if (!container) return;
         try {
             var own = await fetch(basePath()).then(function (r) { return r.ok ? r.json() : []; });
+            access = await fetch(basePath() + '/access').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+            showAccess();
             var inherited = [];
             if (inheritedRoleName) {
                 inherited = await fetch('/api-proxy/restrictions/role/' + encodeURIComponent(inheritedRoleName))
@@ -107,8 +174,9 @@ window.folderAccess = (function () {
                     .catch(function () { return []; });
             }
 
-            if ((!own || own.length === 0) && inherited.length === 0) {
-                container.innerHTML = '<div style="color:var(--sl-color-neutral-500);font-size:0.9rem;">No access rules — sees everything</div>';
+            ownRows = own || [];
+            if (ownRows.length === 0 && inherited.length === 0) {
+                container.innerHTML = '<div style="color:var(--sl-color-neutral-500);font-size:0.9rem;">No access rules</div>';
                 return;
             }
 
@@ -205,9 +273,13 @@ window.folderAccess = (function () {
             }
             var effect = (document.getElementById('restriction-effect') || {}).value || 'deny';
             var isReadOnly = effect === 'allow' && (document.getElementById('restriction-readonly') || {}).checked;
+            var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
             await bmbBusy.request(basePath(), {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'RequestVerificationToken': tokenInput ? tokenInput.value : ''
+                },
                 body: JSON.stringify({ folderId: folderId, effect: effect, isReadOnly: isReadOnly })
             });
             selectedFolderId = null;
@@ -272,17 +344,37 @@ window.folderAccess = (function () {
             list.addEventListener('click', async function (e) {
                 var removeBtn = e.target.closest('.acl-remove');
                 if (removeBtn) {
+                    var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
+                    if (!removalIsFine(removeBtn.dataset.folder)) return;
                     await bmbBusy.run(removeBtn, function () {
-                        return bmbBusy.request(basePath() + '/' + removeBtn.dataset.folder, { method: 'DELETE' }).then(function () { changed(); });
+                        return bmbBusy.request(basePath() + '/' + removeBtn.dataset.folder, {
+                            method: 'DELETE',
+                            headers: { 'RequestVerificationToken': tokenInput ? tokenInput.value : '' }
+                        }).then(function () { changed(); });
+                    }, { quiet: true, error: function (err) { showDlgError('restriction-error', err.message); } });
+                    return;
+                }
+                var confirmBtn = e.target.closest('.acl-confirm');
+                if (confirmBtn) {
+                    await bmbBusy.run(confirmBtn, function () {
+                        return bmbBusy.request(basePath(), {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ folderId: confirmBtn.dataset.folder, effect: 'allow', isReadOnly: confirmBtn.dataset.ro === 'true' })
+                        }).then(function () { changed(); });
                     }, { quiet: true, error: function (err) { showDlgError('restriction-error', err.message); } });
                     return;
                 }
                 var roBtn = e.target.closest('.acl-toggle-ro');
                 if (roBtn) {
+                    var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
                     await bmbBusy.run(roBtn, function () {
                         return bmbBusy.request(basePath() + '/' + roBtn.dataset.folder, {
                             method: 'PATCH',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'RequestVerificationToken': tokenInput ? tokenInput.value : ''
+                            },
                             body: JSON.stringify({ isReadOnly: roBtn.dataset.ro === 'true' })
                         }).then(function () { changed(); });
                     }, { quiet: true, error: function (err) { showDlgError('restriction-error', err.message); } });
@@ -302,6 +394,12 @@ window.folderAccess = (function () {
                     if (roEl) roEl.checked = false;
                 }
             });
+        }
+
+        var accessBtn = document.getElementById('btn-restriction-access');
+        if (accessBtn && !accessBtn._faBound) {
+            accessBtn._faBound = true;
+            accessBtn.addEventListener('click', changeAccess);
         }
 
         if (addBtn && !addBtn._faBound) {

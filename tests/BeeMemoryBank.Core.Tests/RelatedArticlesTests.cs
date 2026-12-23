@@ -405,4 +405,33 @@ public class RelatedArticlesTests : TestFixture
         // A filtered list keeps its alphabetical order.
         (await _repo.ListAsync("o", 50)).Select(t => t.Name).Should().Equal("alpha-solo", "solo", "trio", "zeta-trio");
     }
+
+    [Fact]
+    public async Task AJustProtectedArticle_IsNeitherAMeaningNeighbourNorHasMeaningNeighbours_BeforeWorkerRuns()
+    {
+        await InitService.InitializeAsync("admin", "TestNode", "password");
+        await Session.UnlockAsync("password");
+
+        var basis = RandomVector();
+        var subject = await AddAsync("Subject", vector: basis);
+        var secret = await ArticleService.CreateAsync("Secret", "/", [], "private body");
+        var secretBytes = MemoryMarshal.AsBytes(Around(basis, 0.05).AsSpan()).ToArray();
+        using (var conn = Factory.CreateConnection())
+        {
+            await conn.ExecuteAsync(
+                "UPDATE tbl_article SET embedding_projection = @secretBytes WHERE id = @id",
+                new { id = secret.Id, secretBytes });
+        }
+        await AddFillersAsync(60);
+
+        // Warm the vector cache BEFORE protecting the article.
+        VectorCache.Invalidate();
+        (await _repo.GetRelatedArticlesAsync(subject)).Select(r => r.Id).Should().Contain(secret.Id);
+
+        // Protect the article without running the embedding worker.
+        await ArticleService.ProtectAsync(secret.Id, "passphrase-1", null);
+
+        (await _repo.GetRelatedArticlesAsync(subject)).Select(r => r.Id).Should().NotContain(secret.Id);
+        (await _repo.GetRelatedArticlesAsync(secret.Id)).Should().BeEmpty();
+    }
 }

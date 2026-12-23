@@ -375,10 +375,10 @@ public class BlindStartupTests
     /// <summary>
     /// The process died after the repair committed the delete and before it
     /// scrubbed the file. The row is gone, its bytes are not; the marker written with the delete makes
-    /// the next start scrub anyway.
+    /// the node scrub anyway: not while it starts (a rebuild can take long), but from its first sync cycles.
     /// </summary>
     [Fact]
-    public async Task AScrubThatDidNotRun_IsRunAtTheNextStart()
+    public async Task AScrubThatDidNotRun_IsRunByTheNodeAfterTheNextStart()
     {
         using var blind = new BlindNodeFactory();
         var key = new FileNodeKey(Path.Combine(blind.DataPath, FileNodeKey.FileName));
@@ -405,14 +405,20 @@ public class BlindStartupTests
         ReadShared(Path.Combine(blind.DataPath, "beememorybank.db")).AsSpan().IndexOf(sentinel)
             .Should().BeGreaterThan(-1, "precondition: the removed row's bytes are still in the file");
 
-        _ = blind.Services;
+        using var check = blind.Services.GetRequiredService<DbConnectionFactory>().CreateConnection();
+        var trigger = blind.Services.GetRequiredService<ISyncTrigger>();
+        long Pending() => check.ExecuteScalar<long>(
+            "SELECT COUNT(*) FROM tbl_blind_state WHERE key = @k", new { k = StoredEventRepair.CleanupPendingKey });
+        for (var wait = 0; wait < 60 && Pending() > 0; wait++)
+        {
+            trigger.Signal();
+            await Task.Delay(500);
+        }
         var onDisk = new[] { "beememorybank.db", "beememorybank.db-wal" }
             .Select(f => Path.Combine(blind.DataPath, f)).Where(File.Exists).Select(ReadShared).ToList();
-        using var check = blind.Services.GetRequiredService<DbConnectionFactory>().CreateConnection();
 
+        Pending().Should().Be(0, "cleared only after the scrub");
         onDisk.Select(bytes => bytes.AsSpan().IndexOf(sentinel)).Should().OnlyContain(at => at < 0);
-        (await check.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM tbl_blind_state WHERE key = @k",
-            new { k = StoredEventRepair.CleanupPendingKey })).Should().Be(0, "cleared only after the scrub");
     }
 
     /// <summary>

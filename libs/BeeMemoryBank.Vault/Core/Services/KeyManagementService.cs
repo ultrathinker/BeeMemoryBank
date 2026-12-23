@@ -1,6 +1,7 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Vault.Sealed;
 using BeeMemoryBank.Vault.SharedDoors;
 using System.Security.Cryptography;
@@ -130,7 +131,7 @@ public class KeyManagementService(
             // contract — see its doc comment) so both writes commit or roll back together.
             int newSlotId;
             using (var conn = connFactory.CreateConnection())
-            using (var tx = conn.BeginTransaction())
+            using (var tx = conn.BeginWriteTransaction())
             {
                 try
                 {

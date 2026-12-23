@@ -34,6 +34,9 @@ public sealed class BmbWebHostFactory : WebApplicationFactory<BmbWebProgram>
     private HttpMessageHandler? _outboundHandler;
     private readonly Dictionary<string, string> _settings = [];
 
+    /// <summary>Optional test service overrides, applied when the host is first built.</summary>
+    public Action<IServiceCollection>? TestServices { get; init; }
+
     /// <summary>A host setting (what an environment variable is to a real node), applied when the host is first built.</summary>
     public void WithSetting(string key, string value) => _settings[key] = value;
 
@@ -65,6 +68,9 @@ public sealed class BmbWebHostFactory : WebApplicationFactory<BmbWebProgram>
                 services.ConfigureAll<HttpClientFactoryOptions>(o =>
                     o.HttpMessageHandlerBuilderActions.Add(b => b.PrimaryHandler = handler)));
         }
+
+        if (TestServices is { } configure)
+            builder.ConfigureTestServices(configure);
     }
 
     // Unlike BmbWebApplicationFactory, the temp directory is NOT deleted on dispose — test

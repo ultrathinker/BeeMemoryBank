@@ -76,77 +76,69 @@ public sealed partial class BlindSeedService
             throw new BlindSeedRejectedException(BlindSeedRefusal.FirstSeedNeedsFullPackage);
         await CheckSchemaV2Async(package.Directory, sp);
 
-        using (await EventWriteGate.Instance.QuiesceAsync(ct))
+        using (await EnterExclusiveAsync(ct))
         {
             // Every write below (imports, adoption, the deltas through the applier) is this flow's; sync applies wait.
             using var ownerFlow = EventWriteGate.EnterOwnerFlow();
-            await HeavyOperationLock.Instance.WaitAsync();
-            try
+            // The baseline files switch and the first adoption rebuilds the database: no backup may read them meanwhile.
+            using var exclusive = await jobs.TryBeginExclusiveAsync(_cutoverDrainWait)
+                ?? throw new BlindSeedRejectedException(BlindSeedRefusal.DrainTimeout);
+            // Order matters: everything that can be refused is decided before this node's live tables change,
+            // and the serving node's position - the record "everything up to here is stored" - moves last. The blobs come
+            // first because the baseline's adoption needs them here; they are content-addressed and checked against
+            // their names, and a surplus from a refused package is swept after the grace period (9.6). The reader has
+            // validated the package's content, rows of control.db included (ControlDbValidator); what only this node can tell
+            // - a control database its schema cannot import, the grant time a first seed would have to take - is tried first
+            // (the import rolled back, the grant time computed), so no deterministic failure is left for after the adoption.
+            if (manifest.Kind == BlindPackageKinds.Full)
             {
-                // The baseline files switch and the first adoption rebuilds the database: no backup may read them meanwhile.
-                using var exclusive = await jobs.TryBeginExclusiveAsync(_cutoverDrainWait)
-                    ?? throw new BlindSeedRejectedException(BlindSeedRefusal.DrainTimeout);
-                // Order matters: everything that can be refused is decided before this node's live tables change,
-                // and the serving node's position - the record "everything up to here is stored" - moves last. The blobs come
-                // first because the baseline's adoption needs them here; they are content-addressed and checked against
-                // their names, and a surplus from a refused package is swept after the grace period (9.6). The reader has
-                // validated the package's content, rows of control.db included (ControlDbValidator); what only this node can tell
-                // - a control database its schema cannot import, the grant time a first seed would have to take - is tried first
-                // (the import rolled back, the grant time computed), so no deterministic failure is left for after the adoption.
-                if (manifest.Kind == BlindPackageKinds.Full)
-                {
-                    try
-                    {
-                        ImportControlTables(sp.GetRequiredService<DbConnectionFactory>(), package.ControlDbPath!, commit: false);
-                    }
-                    catch (Exception ex) when (ex is InvalidOperationException or SqliteException)
-                    {
-                        throw new BlindSeedRejectedException(BlindSeedRefusal.ControlDatabaseInvalid, ex);
-                    }
-                    if (upload.Authority is BlindSeedAuthority.PairingSecret)
-                        await PreflightGrantTimeAsync(package, sp.GetRequiredService<IDbConnectionFactory>());
-                    await ImportBlobsAsync(package, sp);
-                }
-
-                // The position of THIS node's log the baseline covers: how far its producer pulled from it (9.2).
-                var localCut = package.Baseline.Manifest.PullPositionOf(self.NodeId);
-                AdoptResult adopted;
                 try
                 {
-                    adopted = await sp.GetRequiredService<IBaselineStore>().AdoptAsync(package.Baseline, localCut, producerAuthorized: true, ct);
+                    ImportControlTables(sp.GetRequiredService<DbConnectionFactory>(), package.ControlDbPath!, commit: false);
                 }
-                catch (Exception ex) when (ex is IOException or SqliteException)
+                catch (Exception ex) when (ex is InvalidOperationException or SqliteException)
                 {
-                    // The baseline is current, but the purge of the earlier readable content did not finish; the next adoption
-                    // (this baseline again is enough) and the log trimmer finish it, and the status says so until then.
-                    logger.LogError(ex, "Blind seed {SeedId}: the baseline was adopted but the purge of the earlier content did not finish", manifest.SeedId);
-                    throw new BlindSeedRejectedException(BlindSeedRefusal.BaselineCleanupIncomplete, ex);
+                    throw new BlindSeedRejectedException(BlindSeedRefusal.ControlDatabaseInvalid, ex);
                 }
-                if (adopted.Outcome == AdoptOutcome.Refused)
-                {
-                    // The check that refused it is this node's own sentence (BaselineStore): for the operator's log, not for the sender.
-                    logger.LogInformation("Blind seed {SeedId}: the baseline was refused: {Reason}", manifest.SeedId, adopted.Reason);
-                    throw new BlindSeedRejectedException(BlindSeedRefusal.BaselineRefused);
-                }
-
-                if (manifest.Kind == BlindPackageKinds.Full)
-                {
-                    await ImportFullAsync(package, self, upload.Authority, sp);
-                    await StoreDeltasAsync(package, servingNode, sp, ct);
-                    await AdvancePositionsAsync(package, self, sp);
-                }
-
-                // A format-2 adoption answers the reseed request (the activation's, or a restore's).
-                using (var conn = sp.GetRequiredService<IDbConnectionFactory>().CreateConnection())
-                    await conn.ExecuteAsync("DELETE FROM tbl_blind_state WHERE key = 'reseed_needed'");
-                logger.LogInformation(
-                    "Blind seed {SeedId} (format 2, {Kind}) from {Producer} applied: baseline {BaselineId} {Outcome}, local cut {Cut}, {Deltas} deltas",
-                    manifest.SeedId, manifest.Kind, manifest.ProducerNodeId, manifest.BaselineId, adopted.Outcome, localCut, manifest.DeltaCount);
+                if (upload.Authority is BlindSeedAuthority.PairingSecret)
+                    await PreflightGrantTimeAsync(package, sp.GetRequiredService<IDbConnectionFactory>());
+                await ImportBlobsAsync(package, sp);
             }
-            finally
+
+            // The position of THIS node's log the baseline covers: how far its producer pulled from it (9.2).
+            var localCut = package.Baseline.Manifest.PullPositionOf(self.NodeId);
+            AdoptResult adopted;
+            try
             {
-                HeavyOperationLock.Instance.Release();
+                adopted = await sp.GetRequiredService<IBaselineStore>().AdoptAsync(package.Baseline, localCut, producerAuthorized: true, ct);
             }
+            catch (Exception ex) when (ex is IOException or SqliteException)
+            {
+                // The baseline is current, but the purge of the earlier readable content did not finish; the next adoption
+                // (this baseline again is enough) and the log trimmer finish it, and the status says so until then.
+                logger.LogError(ex, "Blind seed {SeedId}: the baseline was adopted but the purge of the earlier content did not finish", manifest.SeedId);
+                throw new BlindSeedRejectedException(BlindSeedRefusal.BaselineCleanupIncomplete, ex);
+            }
+            if (adopted.Outcome == AdoptOutcome.Refused)
+            {
+                // The check that refused it is this node's own sentence (BaselineStore): for the operator's log, not for the sender.
+                logger.LogInformation("Blind seed {SeedId}: the baseline was refused: {Reason}", manifest.SeedId, adopted.Reason);
+                throw new BlindSeedRejectedException(BlindSeedRefusal.BaselineRefused);
+            }
+
+            if (manifest.Kind == BlindPackageKinds.Full)
+            {
+                await ImportFullAsync(package, self, upload.Authority, sp);
+                await StoreDeltasAsync(package, servingNode, sp, ct);
+                await AdvancePositionsAsync(package, self, sp);
+            }
+
+            // A format-2 adoption answers the reseed request (the activation's, or a restore's).
+            using (var conn = sp.GetRequiredService<IDbConnectionFactory>().CreateConnection())
+                await conn.ExecuteAsync("DELETE FROM tbl_blind_state WHERE key = 'reseed_needed'");
+            logger.LogInformation(
+                "Blind seed {SeedId} (format 2, {Kind}) from {Producer} applied: baseline {BaselineId} {Outcome}, local cut {Cut}, {Deltas} deltas",
+                manifest.SeedId, manifest.Kind, manifest.ProducerNodeId, manifest.BaselineId, adopted.Outcome, localCut, manifest.DeltaCount);
         }
 
         if (upload.Authority is BlindSeedAuthority.PairingSecret)
@@ -326,7 +318,7 @@ public sealed partial class BlindSeedService
         conn.Execute($"ATTACH DATABASE '{controlDbPath.Replace("'", "''")}' AS snap");
         try
         {
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             foreach (var table in SnapshotTables.Control)
                 if (SnapshotTableImport.SnapshotHasTable(conn, tx, table))
                     SnapshotTableImport.CopyTable(conn, tx, table, orIgnore: true);

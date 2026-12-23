@@ -42,6 +42,8 @@ public static class DependencyInjection
         services.AddSingleton<BeeMemoryBank.Search.Indexing.IndexBuilder>();
         services.AddSingleton<Search.SearchIndexRuntimeState>();
         services.AddScoped<Search.SearchIndexLifecycleService>();
+        // A host that has a search index says what a replaced database means for it.
+        services.AddScoped<IDatabaseReplacedHook, Search.SearchDatabaseReplacedHook>();
 
         // Default sync-auth signer derives the node key via the master DEK. Mobile overrides
         // this with a Keystore-backed signer so background backup-sync works while locked.

@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Globalization;
 using System.Security.Cryptography;
 using BeeMemoryBank.Core.Interfaces;
@@ -248,7 +249,7 @@ public sealed class UnlockMaterialMirror : IUnlockMaterialMirror
     {
         using var connection = vault.CreateConnection();
         // One read transaction: the version, the doors and the mirrors are one consistent picture of the database.
-        using var transaction = connection.BeginTransaction();
+        using var transaction = connection.BeginWriteTransaction();
 
         // Each door carries the DEK fingerprint its row names (null = unknown): the writer keeps a wrapper for every named DEK and, while one
         // door is unknown, for every DEK the session holds (the pruning rule of ADR 0012).

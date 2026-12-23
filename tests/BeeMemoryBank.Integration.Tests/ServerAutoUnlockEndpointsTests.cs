@@ -29,6 +29,7 @@ public class ServerAutoUnlockEndpointsTests : IAsyncLifetime
         public byte[]? ReadSecret(string path, out string? problem) { Looks++; return _inner.ReadSecret(path, out problem); }
         public void WriteNew(string path, ReadOnlySpan<byte> secret) => _inner.WriteNew(path, secret);
         public void WipeAndDelete(string path) => _inner.WipeAndDelete(path);
+        public Task ReplaceAsync(string path, byte[] secret, CancellationToken ct = default) => _inner.ReplaceAsync(path, secret, ct);
     }
 
     private sealed class Host(HostRole role, Probe probe) : BmbWebApplicationFactory
@@ -105,6 +106,23 @@ public class ServerAutoUnlockEndpointsTests : IAsyncLifetime
     private const string VaultStoreFilesBoot = "beememorybank.boot.db";
 
     // --- enable ------------------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Enable_IsRefused_WhileAKeyOperationRuns()
+    {
+        using var client = await StartAsync(HostRole.Server);
+        var database = _host.Services.GetRequiredService<BeeMemoryBank.Storage.Sqlite.DbConnectionFactory>().DatabaseId;
+
+        using (BeeMemoryBank.Core.Services.KeyOperationLock.TryEnter(database, "a key rotation"))
+        {
+            var refused = await Enable(client, Password, ServerAutoUnlockService.PhraseRequired);
+            refused.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await Json(refused)).GetProperty("code").GetString().Should().Be("key_operation_busy");
+        }
+        File.Exists(Path.Combine(_host.DataPath, ServerAutoUnlockService.RecordFileName)).Should().BeFalse();
+
+        (await Enable(client, Password, ServerAutoUnlockService.PhraseRequired)).EnsureSuccessStatusCode();
+    }
 
     [Theory]
     [InlineData("start unlocked")]

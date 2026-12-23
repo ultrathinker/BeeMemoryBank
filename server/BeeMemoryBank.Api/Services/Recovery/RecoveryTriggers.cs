@@ -24,9 +24,9 @@ public class RecoveryTriggers(
     public bool PauseBackground { get; set; }
 
     /// <summary>
-    /// A superadmin signed in and the vault is open: the device box when this node's newest one does not name the current key (2.12: a rotation
-    /// publishes a v2 box only once every peer opens one, so until then the old shape is published here, from the password), strong box for the
-    /// current key, then cleanup.
+    /// A superadmin signed in and the vault is open: the device box when this password opens no box of this node for the current key (2.12: a
+    /// rotation publishes a v2 box only once every peer opens one, so until then the old shape is published here, from the password), strong box
+    /// for the current key, then cleanup.
     /// </summary>
     public Task OnSuperadminLogin(User user, string password)
     {
@@ -91,13 +91,8 @@ public class RecoveryTriggers(
         {
             var currentFp = BeeMemoryBank.Crypto.DekFingerprint.Of(dek);
             if (slot.DekFingerprint != currentFp) return;   // the door holds an older key: its lazy rewrap publishes
-            using (var conn = sp.GetRequiredService<IDbConnectionFactory>().CreateConnection())
-            {
-                var newest = await Dapper.SqlMapper.QueryFirstOrDefaultAsync<string?>(conn,
-                    @"SELECT dek_fingerprint FROM tbl_recovery_box WHERE kind = 'device' AND author_node_id = @me COLLATE NOCASE
-                       ORDER BY lamport_ts DESC, created_at DESC LIMIT 1", new { me = identity.NodeId.ToString() });
-                if (newest == currentFp) return;
-            }
+            if (await PasswordStillOpensABoxAsync(sp.GetRequiredService<RecoveryBoxQueries>(), identity.NodeId, slotId, password, currentFp))
+                return;
             kek = BeeMemoryBank.Crypto.KeyDerivation.DeriveKek(password, slot.Salt, slot.ArgonMemory.Value, slot.ArgonIterations.Value, slot.ArgonParallelism.Value);
             await sp.GetRequiredService<IRecoveryBoxPublisher>().PublishDeviceBoxAsync(slot, dek, kek);
         }
@@ -105,6 +100,32 @@ public class RecoveryTriggers(
         {
             Array.Clear(dek);
             if (kek is not null) Array.Clear(kek);
+        }
+    }
+
+    /// <summary>
+    /// Is there already a box of this node, for the current key, that this password opens: the newest device box (or one retired under a
+    /// covering box that proved the same password), or the strong box. Two administrators of one PC have two passwords; a box of the other
+    /// one does not count.
+    /// </summary>
+    private static async Task<bool> PasswordStillOpensABoxAsync(
+        RecoveryBoxQueries queries, Guid nodeId, int slotId, string password, string fingerprint)
+    {
+        try
+        {
+            var newest = await queries.NewestOwnDeviceBoxAsync(nodeId);
+            if (newest?.DekFingerprint == fingerprint)
+            {
+                if (newest.Status == "A" && (await queries.TryPasswordAsync(newest, slotId, password)).Opens) return true;
+                if (await queries.CheckedAsync(newest.BoxId, slotId) is { Opens: true } && await queries.IsCoveredAsync(newest.BoxId))
+                    return true;
+            }
+            return await queries.OwnStrongBoxAsync(nodeId, fingerprint) is { } strong
+                && (await queries.TryPasswordAsync(strong, slotId, password)).Opens;
+        }
+        catch (BeeMemoryBank.Crypto.KdfBusyException)
+        {
+            return true; // nothing can be told now; the next sign-in asks again
         }
     }
 

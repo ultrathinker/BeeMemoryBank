@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
@@ -12,6 +11,7 @@ namespace BeeMemoryBank.Core.Tests;
 /// superadmin — is refused exactly like a wrong key, after the same work (no oracle for who owns what). A key WITHOUT an owner (issued
 /// before 2.12) keeps the older rule and resets any active superadmin.
 /// </summary>
+[Collection("DerivationCounter")]
 public class RecoveryKeyOwnerResetTests : TestFixture
 {
     private const string AdminPassword = "AdminPass1";
@@ -169,55 +169,28 @@ public class RecoveryKeyOwnerResetTests : TestFixture
     }
 
     // A valid key naming the WRONG owner must pay the same KDF work as every other refusal, so it cannot be told apart by timing.
-    // A floor alone ("some work was done") would still pass if the owner-mismatch path burned once while the others burn twice; comparing
-    // each refusal to the wrong-key refusal WITHIN A FACTOR proves they do the SAME work, not merely some.
+    // Count Argon2id derivations directly rather than elapsed wall-clock time so scheduling jitter never flakes the test.
     [Fact]
-    [Trait("Category", "Timing")]
     public async Task AValidKeyNamingTheWrongOwner_PaysTheSameWorkAsOtherRefusals()
     {
         var admin = (await UserRepo.GetByUsernameAsync("admin"))!;
         await SuperadminAsync("carol");
         var adminKey = await KeyManagement.AddRecoveryKeyAsync(admin.Id);
-        UserService.HashPassword("warm-up");
+        UserService.WarmUpDummyPasswordHash();
 
-        async Task<TimeSpan> Time(string user, string key)
+        async Task<long> CountDerivations(string user, string key)
         {
-            var sw = Stopwatch.StartNew();
+            using var counter = KeyDerivation.BeginScopedCountForTests();
             (await Users.ResetPasswordWithRecoveryKeyAsync(user, key, NewPassword)).Succeeded.Should().BeFalse();
-            return sw.Elapsed;
+            return counter.Count;
         }
 
-        // Median of several samples: Argon2id is CPU-bound and steady, so the median shrugs off scheduling jitter that a single sample catches.
-        async Task<TimeSpan> Median(string user, string key)
-        {
-            var samples = new List<TimeSpan>();
-            for (var i = 0; i < 5; i++) samples.Add(await Time(user, key));
-            samples.Sort();
-            return samples[samples.Count / 2];
-        }
+        var wrongKey = await CountDerivations("admin", "wrong-key");
+        var wrongOwner = await CountDerivations("carol", adminKey);
+        var ghost = await CountDerivations("ghost", adminKey);
 
-        var oneHash = TimeSpan.MaxValue;
-        for (var i = 0; i < 3; i++)
-        {
-            var sw = Stopwatch.StartNew();
-            UserService.HashPassword("x" + i);
-            if (sw.Elapsed < oneHash) oneHash = sw.Elapsed;
-        }
-        var floor = oneHash * 1.5;
-
-        var wrongKey = await Median("admin", "wrong-key");
-        var wrongOwner = await Median("carol", adminKey);
-        var ghost = await Median("ghost", adminKey);
-
-        // Some work was done (the floor)...
-        wrongOwner.Should().BeGreaterThan(floor, "a valid key naming another superadmin is a refusal like the rest");
-        ghost.Should().BeGreaterThan(floor, "a valid key naming a ghost");
-        wrongKey.Should().BeGreaterThan(floor, "a wrong key");
-        // ...and the SAME work as a wrong key, within a factor. A path that burned once while a wrong key burns twice would land near 2/3
-        // of the wrong-key time and fall below the band; one that did extra work would rise above it.
-        wrongOwner.Should().BeGreaterThan(wrongKey * 0.75, "the owner-mismatch refusal pays the same derivations as a wrong key, not fewer");
-        wrongOwner.Should().BeLessThan(wrongKey * 1.33, "the owner-mismatch refusal pays the same derivations as a wrong key, not more");
-        ghost.Should().BeGreaterThan(wrongKey * 0.75, "the ghost refusal pays the same derivations as a wrong key, not fewer");
-        ghost.Should().BeLessThan(wrongKey * 1.33, "the ghost refusal pays the same derivations as a wrong key, not more");
+        wrongKey.Should().BeGreaterThanOrEqualTo(3, "a wrong key pays the slot lookup plus both burned derivations");
+        wrongOwner.Should().Be(wrongKey, "the owner-mismatch refusal must perform the exact same number of derivations as a wrong key");
+        ghost.Should().Be(wrongKey, "the ghost refusal must perform the exact same number of derivations as a wrong key");
     }
 }

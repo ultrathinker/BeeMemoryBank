@@ -407,6 +407,40 @@
         'The new folder may have other access rules than the old one.',
         'Links that point to the old path are not corrected.'
     ];
+    var MOVE_LINK_WARNING = 'Links that point to the old path are not corrected.';
+
+    function accessWho(roles, users) {
+        var parts = [];
+        var roleNames = arr(roles).filter(Boolean).map(function (r) { return str(r.displayName || r.name); }).filter(Boolean);
+        var userNames = arr(users).filter(Boolean).map(function (u) { return str(u.name); }).filter(Boolean);
+        if (roleNames.length) parts.push((roleNames.length === 1 ? 'role ' : 'roles ') + roleNames.join(', '));
+        if (userNames.length) parts.push(userNames.join(', '));
+        return parts.join('; ');
+    }
+
+    function moveWarningsOf(a, manyNotes) {
+        if (!Array.isArray(a.moveAccess)) return MOVE_WARNINGS;
+        var changed = a.moveAccess.filter(function (c) {
+            return c && (arr(c.gainedRoles).length || arr(c.lostRoles).length || arr(c.gainedUsers).length || arr(c.lostUsers).length);
+        });
+        if (!changed.length) {
+            return [manyNotes
+                ? 'Nobody\'s access changes: no person or role starts or stops seeing these notes.'
+                : 'Nobody\'s access changes: no person or role starts or stops seeing this note.',
+                MOVE_LINK_WARNING];
+        }
+        var pronoun = manyNotes ? 'them' : 'it';
+        var lines = [];
+        changed.forEach(function (c) {
+            var prefix = changed.length > 1 ? 'From ' + str(c.fromPath) + ' to ' + str(c.toPath) + ': ' : '';
+            var gained = accessWho(c.gainedRoles, c.gainedUsers);
+            var lost = accessWho(c.lostRoles, c.lostUsers);
+            if (gained) lines.push(prefix + 'Will start seeing ' + pronoun + ': ' + gained + '.');
+            if (lost) lines.push(prefix + 'Will stop seeing ' + pronoun + ': ' + lost + '.');
+        });
+        lines.push(MOVE_LINK_WARNING);
+        return lines;
+    }
 
     // What the Apply dialog says it will do, in the exact terms of the action, and every note of the advice by title and path (for a move these are exactly the notes
     // that move, so the whole list is in front of the person who presses Apply). null: this advice has no button for it (its action is not done by code).
@@ -440,7 +474,7 @@
                 return {
                     confirm: 'Move note',
                     lines: ['Move ' + quote(titleOf(a, act.articleId)) + (from ? ' from ' + from : '') + ' to ' + str(act.toPath) + '.'],
-                    warnings: MOVE_WARNINGS
+                    warnings: moveWarningsOf(a, false)
                 };
             }
             case 'move_articles': {
@@ -449,7 +483,7 @@
                 return {
                     confirm: 'Move ' + plural(ids.length, 'note'),
                     lines: ['Move ' + plural(ids.length, 'note') + ' into ' + str(act.toPath) + ' (the folder is created if it does not exist): ' + names(titles, 5) + '. Every note is listed below.'],
-                    warnings: MOVE_WARNINGS.concat(['A note that has changed since the advice was made is left where it is, the others are still moved, and the result lists the ones that were not.',
+                    warnings: moveWarningsOf(a, true).concat(['A note that has changed since the advice was made is left where it is, the others are still moved, and the result lists the ones that were not.',
                         'Nothing is moved if the folder, or the folder a note is in now, is one Dream leaves alone or a system folder.'])
                 };
             }

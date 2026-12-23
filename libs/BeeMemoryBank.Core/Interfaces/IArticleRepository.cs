@@ -3,7 +3,7 @@ using BeeMemoryBank.Core.Models;
 
 namespace BeeMemoryBank.Core.Interfaces;
 
-public interface IArticleRepository
+public interface IArticleRepository : ISearchStateRepository
 {
     Task<Article?> GetByIdAsync(Guid id, bool includeDeleted = false);
 
@@ -51,13 +51,11 @@ public interface IArticleRepository
     /// cache themselves after their own commit (a generic safety net for a hypothetical direct
     /// caller that sets <c>Article.EmbeddingProjection</c> to something new). When given a
     /// transaction, they do NOT — <see cref="InvalidateVectorCache"/> would then be the caller's
-    /// responsibility, to be called once after the caller's own transaction commits. In practice
-    /// neither of this codebase's two transactional callers
-    /// (<c>ArticleService.CreateAsync</c>/<c>UpdateCoreAsync</c>, and
-    /// <c>EventApplier.ApplyArticleCreateCoreAsync</c>/<c>ApplyArticleUpdateCoreAsync</c>) ever calls
-    /// it, because neither ever sets <c>EmbeddingProjection</c> to anything other than what the row
-    /// already carried — see <c>EmbeddingVectorCache</c>'s own doc comment for the full reasoning
-    /// and why that's deliberate, not an oversight. A future transactional caller that DOES
+    /// responsibility, to be called once after the caller's own transaction commits. For ordinary
+    /// edits neither <c>ArticleService</c> nor <c>EventApplier</c> calls it because neither changes
+    /// <c>EmbeddingProjection</c>; both call <see cref="InvalidateVectorCache"/> after commit when
+    /// enabling or resetting article protection so the article drops out of semantic and chunk
+    /// search immediately. A future transactional caller that DOES
     /// genuinely change projection bytes must call <see cref="InvalidateVectorCache"/> (or, if it has
     /// the new bytes in hand for exactly one row like <see cref="UpdateEmbeddingUnscopedAsync"/>
     /// does, prefer patching the cache directly the same way that method does).
@@ -65,6 +63,12 @@ public interface IArticleRepository
     /// </summary>
     Task CreateAsync(Article article, IDbTransaction? transaction = null);
     Task UpdateAsync(Article article, IDbTransaction? transaction = null);
+
+    /// <summary>
+    /// Writes what a mirrored article takes from its owner, inside the caller's transaction; only the system may. The
+    /// search columns are not among it: a vector computed here meanwhile stays.
+    /// </summary>
+    Task UpdateMirrorAsync(Article article, IDbTransaction transaction);
     /// <summary>
     /// Marks the article deleted AND stamps <paramref name="version"/> onto the row.
     ///
@@ -93,11 +97,10 @@ public interface IArticleRepository
     Task SetDeleteVersionAsync(Guid id, RowVersion version);
 
     /// <summary>
-    /// Invalidates the process-wide embedding vector cache. Call exactly once, after a transaction
-    /// passed to <see cref="CreateAsync"/>/<see cref="UpdateAsync"/> actually commits — those
-    /// methods do NOT invalidate the cache themselves when given a transaction, since invalidating
-    /// before commit would repopulate the cache with pre-write data that nothing would ever
-    /// invalidate again.
+    /// Invalidates the process-wide embedding and chunk-embedding vector caches. Call exactly once,
+    /// after a transaction passed to <see cref="CreateAsync"/>/<see cref="UpdateAsync"/> actually
+    /// commits — those methods do NOT invalidate the caches themselves when given a transaction, since
+    /// invalidating before commit would repopulate them with pre-write data.
     /// </summary>
     void InvalidateVectorCache();
     Task<List<Article>> SearchAsync(string query);
@@ -109,10 +112,8 @@ public interface IArticleRepository
     Task<List<Article>> SearchByExactSubstringAsync(string query);
     Task<List<Article>> SearchByIdPartialAsync(string partial, int limit = 20);
     Task<List<Article>> GetByIdsAsync(List<Guid> ids);
-    Task<List<Article>> GetEmbeddingPendingAsync(int limit = 100);
-
     /// <summary>
-    /// Writes the embedding projection directly and clears embedding_pending, with NO caller-scope
+    /// Writes the embedding projection directly, with NO caller-scope
     /// check of its own — the "Unscoped" suffix is the load-bearing part of the name, not
     /// decoration: it exists so a call site reads as a deliberate choice instead of an oversight.
     /// Only ever reachable from <c>PendingEmbeddingProcessor</c> (background worker,
@@ -122,68 +123,6 @@ public interface IArticleRepository
     /// </summary>
     Task UpdateEmbeddingUnscopedAsync(Guid id, byte[] projection, string modelVersion);
 
-    /// <summary>
-    /// Re-flags every active article whose stored <c>embedding_model_version</c> is present but
-    /// does not match <paramref name="currentModelVersion"/> as embedding_pending = 1, so a model
-    /// swap (e.g. MiniLM to multilingual-e5-small) gets picked up by
-    /// <c>PendingEmbeddingProcessor</c> automatically instead of silently leaving stale-model
-    /// vectors mixed in with new ones. Dimension-based staleness checks elsewhere don't catch this
-    /// when the old and new models happen to share a dimension. Rows with no stored version at all
-    /// are left alone -- they're already pending for the ordinary "never embedded yet" reason.
-    /// Returns the number of rows re-flagged, for logging.
-    ///
-    /// "Unscoped": no caller-scope check, by design — reachable only from
-    /// <c>PendingEmbeddingProcessor</c> (background worker, SystemCallerScope).
-    /// </summary>
-    Task<int> MarkStaleEmbeddingsPendingUnscopedAsync(string currentModelVersion);
-
-    /// <summary>
-    /// Re-flags every active article as embedding_pending = 1. Used only by the projection-matrix
-    /// recovery path in <c>EmbeddingProjectionService.EnsureProjectionMatrixAsync</c>: when the
-    /// stored matrix can no longer be decrypted the matrix must be regenerated, and every stored
-    /// projection was computed in the OLD matrix's space, so all of them have to be recomputed —
-    /// leaving them would silently return nonsense similarity scores. Returns rows affected.
-    ///
-    /// "Unscoped": no caller-scope check, by design — reachable only from
-    /// <c>EmbeddingProjectionService</c>'s matrix-recovery path (background, SystemCallerScope).
-    /// </summary>
-    Task<int> MarkAllEmbeddingsPendingUnscopedAsync();
-
-    /// <summary>Mirrors GetEmbeddingPendingAsync exactly, for the search-index background processor.</summary>
-    Task<List<Article>> GetIndexPendingAsync(int limit = 100);
-
-    /// <summary>
-    /// Mirrors the embedding_pending = 0 clear inside <see cref="UpdateEmbeddingUnscopedAsync"/>,
-    /// without any projection payload to store. "Unscoped": no caller-scope check, by design —
-    /// reachable only from <c>PendingIndexProcessor</c> (background worker, SystemCallerScope).
-    /// </summary>
-    Task ClearIndexPendingUnscopedAsync(Guid id);
-
-    /// <summary>
-    /// Re-flags every active article as index_pending = 1. Used only by the search-index
-    /// full-rebuild path (a persisted segment failed to load and the whole persisted index is no
-    /// longer trustworthy) -- returns the number of rows affected for logging.
-    ///
-    /// "Unscoped": no caller-scope check, by design — reachable only from
-    /// <c>SearchIndexLifecycleService.TriggerFullRebuildAsync</c> (background, SystemCallerScope).
-    /// </summary>
-    Task<int> MarkAllIndexPendingUnscopedAsync();
-
-    /// <summary>
-    /// Returns the bare ids of every active article still awaiting search-index ingestion
-    /// (index_pending = 1) -- with NO batch limit, unlike <see cref="GetIndexPendingAsync"/> (which
-    /// is deliberately batch-capped for <c>PendingIndexProcessor</c>'s incremental background work).
-    /// <see cref="SearchService.SearchWebContentAsync"/> needs the FULL backlog, not one batch of
-    /// it, to know exactly which articles the ranked BM25 index cannot yet be trusted for.
-    ///
-    /// "Unscoped": no caller-scope check of its own, same convention as the other
-    /// <c>*IndexPendingUnscopedAsync</c>/<c>*IndexPendingAsync</c> members on this interface --
-    /// but note this one only ever hands out bare <see cref="Guid"/> values, never row content, and
-    /// its one caller intersects the result with its own caller-visible id set (via
-    /// <c>ListAsync</c>/<c>FilterArticles</c>) before any article body is touched, so the missing
-    /// check here is closed before any ciphertext is read, not merely skipped.
-    /// </summary>
-    Task<List<Guid>> GetIndexPendingIdsUnscopedAsync(int limit);
     Task<List<Article>> SearchByEmbeddingAsync(float[] queryProjection, int topK = 10);
 
     /// <summary>Chunk-based semantic search — see <c>ArticleRepository.SearchByChunkEmbeddingAsync</c>'s doc comment.</summary>

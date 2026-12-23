@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BeeMemoryBank.Api.Endpoints;
+using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Sync.Blind;
@@ -60,7 +61,7 @@ public class BlindRestoreClient(
         // redirects — the same one the PC adds a blind node through. Long enough for a whole vault.
         var http = httpFactory.CreateClient(SyncScheduler.HttpClientName);
         http.Timeout = TimeSpan.FromMinutes(30);
-        var package = Path.Combine(Path.GetTempPath(), $"bmb-blind-restore-{Guid.NewGuid():N}.tar.gz");
+        var package = SnapshotStaging.NewArchive(restore.GetDataPath());
         try
         {
             using var packageReq = Pinned(HttpMethod.Get, $"{address}/api/blind/restore/package", pin);
@@ -99,7 +100,7 @@ public class BlindRestoreClient(
         }
         finally
         {
-            try { if (File.Exists(package)) File.Delete(package); } catch (IOException) { }
+            SnapshotStaging.TryCleanupFile(package);
         }
     }
 
@@ -157,8 +158,7 @@ public class BlindRestoreClient(
         }
         if (resticPassword == null) throw new InvalidOperationException("No sealed restic password opens under the recovered key.");
 
-        var workDir = Path.Combine(Path.GetTempPath(), $"bmb-restic-restore-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(workDir);
+        var workDir = SnapshotStaging.NewDirectory(restore.GetDataPath());
         try
         {
             var listing = await RunResticAsync(repo, resticPassword, ct, "ls", "latest", "--json");
@@ -186,7 +186,7 @@ public class BlindRestoreClient(
         }
         finally
         {
-            try { Directory.Delete(workDir, recursive: true); } catch (IOException) { }
+            SnapshotStaging.TryCleanupDirectory(workDir);
         }
     }
 

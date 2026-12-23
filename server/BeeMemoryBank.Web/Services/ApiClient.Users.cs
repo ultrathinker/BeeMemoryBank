@@ -99,17 +99,23 @@ public partial class ApiClient
     public async Task<List<WhitelistEntryDto>?> GetWhitelistAsync() =>
         await http.GetFromJsonAsync<List<WhitelistEntryDto>>("/api/whitelist", JsonOpts);
 
-    public async Task<bool> RevokeNodeAsync(Guid nodeId)
+    /// <summary>Removes a device. <c>Notice</c> is the Api's word about a removal that reached this node only.</summary>
+    public async Task<(bool Ok, string? Notice)> RevokeNodeAsync(Guid nodeId)
     {
         var resp = await http.DeleteAsync($"/api/whitelist/{nodeId}");
-        return resp.IsSuccessStatusCode;
+        if (!resp.IsSuccessStatusCode) return (false, null);
+        return (true, resp.StatusCode == System.Net.HttpStatusCode.NoContent
+            ? null
+            : (await resp.Content.ReadFromJsonAsync<NoticeDto>(JsonOpts))?.Notice);
     }
 
-    public async Task<(bool Ok, string? Error, string? Code)> ChangeNodeAddressAsync(Guid nodeId, string newApiAddress, string password)
+    /// <summary>Changes a peer's address. <c>Notice</c> is the Api's word about a change that was not made the usual way.</summary>
+    public async Task<(bool Ok, string? Error, string? Code, string? Notice)> ChangeNodeAddressAsync(Guid nodeId, string newApiAddress, string password)
     {
         var resp = await http.PutAsync($"/api/whitelist/{nodeId}/address",
             Body(new { newApiAddress, password }));
-        if (resp.IsSuccessStatusCode) return (true, null, null);
+        if (resp.IsSuccessStatusCode)
+            return (true, null, null, (await resp.Content.ReadFromJsonAsync<NoticeDto>(JsonOpts))?.Notice);
         var body = await resp.Content.ReadAsStringAsync();
         try
         {
@@ -117,13 +123,15 @@ public partial class ApiClient
             var root = document.RootElement;
             var error = root.TryGetProperty("error", out var errorProperty) ? errorProperty.GetString() : null;
             var code = root.TryGetProperty("code", out var codeProperty) ? codeProperty.GetString() : null;
-            return (false, error, code);
+            return (false, error, code, null);
         }
         catch (JsonException)
         {
-            return (false, null, null);
+            return (false, null, null, null);
         }
     }
+
+    private sealed record NoticeDto(string? Notice);
 
     /// <summary>
     /// "Let blind copies call this node" (ADR 0007): <paramref name="trust"/> is <c>pin</c>, <c>public-ca</c> or <c>off</c>. The Api

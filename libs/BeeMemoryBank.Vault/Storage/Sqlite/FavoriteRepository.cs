@@ -41,7 +41,7 @@ public class FavoriteRepository(DbConnectionFactory factory) : BaseRepository(fa
         using var conn = OpenConnection();
         // One transaction: a half-written reorder would leave the list in the forbidden
         // "some rows positioned, some null" state, which reads as alphabetical again.
-        using var trans = conn.BeginTransaction();
+        using var trans = conn.BeginWriteTransaction();
         foreach (var (articleId, sortOrder) in positions)
         {
             await conn.ExecuteAsync(

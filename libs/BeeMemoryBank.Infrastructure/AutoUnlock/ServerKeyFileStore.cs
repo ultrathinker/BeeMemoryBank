@@ -22,6 +22,9 @@ public interface IServerKeyFileStore
     /// <summary>Writes a node-created key file: owner-only from the first byte, atomically, never replacing (a leftover is wiped first by the caller).</summary>
     void WriteNew(string path, ReadOnlySpan<byte> secret);
 
+    /// <summary>Replaces the content of a node-created key file in one atomic step: the old secret is there until the new one is.</summary>
+    Task ReplaceAsync(string path, byte[] secret, CancellationToken ct = default);
+
     /// <summary>Overwrites a node-created key file with zeros and removes it. Only ever called for the file the node created itself.</summary>
     void WipeAndDelete(string path);
 }
@@ -56,6 +59,19 @@ public sealed class PhysicalServerKeyFileStore : IServerKeyFileStore
         try
         {
             OwnerOnlyFile.WriteNew(path, hex);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(hex);
+        }
+    }
+
+    public async Task ReplaceAsync(string path, byte[] secret, CancellationToken ct = default)
+    {
+        var hex = Encoding.ASCII.GetBytes(Convert.ToHexStringLower(secret));
+        try
+        {
+            await OwnerOnlyFile.ReplaceAsync(path, hex, ct).ConfigureAwait(false);
         }
         finally
         {

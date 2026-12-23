@@ -215,6 +215,13 @@
                     Taking that back later is a multi-step removal, not a single click.
                 </sl-alert>
             </div>
+            <div id="add-access-row" style="margin-bottom:16px;">
+                <sl-select id="add-access" name="accessMode" label="What may they see?" value="listed"
+                    help-text="A role that lists folders limits them in any case.">
+                    <sl-option value="listed">Only the folders listed in their rules (add them after creating)</sl-option>
+                    <sl-option value="all">The whole vault, except denied folders</sl-option>
+                </sl-select>
+            </div>
         </form>
         <sl-button slot="footer" variant="default" data-dlg-cancel="dlg-add-user">Cancel</sl-button>
         <sl-button id="btn-add-user-submit" slot="footer" variant="primary">Create User</sl-button>

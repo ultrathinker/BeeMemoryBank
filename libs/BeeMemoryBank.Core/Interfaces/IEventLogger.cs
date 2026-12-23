@@ -22,7 +22,10 @@ public interface IEventLogger
     ValueTask<IDisposable> BeginAuthoringAsync() => new(Services.NullAuthoringScope.Instance);
 
     Task LogCreateAsync(Article article, EncryptedArticleBody body, string[] conceptTags, IDbTransaction? transaction = null);
-    Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null);
+    /// <param name="baseVersion">The <see cref="ArticleVersionToken"/> the article had before this write.</param>
+    /// <param name="protectionReset">Password protection was switched on or its password changed: earlier texts must go.</param>
+    Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null,
+        string? baseVersion = null, bool protectionReset = false);
     /// <summary>
     /// Logs an article delete and returns the <see cref="RowVersion"/> it published — the caller
     /// must stamp that same version onto the row it is deleting.
@@ -83,7 +86,13 @@ public interface IEventLogger
     Task LogConceptTagMergeAsync(string source, string target);
     Task LogConceptTagDeleteAsync(string name);
     Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs);
-    Task LogHardDeleteAsync(string entityType, string entityIdentifier);
+    /// <summary>
+    /// Records a purge. <paramref name="lamportTs"/> is the number the caller wrote into its purge audit, and
+    /// <paramref name="transaction"/> the one the purge runs in: the rows and the event are committed together.
+    /// <paramref name="scope"/> names what a folder purge took.
+    /// </summary>
+    Task LogHardDeleteAsync(string entityType, string entityIdentifier, long lamportTs, IDbTransaction? transaction = null,
+        HardDeleteScope? scope = null);
     Task LogSnapshotCheckpointAsync(long cpSeq, int eventsRemoved, string snapshotFileName, string snapshotSha256, string? prevCheckpointSha256, DateTime producedAt);
 
     /// <summary>

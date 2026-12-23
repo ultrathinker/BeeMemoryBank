@@ -22,6 +22,7 @@ tbl_node_key_history
 tbl_node_state
 tbl_recovery_box
 tbl_recovery_box_check
+tbl_recovery_box_covered
 tbl_recovery_box_pending_retire
 tbl_restore_event_state
 tbl_restore_replay_shield

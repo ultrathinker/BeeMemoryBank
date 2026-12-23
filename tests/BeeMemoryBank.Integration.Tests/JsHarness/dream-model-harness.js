@@ -440,6 +440,45 @@ const scenarios = {
         has(folder.lines[0], 'empty folder /Empty', 'the folder');
         has(folder.warnings[0], 'still empty', 'checked again');
     },
+    move_apply_names_people_and_roles_whose_access_changes() {
+        const one = M.applyPlan(advice({
+            kind: 'move_article', action: { type: 'move_article', articleId: A1, toPath: '/OnlyEditors' },
+            objects: [{ type: 'article', id: A1, title: 'Note', treePath: '/Shared' }, { type: 'folder', id: A3, path: '/OnlyEditors', role: 'target' }],
+            moveAccess: [{
+                fromPath: '/Shared', toPath: '/OnlyEditors',
+                gainedRoles: [{ name: 'editors', displayName: 'Editors' }],
+                gainedUsers: [{ id: 2, name: 'Alice' }],
+                lostRoles: [{ name: 'user', displayName: 'User' }],
+                lostUsers: [{ id: 3, name: 'Bob' }, { id: 4, name: 'Carol' }]
+            }]
+        }));
+        eq(one.warnings, [
+            'Will start seeing it: role Editors; Alice.',
+            'Will stop seeing it: role User; Bob, Carol.',
+            'Links that point to the old path are not corrected.'
+        ], 'single move lists gained and lost roles and people');
+
+        const none = M.applyPlan(advice({
+            kind: 'move_article', action: { type: 'move_article', articleId: A1, toPath: '/SameAccess' },
+            objects: [{ type: 'article', id: A1, title: 'Note', treePath: '/Shared' }],
+            moveAccess: []
+        }));
+        eq(none.warnings, [
+            'Nobody\'s access changes: no person or role starts or stops seeing this note.',
+            'Links that point to the old path are not corrected.'
+        ], 'no changes is stated explicitly');
+
+        const many = M.applyPlan(advice({
+            kind: 'split_folder', action: { type: 'move_articles', toPath: '/OnlyEditors', articleIds: [A1, A2] },
+            objects: [{ type: 'article', id: A1, title: 'One', treePath: '/Other' }, { type: 'article', id: A2, title: 'Two', treePath: '/Shared' }],
+            moveAccess: [
+                { fromPath: '/Other', toPath: '/OnlyEditors', gainedRoles: [], gainedUsers: [], lostRoles: [{ name: 'user', displayName: 'User' }], lostUsers: [{ id: 3, name: 'Bob' }] },
+                { fromPath: '/Shared', toPath: '/OnlyEditors', gainedRoles: [{ name: 'editors', displayName: 'Editors' }], gainedUsers: [{ id: 2, name: 'Alice' }], lostRoles: [], lostUsers: [] }
+            ]
+        }));
+        has(many.warnings[0], 'From /Other to /OnlyEditors: Will stop seeing them: role User; Bob.', 'first source folder');
+        has(many.warnings[1], 'From /Shared to /OnlyEditors: Will start seeing them: role Editors; Alice.', 'second source folder');
+    },
     an_advice_that_code_cannot_do_has_no_plan() {
         ['review_pair', 'merge_articles', 'mark_superseded', 'rename_folder', 'merge_folders', 'note', 'review_folder'].forEach((t) => {
             eq(M.applyPlan(advice({ action: { type: t } })), null, t);

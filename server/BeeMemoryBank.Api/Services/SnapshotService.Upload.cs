@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BeeMemoryBank.Api.Models;
+using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
@@ -15,11 +16,15 @@ namespace BeeMemoryBank.Api.Services;
 
 public partial class SnapshotService
 {
+    /// <summary>Tests only: told where an upload was written while it is checked.</summary>
+    internal Action<string>? UploadWorkingFile { get; set; }
+
     public async Task<SnapshotUploadResponse> SaveUploadedAsync(Stream stream)
     {
         Directory.CreateDirectory(SnapshotsDir);
         var fileId = Guid.NewGuid();
-        var tempFile = Path.Combine(SnapshotsDir, $".upload-{fileId:N}.tmp");
+        // The vault in a file: received and checked in the node's own working folder (owner-only, swept at the next start), like every file a restore works on.
+        var tempFile = SnapshotStaging.NewArchive(_dataPath);
         var tempFileMoved = false;
 
         try
@@ -30,18 +35,17 @@ public partial class SnapshotService
             await stream.CopyToAsync(fs);
         }
 
+        if (new FileInfo(tempFile).Length == 0)
+            throw new InvalidOperationException("No file provided");
+        UploadWorkingFile?.Invoke(tempFile);
         var hash = await ComputeHashAsync(tempFile);
 
-        var tempDir = Path.Combine(Path.GetTempPath(), $"bmb-upload-{fileId:N}");
         string originatorNodeId = "unknown";
         string createdAt = DateTime.UtcNow.ToString("O");
         bool networkRestoreAllowed = true;
         string? dekMismatchReason = null;
 
-        try
         {
-            Directory.CreateDirectory(tempDir);
-
             // Pre-extract manifest and signature for verification BEFORE full extraction.
             // This prevents a malicious tar from extracting bombs before we validate provenance.
             byte[]? preManifestBytes = null;
@@ -151,11 +155,6 @@ public partial class SnapshotService
                 dekMismatchReason = "Invalid snapshot format (missing manifest.json)";
             }
         }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, true);
-        }
 
         var timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
         var shortOriginator = originatorNodeId == "unknown" ? "unknown" : (originatorNodeId.Length > 8 ? originatorNodeId[..8] : originatorNodeId);
@@ -181,13 +180,8 @@ public partial class SnapshotService
         }
         finally
         {
-            // Defensive cleanup: if anything threw between File.Create(tempFile) and the final
-            // File.Move (extract failure, manifest parse error, OOM during hash, etc), the
-            // .upload-<guid>.tmp file would otherwise pile up in the snapshots dir indefinitely.
-            if (!tempFileMoved && File.Exists(tempFile))
-            {
-                try { File.Delete(tempFile); } catch { /* ignore */ }
-            }
+            // Whatever threw between the file's creation and its move (a broken archive, a bad signature, no memory) leaves nothing behind.
+            if (!tempFileMoved) SnapshotStaging.TryCleanupFile(tempFile);
         }
     }
 }

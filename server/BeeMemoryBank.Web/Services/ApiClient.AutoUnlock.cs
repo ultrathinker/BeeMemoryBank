@@ -19,17 +19,17 @@ public partial class ApiClient
     }
 
     /// <summary>Enables OS auto-unlock. Returns (ok, errorMessage).</summary>
-    public async Task<(bool Ok, string? Error)> EnableAutoUnlockAsync()
+    public async Task<(bool Ok, string? Error)> EnableAutoUnlockAsync(string password)
     {
-        var resp = await http.PostAsync("/api/keys/auto-unlock/enable", null);
+        var resp = await http.PostAsJsonAsync("/api/keys/auto-unlock/enable", new { password }, JsonOpts);
         if (resp.IsSuccessStatusCode) return (true, null);
         return (false, await ReadErrorAsync(resp) ?? "Failed to enable OS auto-unlock.");
     }
 
     /// <summary>Disables OS auto-unlock. Returns (ok, errorMessage).</summary>
-    public async Task<(bool Ok, string? Error)> DisableAutoUnlockAsync()
+    public async Task<(bool Ok, string? Error)> DisableAutoUnlockAsync(string password)
     {
-        var resp = await http.PostAsync("/api/keys/auto-unlock/disable", null);
+        var resp = await http.PostAsJsonAsync("/api/keys/auto-unlock/disable", new { password }, JsonOpts);
         if (resp.IsSuccessStatusCode) return (true, null);
         return (false, await ReadErrorAsync(resp) ?? "Failed to disable OS auto-unlock.");
     }

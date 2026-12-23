@@ -500,6 +500,14 @@
         }, pageOpts);
     }
 
+    function setFieldValidity(el, message) {
+        if (!el || typeof el.setCustomValidity !== 'function') return false;
+        // Shoelace's sl-input delegates setCustomValidity to its shadow <input>, which is null until updateComplete resolves.
+        if (el.tagName === 'SL-INPUT' && (!el.shadowRoot || !el.shadowRoot.querySelector('input'))) return false;
+        el.setCustomValidity(message || '');
+        return true;
+    }
+
     var btnSaveChatModel = $('btn-save-chat-model');
     if (btnSaveChatModel) {
         btnSaveChatModel.addEventListener('click', function () {
@@ -508,10 +516,16 @@
             var modelId = modelIdInput.value.trim();
             var label = $('chat-model-label').value.trim();
             var cw = parseInt($('chat-model-context').value, 10);
-            modelIdInput.setCustomValidity('');
+            setFieldValidity(modelIdInput, '');
             if (/\s/.test(modelId)) {
-                modelIdInput.setCustomValidity('Model ID must not contain spaces — use the exact model id of the provider');
-                modelIdInput.reportValidity();
+                var msg = 'Model ID must not contain spaces — use the exact model id of the provider';
+                if (setFieldValidity(modelIdInput, msg)) {
+                    modelIdInput.reportValidity();
+                } else if (modelIdInput && modelIdInput.updateComplete) {
+                    modelIdInput.updateComplete.then(function () {
+                        if (setFieldValidity(modelIdInput, msg)) modelIdInput.reportValidity();
+                    });
+                }
                 return;
             }
             if (!providerId || !modelId || !label) return;

@@ -1,7 +1,10 @@
+using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Search.Indexing;
 using BeeMemoryBank.Search.Segment;
 using BeeMemoryBank.Storage.Search;
+using BeeMemoryBank.Storage.Sqlite;
 using Microsoft.Extensions.Logging;
 
 namespace BeeMemoryBank.Sync.Search;
@@ -32,13 +35,17 @@ public sealed class SearchIndexLifecycleService(
     EncryptedSegmentStore segmentStore,
     SegmentTombstoneRepository tombstoneRepo,
     IArticleRepository articleRepo,
-    ILogger<SearchIndexLifecycleService> logger)
+    ILogger<SearchIndexLifecycleService> logger,
+    EmbeddingVectorCache? vectorCache = null,
+    ChunkEmbeddingVectorCache? chunkCache = null,
+    DbConnectionFactory? database = null)
 {
     /// <summary>The process-wide <see cref="IndexBuilder"/> singleton this service manages.</summary>
     public IndexBuilder Builder { get; } = builder;
 
     /// <summary>
-    /// Unlock warm-start. Idempotent per process: the first call to actually
+    /// Unlock warm-start. Idempotent once it has finished (a run cut short, for example by the database closing, is repeated by
+    /// the next call): the first call to actually
     /// run this (across every <see cref="PendingIndexProcessor"/> cycle, since it is invoked
     /// unconditionally every cycle just like
     /// <c>EmbeddingProjectionService.EnsureProjectionMatrixAsync</c>) enumerates the current
@@ -60,17 +67,55 @@ public sealed class SearchIndexLifecycleService(
     /// </summary>
     public async Task EnsureWarmStartedAsync(CancellationToken ct = default)
     {
+        // Until a replaced database has been followed (SearchDatabaseReplacedHook), the segments on disk may be those of the content before: they
+        // are not taken up, and everything waits to be indexed from the database that is there now.
+        if (PersistedIndexIsOwedARebuild()) return;
+
         if (!runtimeState.TryBeginWarmStart())
         {
             return;
         }
 
+        try
+        {
+            await WarmStartAsync(ct);
+            // What the loaded segments hold counts as indexed again; everything else this node has ever indexed is waiting.
+            await articleRepo.AdoptIndexedUnscopedAsync(Builder.GetLiveDocumentIds(), Builder.Generation);
+        }
+        catch
+        {
+            runtimeState.ClearPersistedSegmentIds();
+            Builder.Reset();
+            runtimeState.ReleaseWarmStart();
+            throw;
+        }
+    }
+
+    private bool PersistedIndexIsOwedARebuild() =>
+        database is not null
+        && DatabaseReplaced.IsOwed(Path.GetDirectoryName(Path.GetFullPath(database.FilePath))!, typeof(SearchDatabaseReplacedHook).FullName!);
+
+    /// <summary>
+    /// The database under this process was replaced (a restore): drops the in-memory index, forgets the warm start so that the
+    /// next cycle loads the new database's segments, and drops the vector caches.
+    /// </summary>
+    public void ResetAfterDatabaseReplaced()
+    {
+        runtimeState.ClearPersistedSegmentIds();
+        Builder.Reset();
+        runtimeState.ReleaseWarmStart();
+        vectorCache?.Invalidate();
+        chunkCache?.Invalidate();
+    }
+
+    private async Task WarmStartAsync(CancellationToken ct)
+    {
         List<SegmentManifestEntry> manifestEntries;
         try
         {
             manifestEntries = await manifestRepo.GetAllManifestsAsync();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsInterruption(ex))
         {
             // Can't even enumerate the manifest -- be as conservative as an actual load failure
             // rather than leaving the index silently empty and unindexed forever.
@@ -81,8 +126,8 @@ public sealed class SearchIndexLifecycleService(
 
         if (manifestEntries.Count == 0)
         {
-            // Normal for a brand-new vault, or right after a prior rebuild cleared the manifest --
-            // PendingIndexProcessor will build the index from scratch via index_pending articles.
+            // Normal for a brand-new vault, a small one (nothing was sealed yet), or right after a prior rebuild cleared the
+            // manifest -- PendingIndexProcessor builds the index from the articles that are waiting.
             return;
         }
 
@@ -141,7 +186,7 @@ public sealed class SearchIndexLifecycleService(
                     await PersistMostRecentlyMergedSegmentAsync(ct);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!IsInterruption(ex))
             {
                 // Same "untrustworthy as a whole" treatment as a SegmentLoadResult failure above --
                 // this is the plaintext payload's OWN inner format being unreadable or corrupted
@@ -160,6 +205,10 @@ public sealed class SearchIndexLifecycleService(
 
         logger.LogInformation("Search index warm-started from {Count} persisted segment(s).", loaded.Count);
     }
+
+    // The database closed or the session locked under the warm start: nothing is wrong with the index on disk.
+    private static bool IsInterruption(Exception ex) =>
+        ex is VaultSealedException or SessionLockedException or OperationCanceledException;
 
     /// <summary>
     /// Persists the segment <see cref="Builder"/> most recently sealed, if any, and records its
@@ -347,11 +396,11 @@ public sealed class SearchIndexLifecycleService(
 
     /// <summary>
     /// Treats the whole persisted search index as no longer trustworthy --
-    /// clears the manifest and tombstone tables and re-flags every active article as
-    /// index_pending, so <see cref="PendingIndexProcessor"/> reindexes from scratch in the
+    /// clears the manifest and tombstone tables and drops the in-memory index, which makes every active article waiting (its mark
+    /// belongs to the old generation), so <see cref="PendingIndexProcessor"/> reindexes from scratch in the
     /// background. Deliberately conservative: a single bad segment costs a full rebuild rather than
     /// attempting to reconstruct "which specific articles were in the one segment that failed,"
-    /// which nothing currently tracks.
+    /// which nothing currently tracks. Vectors are not touched.
     ///
     /// <para>
     /// Coordinated by <see cref="SearchIndexRuntimeState.RebuildLock"/> (a plain
@@ -363,7 +412,7 @@ public sealed class SearchIndexLifecycleService(
     ///
     /// <para>
     /// <b>The in-memory index is dropped in the same critical section, and it has to be.</b>
-    /// Re-flagging every article only rebuilds what <see cref="PendingIndexProcessor"/> is willing to
+    /// Reindexing only visits what <see cref="PendingIndexProcessor"/> is willing to
     /// index: active, unprotected articles. <see cref="IndexBuilder"/> is a process-wide singleton
     /// that keeps whatever an earlier pass put in it, so a segment adopted moments ago by
     /// <see cref="EnsureWarmStartedAsync"/> -- or content indexed before its article was protected or
@@ -375,15 +424,16 @@ public sealed class SearchIndexLifecycleService(
     /// in-memory index is untrustworthy" true together, which is what the caller assumes.
     /// </para>
     /// </summary>
-    public async Task TriggerFullRebuildAsync(CancellationToken ct = default)
+    /// <returns>How many articles are waiting to be indexed.</returns>
+    public async Task<int> TriggerFullRebuildAsync(CancellationToken ct = default)
     {
         await runtimeState.RebuildLock.WaitAsync(ct);
         try
         {
-            logger.LogWarning("Triggering a full search index rebuild: clearing the persisted manifest/tombstones, re-flagging every active article as index-pending, and dropping the in-memory index.");
-            int affected = await articleRepo.MarkAllIndexPendingUnscopedAsync();
+            logger.LogWarning("Triggering a full search index rebuild: clearing the persisted manifest/tombstones and dropping the in-memory index.");
             await tombstoneRepo.DeleteAllAsync();
             await manifestRepo.DeleteAllManifestsAsync();
+            await articleRepo.ResetIndexRetriesUnscopedAsync();
             runtimeState.ClearPersistedSegmentIds();
 
             // Cleared last, so the in-memory index is empty even in the window between the durable
@@ -392,7 +442,9 @@ public sealed class SearchIndexLifecycleService(
             // counters the persistence plumbing compares before/after a call to detect a seal or a
             // merge.
             Builder.Reset();
-            logger.LogWarning("Full search index rebuild triggered: {Count} active article(s) re-flagged as index-pending.", affected);
+            var waiting = await articleRepo.CountIndexPendingUnscopedAsync(Builder.Generation);
+            logger.LogWarning("Full search index rebuild triggered: {Count} active article(s) waiting to be indexed.", waiting);
+            return waiting;
         }
         finally
         {

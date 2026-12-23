@@ -65,10 +65,12 @@ public static class BlindNodeServices
 
         services.AddHttpClient();
         services.AddTransient<HttpClient>(sp => sp.GetRequiredService<IHttpClientFactory>().CreateClient());
-        // Outbound calls to a caller-supplied URL must not follow redirects (probe-relay): a host that passes the
-        // check can otherwise 302 the request onto loopback. The connect is checked too (a name that resolves to a metadata address is never dialled).
+        // Named client for a join by a typed address: no redirects, no proxy, checked connect (LAN/Tailscale allowed).
         services.AddHttpClient(SyncEndpoints.NoRedirectClientName)
             .ConfigurePrimaryHttpMessageHandler(() => BeeMemoryBank.Crypto.PeerHttp.NoRedirectHandler());
+        // Named client for /api/sync/probe-relay: same connector restricted to HostAddressPolicy.IsPublic.
+        services.AddHttpClient(SyncEndpoints.ProbeRelayClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => BeeMemoryBank.Crypto.PeerHttp.NoRedirectHandler(HostAddressPolicy.PublicNetwork));
         services.AddHttpContextAccessor();
 
         // The key a blind node signs its packages with; it holds no master DEK and encrypts nothing.

@@ -112,7 +112,7 @@ for as long as the owner keeps it (10.7).
 | `snapshots/`, `baselines/`, `media/`, `search-index-segments/` | as today | as today (already encrypted) |
 | `pre-encryption/` | absent | the pre-encryption snapshot with its key envelope (10.7); not listed, not pruned |
 | `os-auto-unlock.dat`, `server-auto-unlock.key`, `server-auto-unlock.enabled` | when turned on | when turned on (11); never inside a backup set (8.5, 8.7) |
-| `updates/pre-update-*/` | plain copy (locked path) or BMBDB2 | a quiesced set of the sealed files and the boot store (8.5); a plain one from before the switch blocks the migration until it is erased or moved out (10.2) |
+| `updates/pre-update-*/` | plain copy (locked path) or BMBDB2 | earlier design, see the note at 8.5 (the copy before an update is now `pre-update/`): a quiesced set of the sealed files and the boot store; a plain one from before the switch blocks the migration until it is erased or moved out (10.2) |
 
 ### 2.3 The boot store
 
@@ -147,7 +147,7 @@ store therefore holds **copies** that can be rebuilt from the sealed database (4
 
 ### 2.5 Which mode a data directory is in
 
-`VaultStoreFiles.Diagnose(dataPath)` (Appendix A.2; `DetectMode` is its `Mode`) after the seal journal is resolved (10.6) and
+`VaultStoreFiles.Diagnose(dataPath)` (Appendix A.2; `DetectMode` returns its `Mode`, except that `database_unavailable` throws `DatabaseUnavailableException`) after the seal journal is resolved (10.6) and
 before anything opens the database. It answers a mode and, for Broken, a stable reason code and the relative names the reason
 concerns, so that every refusal is named:
 
@@ -156,7 +156,8 @@ concerns, so that every refusal is named:
   (below): **Sealed**;
 - anything else: **Broken**, with the reason `db_without_boot` (an encrypted database without its boot store), `boot_beside_plain_db`
   (a boot store beside a plain database), `boot_not_ours`, `db_missing_or_empty`, `db_not_page_aligned`, `seal_leftovers_no_journal`
-  (a `*.seal-old*` file beside the live files while no `seal-journal.json` exists), `plain_companion` or `companion_unreadable`.
+  (a `*.seal-old*` file beside the live files while no `seal-journal.json` exists), `plain_companion`, `companion_unreadable` or
+  `database_unavailable` (the database or the boot store cannot be read after a short wait, so its kind is unknown).
   The node refuses to start with a message naming the files and the ways back (restore the boot store from the same backup as the
   database; restore the vault from a snapshot, a peer or a blind copy; for a plain companion, move the file out of the data
   folder). It never opens an encrypted file as plain and never creates an empty vault beside it, and it deletes, moves and changes
@@ -184,7 +185,7 @@ Before `Sealed` is returned each of them, when present and not empty, must be a 
   none is refused). A WAL or journal that holds no b-tree page at all (only overflow or free-list pages) is not detected, which is the
   documented limit (19.17). A file whose header is neither the SQLite magic, nor a WAL header (magic `0x377F0682` or `0x377F0683`,
   version 3007000, a power-of-two page size from 512 to 65536) nor the journal magic is not examined: SQLite ignores it.
-- A companion that exists but cannot be read (a lock other than sharing, a permission error) is `companion_unreadable`: fail closed,
+- A companion that exists but cannot be read (a permission or I/O error; on Windows, also a lock other than sharing — on Unix, libc `open` without `flock` still reads past `FileShare.None`) is `companion_unreadable`: fail closed,
   the message names it, the owner closes the program that holds it and starts again.
 
 The check runs at **every start**, before the key source or the relay or any hosted service exists, and is the same code for
@@ -629,7 +630,7 @@ master password, or use the running node". Two processes on one sealed WAL datab
 ### 5.10 Holding a closed database for a file copy
 
 `IVaultGate.HoldClosedAsync(reason)` (A.1) is the only way the product copies the files of a sealed node while its process runs
-(the pre-update copy, 8.5). It succeeds only in state Closed (in any other state it throws `InvalidOperationException`; the caller
+(the pre-update copy of the earlier design, see the note at 8.5). It succeeds only in state Closed (in any other state it throws `InvalidOperationException`; the caller
 takes a snapshot instead, 8.3). It first waits, up to 30 s, for an unlock that is in progress to end. While the lease lives
 (`IsHeld`), the unlock routes look at `IsHeld` before they look at the password and answer 503 `vault_busy` with `Retry-After: 5`
 (no door is used, no boot-store row is written, the caller may try again); `OpenAsync` returns `VaultOpenResult.Refused("busy")` and
@@ -866,7 +867,7 @@ keyed. Owner = the Step B part that edits the file; "ph2" = the file belongs to 
 | `server/BeeMemoryBank.Api/Services/BlindPhone/AndroidBackupRestoreSource.cs:114` | package db | C then S | 1 ph2 |
 | `libs/BeeMemoryBank.Vault/Sync/SnapshotJoinClient.cs:231` | joiner `ATTACH` | P (a joiner is a new, plain node in 2.6.0, 14.3) | - |
 | `server/BeeMemoryBank.Cli/Commands/SnapshotCommand.cs:52` and its encryption | CLI snapshot | U + C | 1 |
-| `server/BeeMemoryBank.Api/Services/UpdateService.cs:571-605` | locked cold backup: checkpoint + copy | sealed: a quiesced set under `HoldClosedAsync` and `PauseWritesAsync`, the boot store checkpointed and copied as a file, copies verified, never the key files (8.5) | 1 |
+| `server/BeeMemoryBank.Api/Services/UpdateService.cs:571-605` | locked cold backup: checkpoint + copy | sealed: a quiesced set under `HoldClosedAsync` and `PauseWritesAsync`, the boot store checkpointed and copied as a file, copies verified, never the key files (8.5). Removed: see the note at 8.5 | 1 |
 | `libs/BeeMemoryBank.Rekey/RekeyRunner.cs:288, 301, 311, 334` | re-key copy, scrub | F; target under a new key (13.2) | 1 |
 | `libs/BeeMemoryBank.Rekey/Steps/ChatRekeyStep.cs:245` | chat re-key | F (chat key) | 1 |
 | `libs/BeeMemoryBank.Rekey/Steps/RekeyPreflight.cs:37, 429-447` (`IsVaultCopy`) | finds plain copies by magic | 7.6 | 1 |
@@ -958,6 +959,10 @@ Every page key passed in is a copy the caller clears.
 
 ### 8.5 Backups the product makes of the files
 
+> Superseded. The node's own update steps were removed (they could never run). The copy before an update is now
+> `PreUpdateCopy`: a `VACUUM INTO` of the open database, with the boot store beside it
+> ([deployment.md](../deployment.md#the-copy-before-an-update-and-going-back)). What follows describes the earlier design.
+
 `UpdateService.TakePreUpdateBackupAsync` (`server/BeeMemoryBank.Api/Services/UpdateService.cs:571-605`):
 
 - **Unlocked** (plain or sealed): a snapshot (8.3), as today. On a sealed node it is encrypted under the master DEK and holds no
@@ -1009,7 +1014,7 @@ snapshot) may copy, and when:
 | `server-auto-unlock.*` (the key and the enable record), `os-auto-unlock.dat` | **never in a backup** | a backup that carries the key that opens it is a plain copy; the enable record is local state of the server that nothing restored may bring back (11.2); the recipes use `--exclude 'server-auto-unlock.*' --exclude os-auto-unlock.dat`; the key file named by `BMB_AUTO_UNLOCK_KEY_FILE` lives outside the data volume (11.2) |
 | `seal-journal.json`, `*.seal-new`, `*.seal-old*` | part of the set when present | a set taken mid-migration restores into the resolver's hands (10.6), which is deterministic |
 
-A pre-update copy (8.5) is taken by the product under the hold of 5.10 and 6.8, which is the in-process form of this table's first
+A pre-update copy (the earlier design of 8.5) was taken by the product under the hold of 5.10 and 6.8, which is the in-process form of this table's first
 row (nothing can write any of the three files); a "Back up now" snapshot is a snapshot of the running node and needs no hold.
 
 **8.7.2 Restore of a file set** (a disaster restore, or going back to a pre-update copy). Procedure, the same in the operator guide
@@ -1225,13 +1230,17 @@ ended with no `*.seal-*` file left.
 On the targets, through keyed connections:
 
 - `PRAGMA integrity_check` = `ok`, `PRAGMA foreign_key_check` empty (vault and chat);
-- the row count of every table of the source (user tables and FTS shadow tables) equals the target's; `tbl_migration` equal;
-  `max(sequence_num)` of `tbl_event` and the `tbl_event` row of `sqlite_sequence` equal (no log position is truncated, lowered or
-  reused by the copy);
+- the row count of every table of the source (user tables and FTS shadow tables, except the shadow tables of any FTS5 index
+  that `SealTo` rebuilt on the target copy; rebuilt lists are tracked separately for vault and chat) equals the target's;
+  `tbl_migration` equal; `max(sequence_num)` of `tbl_event` and the `tbl_event` row of `sqlite_sequence` equal (no log position
+  is truncated, lowered or reused by the copy);
 - the sentinel (`tbl_node_identity.sentinel_value`) verifies with the session's DEK;
 - up to 20 random article bodies (blob + `tbl_article_body` key) decrypt with the session through the target;
 - SHA-256 of `SELECT id, tree_path FROM tbl_folder ORDER BY id` and of `SELECT id, title FROM tbl_article ORDER BY id` equal;
-  an FTS query for a word from 5 random titles returns the same ids;
+  an FTS query for a word from 5 random titles returns the same ids (when `fts_article` was rebuilt by `SealTo` on the vault
+  copy, the copy is checked against a contentless in-memory FTS5 reference index created with the same schema definition and
+  populated from the copy's `tbl_article`: the matching `rowid` sets must be equal and the sampled article must be returned
+  when its title yields a word; failure to build the reference index fails verification);
 - raw bytes: the targets do not start with the SQLite magic, and none of the 20 sampled titles (UTF-8) and folder paths occur
   in the target files (a canary scan on real data);
 - the boot target: its schema equals the golden (2.3); one door per key slot and auto-unlock agent of the source; the DBK
@@ -1748,7 +1757,7 @@ the canary vault of step-a-spec 16.1. Each scan test first proves it finds the c
    image a 2.6 plain reader imports (phase 2).
 9. Every consumer of 8.4 on a sealed node (phase 2): restore from a format-2 package and from an Android backup, network restore,
    with the canary vault; `tmp/` never holds a plain file.
-10. Pre-update backup of a locked sealed node, through the real `UpdateService.TakePreUpdateBackupAsync` (8.5, not an operator copy):
+10. *(Earlier design, removed: see the note at 8.5.)* Pre-update backup of a locked sealed node, through the real `UpdateService.TakePreUpdateBackupAsync` (8.5, not an operator copy):
     a pusher test double sends events from a second task while the call runs - the call holds the gate closed (5.10) and pauses the
     relay writes (6.8), a push that arrives during the copy is answered 503 `vault_sealed_busy` and is stored, once, when the double
     retries after the release; an unlock attempt during the copy is answered 503 `vault_busy` and works after it; at the end every
@@ -1798,7 +1807,7 @@ the canary vault of step-a-spec 16.1. Each scan test first proves it finds the c
     for each of: encrypted database without a boot store, a boot store beside a plain database, a boot store without our
     application id, an empty or missing database file beside a boot store, a sealed file whose length is not a multiple of 4096, a
     `*.seal-old*` file beside the live files with no `seal-journal.json` (with a journal file present the resolver of 10.6
-    governs); the node refuses to start on Broken, names the reason and the files, and creates, moves and deletes nothing (hashes of
+    governs), a database or boot store that cannot be read after the bounded wait (`database_unavailable`); the node refuses to start on Broken, names the reason and the files, and creates, moves and deletes nothing (hashes of
     every file before and after).
     *Plain companions (2.5), each beside an otherwise valid sealed pair and each with the reason `plain_companion` and the
     relative name in the answer:* a plain `chat.db` (a real plain chat database, and a no-schema SQLite file); a mixed set (encrypted
@@ -2013,7 +2022,7 @@ End-to-end tests that need all three parts together, run in process (no Docker; 
    start, unlock, `bmb vault verify`; (b) interrupted restore (kill the copy halfway: the node refuses with a named reason); (c) a
    database from one set with the boot store of another set of the same node (unlock works after the rewrite when only unlock material
    differs; `store_stale` named when it does not); (d) a backup of a running node is not offered by any product path; (e) a set that
-   holds a leftover `*.seal-old*` file next to a sealed pair is wiped at the start (10.6); (f) **the product's own path**:
+   holds a leftover `*.seal-old*` file next to a sealed pair is wiped at the start (10.6); (f) *(earlier design, removed: see the note at 8.5)* **the product's own path**:
    `UpdateService.TakePreUpdateBackupAsync` on a locked sealed server whose peers keep pushing during the copy (the canary mesh keeps
    writing on the other nodes); the folder it wrote is scanned, then the node's directory is emptied, the folder copied back, the node
    started and unlocked, `bmb vault verify` says ok, and the events the peers pushed during and after the hold are all there exactly
@@ -2389,6 +2398,8 @@ public interface IVaultOpenStep
 ```
 
 ### A.2 `libs/BeeMemoryBank.Storage/Sealed/SealedStore.cs`
+
+> Note: this snapshot predates the three-state `DatabaseFileReader` (`database_unavailable` and throwing `DetectMode`). The current contract is in `libs/BeeMemoryBank.Storage/Sealed/SealedStore.cs`.
 
 ```csharp
 using System.Buffers.Binary;

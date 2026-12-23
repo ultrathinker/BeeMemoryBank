@@ -26,7 +26,11 @@ public partial class DekRotationService
     /// Null, or <c>offboarding:&lt;process id&gt;</c> for the rotation that ends the removal of a person (2.12): every unlocked full node then
     /// applies it by itself. The API takes it only from a superadmin (the whole group is superadmin-only).
     /// </param>
-    public async Task<Guid> ProposeRotationAsync(string masterPassword, int? initiatorUserId = null, string? reason = null)
+    /// <param name="recipientsRefusal">
+    /// Asked with exactly the nodes and keys the new DEK is about to be sealed to, before anything is published: a sentence refuses the rotation.
+    /// </param>
+    public async Task<Guid> ProposeRotationAsync(string masterPassword, int? initiatorUserId = null, string? reason = null,
+        Func<IReadOnlyList<DekEnvelope.Recipient>, Task<string?>>? recipientsRefusal = null)
     {
         if (!DekRotationReasons.IsValid(reason))
             throw new InvalidOperationException("The reason of a key rotation is either empty or offboarding:<process id>.");
@@ -215,6 +219,8 @@ public partial class DekRotationService
                     recipients.Add(new DekEnvelope.Recipient(peer.NodeId, peer.Ed25519PublicKey));
                 }
 
+                if (recipientsRefusal is not null && await recipientsRefusal(recipients) is { } refusal)
+                    throw new ConflictException(refusal);
                 var envelopeSet = DekEnvelope.Build(newDek, commitEventId, recipients);
                 var dekEnvelopes = new DekEnvelopesPayload(
                     envelopeSet.EphemeralPublicKeyB64,
@@ -252,9 +258,8 @@ public partial class DekRotationService
                 };
 
                 var sigPayload = EventSignature.BuildPayload(proposedEvent);
-                proposedEvent.Signature = NodeIdentityVault.SignWithIdentityOrGetDek(
-                    identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-                    identity.NodeId, () => _sessionService.GetMasterDek(), sigPayload);
+                proposedEvent.Signature = await NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+                    identity, nodeRepo, () => _sessionService.GetMasterDek(), sigPayload);
                 await eventLogRepo.AppendAsync(proposedEvent);
 
                 _progress.Update(DekRotationFlowStep.Proposing, 10, "Proposed; awaiting commit", eventId: proposedEventId.ToString());
@@ -309,9 +314,8 @@ public partial class DekRotationService
                 };
 
                 var commitSigPayload = EventSignature.BuildPayload(commitEvent);
-                commitEvent.Signature = NodeIdentityVault.SignWithIdentityOrGetDek(
-                    identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-                    identity.NodeId, () => _sessionService.GetMasterDek(), commitSigPayload);
+                commitEvent.Signature = await NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+                    identity, nodeRepo, () => _sessionService.GetMasterDek(), commitSigPayload);
                 await eventLogRepo.AppendAsync(commitEvent);
 
                 _progress.Update(DekRotationFlowStep.Committing, 15, "Commit event created; awaiting AcceptCommit call.");

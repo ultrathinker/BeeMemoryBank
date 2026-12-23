@@ -100,8 +100,8 @@ public class SearchServiceRebuildResilienceTests : IAsyncLifetime
         await File.WriteAllBytesAsync(manifests[0].FilePath, bytes);
 
         // "Restart": a fresh node against the same DB/segments dir, whose first warm-start attempt
-        // will discover the corruption and trigger a full rebuild (re-flagging every article as
-        // index_pending), then must catch back up via ordinary ProcessPendingAsync cycles.
+        // will discover the corruption and trigger a full rebuild (every article waits to be
+        // indexed again), then must catch back up via ordinary ProcessPendingAsync cycles.
         var node2 = await CreateNode(initialize: false);
 
         var stop = new CancellationTokenSource();
@@ -223,7 +223,7 @@ public class SearchServiceRebuildResilienceTests : IAsyncLifetime
         results.Select(a => a.Id).Should().Equal(other.Id, article.Id);
     }
 
-    /// <summary>Runs ProcessPendingAsync repeatedly until no articles remain index_pending, bounded so a real hang fails loudly.</summary>
+    /// <summary>Runs ProcessPendingAsync repeatedly until no article waits to be indexed, bounded so a real hang fails loudly.</summary>
     private static async Task DrainPendingAsync(PendingIndexProcessor processor)
     {
         var drain = Task.Run(async () =>

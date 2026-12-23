@@ -14,41 +14,59 @@ public class RecoveryReconcileWatcher(
     SessionService session,
     ILogger<RecoveryReconcileWatcher> logger) : BackgroundService
 {
-    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+    internal TimeSpan CheckInterval { get; init; } = TimeSpan.FromMinutes(1);
+    internal TimeSpan OuterFaultInitialDelay { get; init; } = BackgroundLoopGuard.InitialDelay;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var outerFailures = 0;
         string? reconciledFor = null;
-        using var timer = new PeriodicTimer(Interval);
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+        while (!stoppingToken.IsCancellationRequested)
         {
-            // The recovery tables are in the vault database (docs/design/step-b-spec.md 5.5).
-            await scopes.WaitUsableAsync(stoppingToken);
-
             try
             {
-                var current = CurrentFingerprint();
-                if (current == null || current == reconciledFor) continue;
-                // The first sighting after start is the unlock catch-up's job; only a change counts.
-                if (reconciledFor != null)
+            using var timer = new PeriodicTimer(CheckInterval);
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                // The recovery tables are in the vault database (docs/design/step-b-spec.md 5.5).
+                await scopes.WaitUsableAsync(stoppingToken);
+
+                try
                 {
-                    using var scope = scopes.CreateScope();
-                    await scope.ServiceProvider.GetRequiredService<IRecoveryReconciler>().ReconcileAsync(stoppingToken);
+                    var current = CurrentFingerprint();
+                    if (current == null || current == reconciledFor) continue;
+                    // The first sighting after start is the unlock catch-up's job; only a change counts.
+                    if (reconciledFor != null)
+                    {
+                        using var scope = scopes.CreateScope();
+                        await scope.ServiceProvider.GetRequiredService<IRecoveryReconciler>().ReconcileAsync(stoppingToken);
+                    }
+                    reconciledFor = current;
                 }
-                reconciledFor = current;
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (VaultSealedException)
+                {
+                    logger.LogDebug("Recovery reconciliation watcher stopped a tick: the database was closed");
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Recovery reconciliation watcher tick failed");
+                }
+                outerFailures = 0;
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            break;
+        }
+        catch (Exception ex)
+        {
+            if (!await BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(RecoveryReconcileWatcher), ex, ++outerFailures, stoppingToken, initial: OuterFaultInitialDelay))
                 break;
-            }
-            catch (VaultSealedException)
-            {
-                logger.LogDebug("Recovery reconciliation watcher stopped a tick: the database was closed");
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Recovery reconciliation watcher tick failed");
-            }
+        }
         }
     }
 

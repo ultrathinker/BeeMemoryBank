@@ -25,9 +25,10 @@ public abstract class TestFixture : IAsyncLifetime
     protected IFolderRepository FolderRepo { get; private set; } = null!;
     protected FolderService FolderService { get; private set; } = null!;
     protected SearchService SearchService { get; private set; } = null!;
+    protected SearchQueryCache QueryCache { get; private set; } = null!;
     protected CallerScopeHolder ScopeHolder { get; private set; } = null!;
 
-    // Exposed so tests can drive index_pending directly (e.g. ClearIndexPendingUnscopedAsync) to
+    // Exposed so tests can drive the search state directly (e.g. MarkIndexedUnscopedAsync) to
     // simulate PendingIndexProcessor's progress without actually running that background service --
     // see SearchIndexedContentTests' own IndexBuilder-exposure comment for the same rationale.
     protected IArticleRepository ArticleRepo { get; private set; } = null!;
@@ -72,7 +73,8 @@ public abstract class TestFixture : IAsyncLifetime
         var versionRepo = new ArticleVersionRepository(Factory, ScopeHolder);
         var conceptTagRepo = new ConceptTagRepository(Factory, ScopeHolder);
         var conceptTagService = new ConceptTagService(conceptTagRepo, new FakeEmbeddingGenerator(), new NullEventLogger());
-        ArticleService = new ArticleService(articleRepo, bodyRepo, Session, nodeRepo, clock, new NullEventLogger(), mediaRepo, folderRepo, versionRepo, new NullActorProvider(), conceptTagService, Factory);
+        QueryCache = new SearchQueryCache();
+        ArticleService = new ArticleService(articleRepo, bodyRepo, Session, nodeRepo, clock, new NullEventLogger(), mediaRepo, folderRepo, versionRepo, new NullActorProvider(), conceptTagService, Factory, QueryCache);
         var userRepoForKeyMgmt = new BeeMemoryBank.Storage.Sqlite.UserRepository(Factory);
         KeyManagement = new KeyManagementService(keySlotRepo, Session, userRepoForKeyMgmt, Factory);
         FolderRepo = folderRepo;
@@ -90,7 +92,7 @@ public abstract class TestFixture : IAsyncLifetime
 
         TreeService = new TreeService(articleRepo, folderRepo);
         IndexBuilder = new IndexBuilder();
-        SearchService = new SearchService(articleRepo, bodyRepo, folderRepo, Session, ScopeHolder, new SearchQueryCache(), IndexBuilder);
+        SearchService = new SearchService(articleRepo, bodyRepo, folderRepo, Session, ScopeHolder, QueryCache, IndexBuilder);
     }
 
     public virtual Task DisposeAsync()

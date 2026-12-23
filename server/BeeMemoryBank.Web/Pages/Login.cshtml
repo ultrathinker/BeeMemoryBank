@@ -47,13 +47,13 @@
     <script type="application/json" id="page-data">{"reloadInterval":3000}</script>
     <script src="~/js/pages/login.js" asp-append-version="true"></script>
 }
-else if (Model.RestoreProgress != null && Model.RestoreProgress.CurrentStep != "Idle" && Model.RestoreProgress.CurrentStep != "Completed")
+else if (Model.ShowsRestore)
 {
     <div class="login-card">
         <h2><sl-icon name="arrow-clockwise"></sl-icon> Network Restoration in Progress</h2>
 
         <div style="margin:16px 0;">
-            <strong>Step:</strong> @Model.RestoreProgress.CurrentStep
+            <strong>Step:</strong> @Model.RestoreProgress!.CurrentStep
         </div>
         <sl-progress-bar value="@Model.RestoreProgress.PercentageComplete"></sl-progress-bar>
         <p class="text-muted">@Model.RestoreProgress.StatusMessage</p>
@@ -63,6 +63,14 @@ else if (Model.RestoreProgress != null && Model.RestoreProgress.CurrentStep != "
             <sl-alert variant="warning" open style="margin-top:16px;">
                 <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
                 @Model.RestoreProgress.ErrorMessage
+            </sl-alert>
+        }
+
+        @if (!string.IsNullOrEmpty(Model.ErrorMessage))
+        {
+            <sl-alert variant="danger" open style="margin-top:16px;">
+                <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+                @Model.ErrorMessage
             </sl-alert>
         }
 
@@ -79,18 +87,56 @@ else if (Model.RestoreProgress != null && Model.RestoreProgress.CurrentStep != "
             </form>
         }
 
-        <p class="text-muted text-sm" style="margin-top:24px;">
-            This page refreshes automatically every 2 seconds.
-        </p>
+        @if (Model.RestoreCardReloads)
+        {
+            <p class="text-muted text-sm" style="margin-top:24px;">
+                This page refreshes automatically every 2 seconds.
+            </p>
+        }
     </div>
 
-    <script type="application/json" id="page-data">{"reloadInterval":2000}</script>
-    <script src="~/js/pages/login.js" asp-append-version="true"></script>
+    @if (Model.RestoreCardReloads)
+    {
+        <script type="application/json" id="page-data">{"reloadInterval":2000}</script>
+        <script src="~/js/pages/login.js" asp-append-version="true"></script>
+    }
 }
 else
 {
     <div id="login-form-active" class="login-card">
         <h2><sl-icon name="shield-lock" style="margin-right:6px;"></sl-icon> Login</h2>
+
+        @if (Model.RestoreWaitsForSuperadmin)
+        {
+            <sl-alert variant="warning" open id="restore-waits-for-superadmin" style="margin-bottom:16px;">
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                A restore of the whole network is waiting for a decision. Sign in as a superadmin to continue it.
+            </sl-alert>
+        }
+
+        @if (Model.RestoreEndedWithNotice)
+        {
+            <sl-alert variant="warning" open id="restore-ended-notice" style="margin-bottom:16px;">
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <strong>The network restore @(Model.RestoreProgress!.CurrentStep == "Cancelled" ? "was cancelled" : "failed").</strong>
+                @if (!string.IsNullOrEmpty(Model.RestoreProgress.ErrorMessage))
+                {
+                    <span>@Model.RestoreProgress.ErrorMessage</span>
+                }
+                else if (!string.IsNullOrEmpty(Model.RestoreProgress.StatusMessage))
+                {
+                    <span>@Model.RestoreProgress.StatusMessage</span>
+                }
+            </sl-alert>
+        }
+
+        @if (Model.RestoreWarnings is { } restoreWarnings)
+        {
+            <sl-alert variant="warning" open id="restore-warnings" style="margin-bottom:16px;">
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <strong>The restore is done, with warnings.</strong> @restoreWarnings
+            </sl-alert>
+        }
 
         @if (Model.RestoredAsNewNode)
         {

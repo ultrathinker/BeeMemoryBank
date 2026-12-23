@@ -37,6 +37,7 @@ public class McpToolsTests : IAsyncLifetime
     private MediaService _mediaService = null!;
     private CountingBlobRepository _blobs = null!;
     private IndexBuilder _indexBuilder = null!;
+    private CallerScopeHolder _scopeHolder = null!;
 
     private const string Password = "mcpTestPassword";
 
@@ -52,7 +53,7 @@ public class McpToolsTests : IAsyncLifetime
         var runner = new MigrationRunner(_factory);
         await runner.RunMigrationsAsync();
 
-        var scopeHolder = new CallerScopeHolder();
+        var scopeHolder = _scopeHolder = new CallerScopeHolder();
         var vectorCache = new EmbeddingVectorCache(_factory);
         var chunkCache = new ChunkEmbeddingVectorCache(_factory);
         var articleRepo = new ArticleRepository(_factory, scopeHolder, vectorCache, searchMetrics: null, chunkCache);
@@ -146,6 +147,30 @@ public class McpToolsTests : IAsyncLifetime
         var obj = JsonDocument.Parse(result).RootElement;
         obj.ValueKind.Should().Be(JsonValueKind.Object);
         obj.GetProperty("articles").GetArrayLength().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task BeeSearch_ShowsPendingForUnrestricted_OrIndexBuildingForRestricted_NotBoth()
+    {
+        await _articleService.CreateAsync("Pending Search Test", "/Public", [], "body");
+
+        var unrestricted = JsonDocument.Parse(await _searchTools.Search("Pending")).RootElement;
+        unrestricted.GetProperty("pending").GetInt32().Should().BeGreaterThan(0);
+        unrestricted.TryGetProperty("indexBuilding", out _).Should().BeFalse();
+
+        _scopeHolder.Scope = new HttpCallerScope(false,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "/Public" });
+        try
+        {
+            var restricted = JsonDocument.Parse(await _searchTools.Search("Pending")).RootElement;
+            restricted.GetProperty("indexBuilding").GetBoolean().Should().BeTrue();
+            restricted.TryGetProperty("pending", out _).Should().BeFalse();
+        }
+        finally
+        {
+            _scopeHolder.Scope = SystemCallerScope.Instance;
+        }
     }
 
     // ───── bee_search_content notice ──────────────────────────────────────────
@@ -302,6 +327,44 @@ public class McpToolsTests : IAsyncLifetime
         result.Should().StartWith("Error:");
     }
 
+    // Times are compared as text in the database. A mark given as "...T...Z" must still be placed rightly against a
+    // change of the very same day, which a comparison of differently written texts gets wrong.
+    [Fact]
+    public async Task UpdatedAfterAndBaselineAt_PlaceAChangeOfTheSameDay_WhateverFormTheMarkHas()
+    {
+        var article = await _articleService.CreateAsync("Dated", "/Dated", [], "first");
+        await _articleService.UpdateAsync(article.Id, plaintext: "second");
+        var changed = (await _articleService.GetMetadataAsync(article.Id))!.ChangedAt!.Value;
+        var day = changed.ToString("yyyy-MM-dd");
+
+        foreach (var earlier in new[] { $"{day}T00:00:00Z", $"{day}T03:00:00+03:00" })
+        {
+            JsonDocument.Parse(await _readTools.ListArticles("/Dated", earlier)).RootElement.GetArrayLength().Should().Be(1, earlier);
+            var diff = JsonDocument.Parse(await _readTools.GetArticleDiff(article.Id, earlier)).RootElement;
+            diff.TryGetProperty("baseline", out _).Should().BeTrue("the text of the earlier version is found since " + earlier);
+        }
+
+        var later = changed.AddSeconds(2).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
+        JsonDocument.Parse(await _readTools.ListArticles("/Dated", later)).RootElement.GetArrayLength().Should().Be(0);
+        JsonDocument.Parse(await _readTools.GetArticleDiff(article.Id, later)).RootElement.GetProperty("unchanged").GetBoolean()
+            .Should().BeTrue();
+    }
+
+    // A mirrored article is seen here later than its owner wrote it, and keeps no earlier text to compare with. The
+    // diff must not call it unchanged since a mark between the two.
+    [Fact]
+    public async Task BaselineAt_BetweenTheWritingAndTheArrival_IsNotCalledUnchanged()
+    {
+        var article = await _articleService.CreateAsync("Late", "/Late", [], "text");
+        using (var conn = _factory.CreateConnection())
+            await conn.ExecuteAsync("UPDATE tbl_article SET updated_at = '2020-01-01 00:00:00', remote_subscription_id = @owner WHERE id = @id",
+                new { owner = Guid.NewGuid(), id = article.Id });
+
+        var diff = JsonDocument.Parse(await _readTools.GetArticleDiff(article.Id, "2021-01-01T00:00:00Z")).RootElement;
+
+        diff.GetProperty("unchanged").GetBoolean().Should().BeFalse();
+    }
+
     // ───── bee_get_article ───────────────────────────────────────────────────
 
     [Fact]
@@ -344,6 +407,53 @@ public class McpToolsTests : IAsyncLifetime
     {
         var result = await _readTools.GetArticle(Guid.NewGuid());
         result.Should().StartWith("Error:");
+    }
+
+    // ───── bee_get_article: version and updatedBy ────────────────────────────
+
+    [Fact]
+    public async Task BeeGetArticle_AfterEdit_VersionGrows_AndUpdatedByIsTheNewestVersionsAuthor()
+    {
+        var article = await _articleService.CreateAsync("Versioned", "/Version", [], "original body");
+
+        var before = JsonDocument.Parse(await _readTools.GetArticle(article.Id, content: false)).RootElement;
+        before.TryGetProperty("version", out var versionBefore)
+            .Should().BeTrue("a metadata-only answer names the article's version");
+        versionBefore.GetString().Should().Be(BeeMemoryBank.Core.Models.ArticleVersionToken.Of(article));
+        // Not edited yet: no saved version, so no author to name. The field is absent, not null.
+        before.TryGetProperty("updatedBy", out _).Should().BeFalse();
+
+        await _articleService.UpdateAsync(article.Id, null, null, null, "changed body");
+
+        var newest = JsonDocument.Parse(await _readTools.GetArticleVersions(article.Id)).RootElement
+            .EnumerateArray().MaxBy(v => v.GetProperty("versionNumber").GetInt32());
+        newest.ValueKind.Should().NotBe(JsonValueKind.Undefined, "the edit saved a version");
+        var editor = newest.GetProperty("updatedBy").GetString();
+        editor.Should().NotBeNullOrWhiteSpace();
+
+        var versionAfter = "";
+        foreach (var content in new[] { true, false })
+        {
+            var after = JsonDocument.Parse(await _readTools.GetArticle(article.Id, content)).RootElement;
+            versionAfter = after.GetProperty("version").GetString()!;
+            versionAfter.Should().NotBe(versionBefore.GetString());
+            after.GetProperty("updatedBy").GetString().Should().Be(editor);
+            after.TryGetProperty("content", out _).Should().Be(content);
+        }
+
+        // The list carries the same version, so a caller can poll it without opening any article.
+        var row = JsonDocument.Parse(await _readTools.ListArticles("/Version")).RootElement.EnumerateArray()
+            .Single(a => a.GetProperty("id").GetString() == article.Id.ToString());
+        row.GetProperty("version").GetString().Should().Be(versionAfter);
+        row.TryGetProperty("updatedBy", out _).Should().BeFalse("the list does not look up the author");
+
+        // An edit that saves no version moves the article on. The version changes, and the author of the
+        // earlier edit is not passed off as the one who made this one: the field is absent.
+        await _articleService.UpdateAsync(article.Id, "Renamed only", null, null, null);
+
+        var renamed = JsonDocument.Parse(await _readTools.GetArticle(article.Id, content: false)).RootElement;
+        renamed.GetProperty("version").GetString().Should().NotBe(versionAfter);
+        renamed.TryGetProperty("updatedBy", out _).Should().BeFalse();
     }
 
     // ───── bee_get_article: files ────────────────────────────────────────────

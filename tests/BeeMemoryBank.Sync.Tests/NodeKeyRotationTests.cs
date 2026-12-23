@@ -179,6 +179,38 @@ public class NodeKeyRotationTests : SyncTestFixture
     }
 
     [Fact]
+    public async Task A_checkpoint_above_every_event_held_here_raises_the_attention_flag()
+    {
+        // Whoever signs with a copy of the old seed names the checkpoint: just under the rotation itself, so that no event this node holds is
+        // above it and the check of unlisted events looks at nothing. An honest re-key names a checkpoint below the oldest event the node still has.
+        (await EventApplier.ApplyAsync(Marker(_peer, _peerSeed, lamport: 60))).Should().Be(EventApplyResult.Applied);
+        (await EventApplier.ApplyAsync(Marker(_peer, _peerSeed, lamport: 65))).Should().Be(EventApplyResult.Applied);
+
+        var (rotation, _, _) = Rotate(_peerPub, _peerSeed, checkpoint: 199, lamport: 200);
+        await EventApplier.ApplyAsync(rotation);
+
+        var draft = new NodeStateDraft();
+        await new RetiredKeyAttentionContributor(Factory).ContributeAsync(draft);
+        draft.AttentionFlags.Should().Contain(EventApplier.RetiredKeyAttentionFlag);
+    }
+
+    [Theory]
+    [InlineData("an honest checkpoint, under the oldest event the node still has", 59)]
+    [InlineData("a node that compacted everything it had", 0)]
+    public async Task An_honest_checkpoint_raises_no_attention_flag(string what, long checkpoint)
+    {
+        var held = Marker(_peer, _peerSeed, lamport: 60);
+        (await EventApplier.ApplyAsync(held)).Should().Be(EventApplyResult.Applied);
+
+        var (rotation, _, _) = Rotate(_peerPub, _peerSeed, checkpoint: checkpoint, listed: [held.EventId], lamport: 200);
+        await EventApplier.ApplyAsync(rotation);
+
+        var draft = new NodeStateDraft();
+        await new RetiredKeyAttentionContributor(Factory).ContributeAsync(draft);
+        draft.AttentionFlags.Should().NotContain(EventApplier.RetiredKeyAttentionFlag, what);
+    }
+
+    [Fact]
     public async Task Competing_rotations_mark_a_conflict_refuse_the_node_and_a_confirm_from_another_superadmin_settles_it()
     {
         var (first, firstEntry, firstSeed) = Rotate(_peerPub, _peerSeed);
@@ -424,7 +456,7 @@ public class NodeKeyRotationTests : SyncTestFixture
 
         var confirm = ConfirmBy2(genuine1, genuineEntry);
         await EventApplier.ApplyOwnNodeKeyConfirmAsync(confirm);
-        (await EventLogRepo.GetByIdAsync(confirm.EventId.ToString("D"))).Should().NotBeNull("the confirm is in the log, to be sent");
+        (await EventLogRepo.GetByIdAsync(confirm.EventId)).Should().NotBeNull("the confirm is in the log, to be sent");
         (await new NodeKeyHistoryStore(Factory).GetConflictAsync(_peer))!.IsOpen.Should().BeFalse();
         (await StoredKeyAsync(_peer)).Should().Equal(genuineEntry.NewPublicKey);
     }

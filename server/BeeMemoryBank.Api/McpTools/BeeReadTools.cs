@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Encodings.Web;
+using BeeMemoryBank.Api.Tools;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Services;
 using Microsoft.AspNetCore.Http;
@@ -27,22 +28,14 @@ public class BeeReadTools(
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
-        WriteIndented = true,
+        WriteIndented = false,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    // For answers where an optional field (bee_get_article's 'files') must be absent, not null.
-    private static readonly JsonSerializerOptions JsonOptsSkipNulls = new(JsonOpts)
-    {
-        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
-    };
-
-    // Shared by bee_list_articles' updatedAfter and bee_get_article_diff's baselineAt. RoundtripKind
-    // preserves whatever Kind the input string implies (Z-suffixed -> Utc, bare -> Unspecified) so the
-    // resulting DateTime re-serializes via the global Dapper DateTimeTypeHandler ("o" format) back into
-    // byte-identical text against tbl_article.updated_at, which itself is a mix of Utc (app writes) and
-    // Unspecified (imported rows without a zone marker) strings. An explicit-offset input parses as Local
-    // and must be normalized to Utc or it would compare against the server machine's local timezone.
+    // Shared by bee_list_articles' updatedAfter and bee_get_article_diff's baselineAt. The result is bound to the
+    // query as "yyyy-MM-dd HH:mm:ss.FFFFFFF" (see DapperConfig), the form the stored times have, whatever its Kind:
+    // Z-suffixed and bare inputs are already UTC, an explicit offset parses as Local and is converted, or it would be
+    // compared as the server machine's local time.
     private static DateTime ParseTimestamp(string input)
     {
         var parsed = DateTime.Parse(input, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
@@ -53,11 +46,16 @@ public class BeeReadTools(
     [McpServerTool(Name = "bee_list_articles")]
     [Description(
         "List articles, optionally filtered by tree path. Soft-deleted articles are not included.\n" +
-        "Returns JSON array: [{ id, title, treePath, status, createdAt, updatedAt }]. " +
+        "Returns JSON array: [{ id, title, treePath, status, createdAt, updatedAt, changedAt, version }]. " +
+        "'updatedAt' is when the author made the article's last edit; 'changedAt' is when this node saw it change, " +
+        "later for an edit that arrived from another node. " +
+        "'version' is an opaque text naming the article's current version (the web API's ETag). Compare it with the " +
+        "value from an earlier call: a different value means the article was edited since. Pass it as expectedVersion " +
+        "to a write so that nothing written in between is lost. " +
         "The treePath filter matches articles whose TreePath equals (or is a descendant of) the given path. " +
         "Omit treePath to list everything. For a tree-structured view with empty folders, use bee_get_tree. " +
-        "Optional updatedAfter (ISO-8601) restricts results to articles whose updatedAt is strictly greater — " +
-        "pass the max updatedAt from your previous call to get just the delta.\n" +
+        "Optional updatedAfter (ISO-8601) restricts results to articles whose changedAt is strictly greater — " +
+        "pass the max changedAt from your previous call to get just the delta.\n" +
         "SCALE: against a large vault this can return tens of thousands of entries. Pass 'limit' " +
         "(+ 'offset' to page further) to fetch one page at a time instead of everything at once — " +
         "pagination is applied by the database, so a limited call is cheap regardless of vault size. " +
@@ -67,7 +65,7 @@ public class BeeReadTools(
         "legacy bare-array response.")]
     public async Task<string> ListArticles(
         [Description("Tree path filter, e.g. '/Work' or '/Work/Dev'. Omit to list all articles.")] string? treePath = null,
-        [Description("ISO-8601 timestamp. Return only articles whose updatedAt is strictly greater (>) than this. Pass the max updatedAt from your previous bee_list_articles call to get just the delta since then.")] string? updatedAfter = null,
+        [Description("ISO-8601 timestamp. Return only articles whose changedAt is strictly greater (>) than this. Pass the max changedAt from your previous bee_list_articles call to get just the delta since then.")] string? updatedAfter = null,
         [Description("Max number of articles to return. null = no pagination (return all matching articles). Use with 'offset' to page through large result sets.")] int? limit = null,
         [Description("Number of matching articles to skip before the returned page (for pagination). Only meaningful together with 'limit'. Default 0.")] int offset = 0)
     {
@@ -89,15 +87,7 @@ public class BeeReadTools(
 
         var articles = await articleService.ListAsync(treePath, parsedUpdatedAfter, appliedLimit, appliedOffset);
 
-        var articleEntries = articles.Select(a => new
-        {
-            id = a.Id,
-            title = a.Title,
-            treePath = a.TreePath,
-            status = a.Status,
-            createdAt = a.CreatedAt,
-            updatedAt = a.UpdatedAt
-        });
+        var articleEntries = articles.Select(ArticleReadTool.ListEntry);
 
         string json;
         if (limit.HasValue || offset != 0)
@@ -124,14 +114,22 @@ public class BeeReadTools(
     [McpServerTool(Name = "bee_get_article")]
     [Description(
         "Get an article (full body by default). Pass content=false for metadata only.\n" +
-        "Returns JSON: { id, title, treePath, tags, relatedCount, relatedStrength, createdAt, updatedAt" +
-        "[, content][, files] }. 'tags' is a string array of tag names on the article. 'relatedCount' = how many " +
+        "Returns JSON: { id, title, treePath, tags, relatedCount, relatedStrength, createdAt, updatedAt, version" +
+        "[, updatedBy][, content][, files] }. 'tags' is a string array of tag names on the article. 'relatedCount' = how many " +
         "other articles share at least one RARE tag with this one (a tag carried by many articles links nothing " +
         "and is not counted); 'relatedStrength' = total number of rare shared tags across those articles. Both are " +
         "a cheap tags-only summary; bee_get_related gives the ranked list, which also uses meaning. " +
         "'files' is present only when the article has attached files " +
         "(images and attachments), also with content=false: [{ mediaId, fileName, contentType, sizeBytes, " +
         "kind ('image' or 'attachment'), createdAt }] — metadata only, never the file bytes; fetch one with bee_get_file.\n" +
+        "'version' is an opaque text naming the article's current version (the web API's ETag), in every form of the " +
+        "answer. Compare it with the value from an earlier call: a different value means the article was edited " +
+        "since, which content=false tells without reading the body; pass it as expectedVersion to a write so that " +
+        "nothing written in between is lost. 'updatedBy' names who made the article's last edit when this " +
+        "node knows it: the author on the newest row of bee_get_article_versions, if that row was saved by that very " +
+        "edit, which only an edit of the body made here does; for an article mirrored from another node, who edited " +
+        "it there as that node reported. It is absent otherwise: after an edit of only the title, path or tags, " +
+        "after an edit that arrived from another node, and for an article not yet edited here.\n" +
         "Soft-deleted articles return \"Error: article {id} was deleted\" (distinct from " +
         "\"not found\" for a nonexistent id), for callers with access to the article's folder.")]
     public async Task<string> GetArticle(
@@ -140,112 +138,27 @@ public class BeeReadTools(
     {
         // No ambient HttpContext means this ran outside a real HTTP request (e.g. a test harness
         // that constructs BeeReadTools directly) -- the primary access gate (GetMetadataAsync's
-        // CallerScope filter, below) already applies regardless, so fail OPEN on just this extra
+        // CallerScope filter) already applies regardless, so fail OPEN on just this extra
         // defense-in-depth re-check rather than deny every caller we have no way to identify.
         // Every real MCP request has a live HttpContext here.
         var httpCtx = httpContextAccessor.HttpContext;
-        int? userId; int? agentId; bool isSuperadmin;
-        if (httpCtx != null)
-            (userId, agentId, isSuperadmin) = BeeMemoryBank.Api.Helpers.CallerIdentity.Extract(httpCtx);
-        else
-            (userId, agentId, isSuperadmin) = (null, null, true);
+        var caller = httpCtx != null
+            ? BeeMemoryBank.Api.Helpers.CallerIdentity.Extract(httpCtx)
+            : new BeeMemoryBank.Api.Helpers.CallerIdentity(null, null, null, true);
 
-        var gate = await BeeMemoryBank.Api.Helpers.ArticleContentPolicy.ResolveAsync(
-            id, content, userId, agentId, isSuperadmin, articleService, session, folderAccess);
+        var view = await new ArticleReadTool(articleService, session, folderAccess, conceptTagRepo, versionRepo)
+            .GetAsync(id, content, caller);
 
-        if (gate.Status == BeeMemoryBank.Api.Helpers.ArticleContentPolicy.Status.NotFound)
-        {
-            // Distinguish "soft-deleted" from "never existed" for callers with access to the
-            // article's folder; GetMetadataAsync(includeDeleted:true) still enforces folder-scope
-            // access inside ArticleRepository.GetByIdAsync, so this cannot leak existence across
-            // an access boundary -- a caller without access sees "not found" either way.
-            var deleted = await articleService.GetMetadataAsync(id, includeDeleted: true);
-            if (deleted != null && deleted.Status != "A")
-                return $"Error: article {id} was deleted (deletedAt: {deleted.DeletedAt:o}).";
-            return $"Error: article {id} not found";
-        }
+        if (view.Status == BeeMemoryBank.Api.Helpers.ArticleContentPolicy.Status.NotFound)
+            return view.Deleted is { } deleted
+                ? $"Error: article {id} was deleted (deletedAt: {deleted.DeletedAt:o})."
+                : $"Error: article {id} not found";
 
-        var article = gate.Article!;
-        var tags = await conceptTagRepo.GetByArticleIdAsync(id);
-        var (relatedCount, relatedStrength) = await conceptTagRepo.GetRelatedTagSummaryAsync(id);
-
-        switch (gate.Status)
-        {
-            case BeeMemoryBank.Api.Helpers.ArticleContentPolicy.Status.Protected:
-                // Protected articles are passphrase-locked end-to-end. An agent has no passphrase
-                // and must never receive (or accidentally rewrite) the BMBENC1 ciphertext.
-                return responseManager.ProcessResponse(JsonSerializer.Serialize(new
-                {
-                    id = article.Id,
-                    title = article.Title,
-                    treePath = article.TreePath,
-                    tags,
-                    relatedCount,
-                    relatedStrength,
-                    content = (string?)null,
-                    isProtected = true,
-                    notice = "This article is password-protected (second-layer encryption). Its body can only be unlocked by a human in the web/mobile UI; agents cannot read or modify it.",
-                    createdAt = article.CreatedAt,
-                    updatedAt = article.UpdatedAt
-                }, JsonOpts));
-
-            case BeeMemoryBank.Api.Helpers.ArticleContentPolicy.Status.Locked:
-                return responseManager.ProcessResponse(JsonSerializer.Serialize(new
-                {
-                    id = article.Id,
-                    title = article.Title,
-                    treePath = article.TreePath,
-                    tags,
-                    relatedCount,
-                    relatedStrength,
-                    content = (string?)null,
-                    isLocked = true,
-                    notice = "The vault is locked. Unlock it to read article content; metadata is still available."
-                }, JsonOpts));
-
-            case BeeMemoryBank.Api.Helpers.ArticleContentPolicy.Status.AccessDenied:
-                return responseManager.ProcessResponse(JsonSerializer.Serialize(new
-                {
-                    id = article.Id,
-                    title = article.Title,
-                    treePath = article.TreePath,
-                    tags,
-                    relatedCount,
-                    relatedStrength,
-                    content = (string?)null,
-                    accessDenied = true,
-                    notice = "You don't have permission to read this article's content."
-                }, JsonOpts));
-
-            case BeeMemoryBank.Api.Helpers.ArticleContentPolicy.Status.Ok when content:
-                return responseManager.ProcessResponse(JsonSerializer.Serialize(new
-                {
-                    id = article.Id,
-                    title = article.Title,
-                    treePath = article.TreePath,
-                    tags,
-                    relatedCount,
-                    relatedStrength,
-                    content = gate.Content,
-                    files = await ListFilesAsync(article),
-                    createdAt = article.CreatedAt,
-                    updatedAt = article.UpdatedAt
-                }, JsonOptsSkipNulls));
-
-            default: // Ok, metadata only (content=false)
-                return responseManager.ProcessResponse(JsonSerializer.Serialize(new
-                {
-                    id = article.Id,
-                    title = article.Title,
-                    treePath = article.TreePath,
-                    tags,
-                    relatedCount,
-                    relatedStrength,
-                    files = await ListFilesAsync(article),
-                    createdAt = article.CreatedAt,
-                    updatedAt = article.UpdatedAt
-                }, JsonOptsSkipNulls));
-        }
+        var files = view.Status == BeeMemoryBank.Api.Helpers.ArticleContentPolicy.Status.Ok ? await ListFilesAsync(view.Article!) : null;
+        // An agent has no passphrase and must never receive (or accidentally rewrite) the ciphertext of a protected body.
+        return responseManager.ProcessResponse(ArticleReadTool.ToJson(view, content,
+            "This article is password-protected (second-layer encryption). Its body can only be unlocked by a human in the web/mobile UI; agents cannot read or modify it.",
+            files, JsonOpts).ToJsonString(JsonOpts));
     }
 
     // One entry per media item of the article, metadata only; null (so the field is omitted) when
@@ -299,13 +212,7 @@ public class BeeReadTools(
 
         // Build the paths payload with the EXACT same anonymous shape callers already see,
         // so omitting depth/limit/offset stays byte-for-byte identical for existing clients.
-        var pathEntries = result.Paths.Select(p => new
-        {
-            path = p.Path,
-            isSystem = p.IsSystem,
-            isRemote = p.IsRemote,
-            articles = p.Articles.Select(a => (object)new { id = a.Id, title = a.Title }).ToList()
-        });
+        var pathEntries = result.Paths.Select(ArticleReadTool.TreeEntry);
 
         // Only attach pagination metadata when the caller actually used a limiting parameter —
         // the no-args call must keep returning exactly { "paths": [...] }.
@@ -448,7 +355,10 @@ public class BeeReadTools(
         var baselineVersion = await versionRepo.GetEarliestAfterAsync(id, baselineAtParsed);
         if (baselineVersion == null)
         {
-            return article.UpdatedAt <= baselineAtParsed
+            // A mirrored article keeps no earlier texts, and its time is the owner's: what counts is when the change was
+            // seen here. Any other article has a version row for every text it lost, dated by this node.
+            var lastChange = article.RemoteSubscriptionId != null ? article.ChangedAt ?? article.UpdatedAt : article.UpdatedAt;
+            return lastChange <= baselineAtParsed
                 ? BuildResponse(null, unchanged: true, similarity: 1.0, tooLarge: false, blocks: [])
                 : BuildResponse(null, unchanged: false, similarity: 0.0, tooLarge: false, blocks: []);
         }

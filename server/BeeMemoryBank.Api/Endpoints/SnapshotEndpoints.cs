@@ -10,6 +10,8 @@ using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Sealed;
 using BeeMemoryBank.Sync;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -129,6 +131,15 @@ public static class SnapshotEndpoints
                 return Results.Json(new ErrorResponse("Invalid master password"), statusCode: 403);
             }
 
+            // A removal of a superadmin that is still open (the service refuses it too): said before a safety backup is made for nothing.
+            try { svc.RequireNoOpenRemoval(); }
+            catch (RestoreRefusedException)
+            {
+                const string why = LocalRestoreCarryOver.OpenRemovalMessage;
+                await auditRepo.LogAsync("snapshot", req.FileName, "snapshot_restore_refused", "web", $"Mode={mode}, by user {actor}: {why}");
+                return Results.BadRequest(new ErrorResponse(why));
+            }
+
             // Audit the intent BEFORE we touch the DB. Restore replaces the
             // entire vault — including tbl_audit_log itself — so a post-action
             // log entry can be wiped out by the very operation it describes.
@@ -138,6 +149,8 @@ public static class SnapshotEndpoints
                 $"Mode={mode}, backupFirst={req.CreateBackupFirst}, by user {actor}");
 
             string? backupFileName = null;
+            var restored = false;
+            var warnings = new List<string>();
             try
             {
                 maintenance.Enter("Restoring from snapshot...");
@@ -158,8 +171,7 @@ public static class SnapshotEndpoints
                 {
                     // filterSecrets: false — the whole point of this copy is to be restorable if
                     // the restore below goes wrong, and a filtered snapshot is neither restorable
-                    // nor complete. Matches the pre-restore backup RestoreInitiatorService takes
-                    // and the pre-update one UpdateService takes.
+                    // nor complete. Matches the pre-restore backup RestoreInitiatorService takes.
                     logger.LogInformation("Creating backup snapshot before restore");
                     var backup = await svc.CreateAsync(filterSecrets: false, ct: ctx.RequestAborted);
                     backupFileName = backup.FileName;
@@ -169,6 +181,8 @@ public static class SnapshotEndpoints
                 logger.LogInformation("Starting restore from {FileName} (mode {Mode})", req.FileName, mode);
                 // Only the standalone restore is served here (release 2.12, plan R2: keep-identity is refused above).
                 var outcome = await svc.RestoreAsync(req.FileName, masterPassword: req.MasterPassword, ct: ctx.RequestAborted);
+                restored = true;
+                warnings.AddRange(outcome.Warnings ?? []);
                 logger.LogInformation("Restore completed successfully");
 
                 // The database on disk is the restored one now, so this entry belongs to the node's
@@ -192,7 +206,8 @@ public static class SnapshotEndpoints
                     backupFileName,
                     mode,
                     newNodeId = outcome.NewNodeId,
-                    nodeName = outcome.NodeDisplayName
+                    nodeName = outcome.NodeDisplayName,
+                    warnings
                 });
             }
             catch (Exception ex) when (ex is NotEnoughMemoryException or InsufficientDiskSpaceException or SnapshotContainerException)
@@ -232,8 +247,14 @@ public static class SnapshotEndpoints
             finally
             {
                 // Whatever happened, do not carry the old vault's key into whatever is on disk now.
-                session.Lock();
-                maintenance.Exit();
+                try { session.Lock(); }
+                catch (Exception ex) when (restored)
+                {
+                    // Into the answer already made, which is sent after this: the restore is done and says so.
+                    logger.LogError(ex, "The node could not lock itself after a restore");
+                    warnings.Add("The node could not lock itself after the restore. Restart it.");
+                }
+                finally { maintenance.Exit(); }
             }
         }).RequireSuperadmin().RequireNonAgent()
             .SingleFlight("snapshot-restore", "A restore of this node");
@@ -261,26 +282,38 @@ public static class SnapshotEndpoints
         {
             if (!session.IsUnlocked) return Results.Json(new ErrorResponse("Session is locked"), statusCode: 403);
 
-            if (!request.HasFormContentType)
+            // Read part by part: a form read as a whole keeps its files in the system's temporary folder, and this file is the vault.
+            if (!MediaTypeHeaderValue.TryParse(request.ContentType, out var contentType)
+                || !contentType.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase)
+                || HeaderUtilities.RemoveQuotes(contentType.Boundary).Value is not { Length: > 0 } boundary)
                 return Results.BadRequest(new { error = "Expected multipart/form-data" });
-
-            var form = await request.ReadFormAsync();
-            var file = form.Files.FirstOrDefault();
-            if (file == null || file.Length == 0)
-                return Results.BadRequest(new { error = "No file provided" });
-
-            const long maxSize = 10L * 1024 * 1024 * 1024;
-            if (file.Length > maxSize)
-                return Results.StatusCode(413);
 
             try
             {
-                await using var stream = file.OpenReadStream();
-                var response = await svc.SaveUploadedAsync(stream);
-                var actor = ctx.Request.Headers["X-User-Id"].FirstOrDefault() ?? "system";
-                await auditRepo.LogAsync("snapshot", file.FileName, "snapshot_uploaded", "web",
-                    $"Snapshot uploaded ({file.Length} bytes) by user {actor}");
-                return Results.Ok(response);
+                var parts = new MultipartReader(boundary, request.Body);
+                while (await parts.ReadNextSectionAsync(ctx.RequestAborted) is { } part)
+                {
+                    if (!ContentDispositionHeaderValue.TryParse(part.ContentDisposition, out var disposition)
+                        || !(disposition.FileName.HasValue || disposition.FileNameStar.HasValue))
+                        continue;
+                    var name = HeaderUtilities.RemoveQuotes(disposition.FileNameStar.HasValue ? disposition.FileNameStar : disposition.FileName).Value ?? "";
+                    var response = await svc.SaveUploadedAsync(part.Body);
+                    var actor = ctx.Request.Headers["X-User-Id"].FirstOrDefault() ?? "system";
+                    await auditRepo.LogAsync("snapshot", name, "snapshot_uploaded", "web",
+                        $"Snapshot uploaded ({response.FileSizeBytes} bytes) by user {actor}");
+                    return Results.Ok(response);
+                }
+
+                return Results.BadRequest(new { error = "No file provided" });
+            }
+            catch (BadHttpRequestException ex)
+            {
+                // The server's own refusal of the request (too large a body among them), met while the file was read.
+                return Results.StatusCode(ex.StatusCode);
+            }
+            catch (InvalidDataException)
+            {
+                return Results.BadRequest(new ErrorResponse("The upload could not be read."));
             }
             catch (InvalidOperationException ex)
             {
@@ -504,12 +537,13 @@ public static class SnapshotEndpoints
         group.MapPost("/restore/continue-without-backup", async (
             RestoreContinueWithoutBackupRequest req,
             RestoreInitiatorService restoreSvc,
+            IHostApplicationLifetime lifetime,
             HttpContext ctx,
             ILogger<Program> logger) =>
         {
             try
             {
-                await restoreSvc.ContinueWithoutBackupAsync(req.EventId.ToString(), req.MasterPassword);
+                await restoreSvc.StartContinueWithoutBackupAsync(req.EventId.ToString(), req.MasterPassword, lifetime.ApplicationStopping);
                 return Results.Accepted();
             }
             catch (UnauthorizedAccessException)

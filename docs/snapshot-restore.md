@@ -24,7 +24,7 @@ The server is unavailable while a restore runs. When it ends the vault is locked
 **A restore never produces an unencrypted node (2.6.2).** Every restore of every kind ends in a node whose database is
 encrypted:
 
-- a restore **into** an existing node (this node only, the whole network, the safety-backup put-back) is refused, before
+- a restore **into** an existing node (this node only, the whole network) is refused, before
   anything is changed, when that node's database is not encrypted yet: "This node's database is not encrypted, and a
   restore never produces an unencrypted node. Encrypt this node first (Admin, Database encryption), then restore.";
 - a snapshot, a join package or a blind copy that holds an **unencrypted database** is refused, whatever it is called and
@@ -52,8 +52,11 @@ not in the operating system's temp folder, and are removed when the join or rest
 between, the leftover is removed at the next start of the node, of the phone app, or of `bmb join`.
 
 The `tmp/` folder itself is owner-only too, and so are the SQLite files that SQLite creates beside a working copy: on
-Windows they take the folder's ACL. A restore, a join or a snapshot whose folder or file cannot be removed fails with
-repair required; it is never reported as done.
+Windows they take the folder's ACL. A join or a snapshot whose folder or file cannot be removed fails with
+repair required; it is never reported as done. So does a restore that has not replaced the database yet. Once a restore
+has replaced it, the restore is done, and what cannot be finished afterwards (a working copy that stays, attachments that
+do not move into place, a step that follows the restore) is a **warning** of the restore: it is shown on the sign-in page
+(and printed by `bmb`), and the node tries again at its next start.
 
 ## Restore this node only
 
@@ -74,6 +77,41 @@ retired-key links and open older material — see below.) A restore cannot bring
 removed-person tombstones survive it, and the rule that refuses a removed person is enforced again after the restore and
 at the next start.
 
+**What this node learned since the snapshot is kept.** A restore of this node replaces its content with the snapshot's,
+but not its memory of what must stay away. Before the swap, the snapshot's database (brought up to the current schema,
+if the backup is older) takes over from the live one:
+
+- the removed-person tombstones, and the records of finished removals (with the role and folders of a demotion, so that a
+  demoted person is demoted again, not deleted, and comes out with the role, the folder rules and the access they have now,
+  not those of the day of the demotion). A removal the snapshot still shows as open is finished as it was meant;
+- what became of the **accounts** since: one that was deleted is deleted again, a superadmin demoted by hand is demoted
+  again, one that moved to another role keeps the role and the folder rules of their own it has now, and a role deleted and
+  made again under the same name comes as it is now, with its rules. A superadmin promoted since is as the snapshot has
+  them;
+- the trace of permanent deletions (`tbl_hard_delete_audit`), so that purged content does not come back by sync;
+- the folder rules that **forbid** something or make it **read-only** (per user and per role) where the snapshot does not
+  already say as much for that path. A rule whose folder the snapshot does not have stays on a deleted folder of that path;
+  one whose folder the snapshot has under another path goes with it too (a read-only mark only where reading there is
+  already given). People are recognised by their person id (in a backup from before 2.12, by account id **and** name);
+- the rules **kept by path** (what a deleted folder left behind): they also apply where the snapshot holds their folder
+  under another path;
+- the **limits**: an account or a role that sees only listed folders now does not come back seeing the whole vault, and
+  then its list of allowed folders comes with it. A backup from before access modes has them worked out from its own
+  rules first. Otherwise a plain allow is not taken over: the snapshot says what was permitted then, so an allow removed
+  since comes back. An allow of a deleted folder is not moved onto another folder that has its path; the folder it was
+  given for may itself come back, and then it applies again.
+
+**Search starts again** after either restore: the index, the record of what is indexed and embedded, and the results kept
+ready are dropped, and the restored content is indexed anew.
+
+**It is refused while a superadmin is being removed** (the removal is open): the restored data could bring that person
+back. Finish the removal (Admin → Users), then restore. A node that was **offline** may not know that a removal started
+elsewhere, and then nothing here can refuse or carry it: after restoring such a node, check Admin → Users.
+
+**AI chats** (`chat.db`) are not part of a snapshot and stay. After a restore account numbers start again from the
+snapshot's, so a conversation and a person's chat choices belong to the **person** (person id), not to the number: a new
+user who gets an old number does not see them.
+
 What happens, in order:
 
 1. The master password is checked and the vault is unlocked for the work. If "Create backup before restore" is
@@ -93,11 +131,11 @@ What happens, in order:
    password does not open its key slots — the restore is refused before anything is replaced. An encrypted
    snapshot from a different vault is likewise refused before anything is replaced: its key slots cannot be
    read until the database has already been decrypted with this vault's master key.
-5. The staged database replaces the live one, the media are swapped in, and the vault is locked. The live file is
-   replaced behind the node's connection barrier, on a plain and on an encrypted node alike (a restore, and the
-   put-back of a failed network restore): new database connections wait, the ones in use are waited for (30 seconds
-   at most), and only then does the file change, so no connection can go on writing the old file. If work of the node
-   does not finish in time, the restore says so and nothing has been changed; try again in a minute.
+5. The staged database (with what this node keeps, above) replaces the live one, the media are swapped in, and the vault
+   is locked. The live file is replaced behind the node's connection barrier: new database connections wait, the ones in
+   use are waited for (30 seconds at most), and only then does the file change, so no connection can go on writing the old
+   file. If work of the node does not finish in time, the restore says so and nothing has been changed; try again in a
+   minute.
 
 **What you have to do afterwards**
 
@@ -135,12 +173,25 @@ How it works:
 3. Blind copies are not restored: they are flagged for a reseed.
 4. Keep this node running and reachable until the others have fetched the copy; they download it from here.
 
-What stays as it is on every node: its identity, users, key slots and the nodes it trusts. The **monotonic** tables are
+What stays as it is on every node: its identity, users, key slots, the nodes it trusts and how far it has read each of
+their logs. **Folder rules** stay on their paths: a rule on a folder the snapshot does not have, or has under another id
+(a folder made by saving an article has its own id on each node), is put on the folder of the same path, or on a deleted
+folder of that path when the snapshot has none; a deny also follows its folder where the snapshot has it under another
+path, and so does a read-only mark where reading there is already given. No rule is dropped. The **monotonic** tables are
 merged, never replaced (insert-or-ignore, no delete): since 2.12 the retired-key links (`tbl_dek_retired_link`) and the
 node-key history (`tbl_node_key_history`), so a restore cannot lose the links that open older material or resurrect a
-retired identity key. The accounts-node designation (`tbl_accounts_home`) is merged by its newest version, so a restore
+retired identity key; and the metadata keys (`tbl_metadata_key`), so a node goes on writing under the newest key. The accounts-node designation (`tbl_accounts_home`) is merged by its newest version, so a restore
 never rolls back to an older (or empty) designation. The removed-person tombstones (`tbl_removed_person`) are merged the
 same way, so a restore cannot bring a removed person back.
+
+A network restore is done when its database transaction has committed: the node's row for it then says applied, and what
+fails afterwards is a warning, never a failed restore. Before the commit there is nothing to undo (the live database is
+as it was, and the safety backup taken first is the way back from a restore you regret). The "Continue without backup"
+button on the sign-in page starts the same apply when there was no room for the safety backup.
+
+**Older versions in the network.** Each node applies a restore with its own code, so a node that runs an older version
+may not be able to apply it (it rewrites its read positions, or fails on a folder rule). The dialog names the trusted
+nodes that reported an older version; update them first, or restore anyway.
 
 From the command line: `bmb snapshot restore-network <file name or id>`; the API is
 `POST /api/snapshots/restore-network` (superadmin, not an agent key; the Admin page also sends the master
@@ -197,7 +248,8 @@ What the restore does, in this order, and what it refuses:
 1. **Checks the source.** A package is verified by the format-2 reader against the key the restore code (or the phone's pairing record)
    names: both signatures, every entry's hash, the baseline's producer (a superadmin of the package's own whitelist) and its signature. A folder's
    baseline must match the signed record in its database and be signed by a superadmin the copy knows.
-2. **Recovers the keys from the password** (recovery boxes and the chain of retired master keys, as for any restore) and opens every metadata
+2. **Recovers the keys from the password** (recovery boxes and the chain of retired master keys, as for any restore; the password of any
+   superadmin who signed in on a computer opens one of its boxes, [ADR 0014](adr/0014-people-and-shared-nodes.md)) and opens every metadata
    key with the master key of its fingerprint. A baseline whose key no recovered key opens is refused before anything is written.
 3. **Imports** the baseline (decrypted into an owner-only staging folder), the control tables and the blobs, then makes the identity, the
    slot and the admin.

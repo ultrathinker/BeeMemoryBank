@@ -26,12 +26,24 @@ public interface IEventLogRepository
     /// event stream.
     /// </summary>
     Task<List<SyncEvent>> GetRecentAsync(int limit = 50, int offset = 0, string? eventType = null);
+    /// <summary>
+    /// Activity-log page strictly before <paramref name="beforeSequenceNum"/> (or from the newest row
+    /// when null), optionally filtered by <paramref name="articleId"/> and/or <paramref name="eventType"/>
+    /// at SQL level, newest first. Used for keyset pagination without OFFSET duplicates, skips or quadratic scans.
+    /// </summary>
+    Task<List<SyncEvent>> GetActivityPageAsync(
+        long? beforeSequenceNum, int limit, Guid? articleId = null, string? eventType = null);
     Task<int> GetTotalCountAsync();
     Task<List<SyncEvent>> GetByArticleAsync(Guid articleId, int limit = 50);
     Task<List<SyncEvent>> GetLocalEventsAfterSequenceAsync(Guid nodeId, long afterSequenceNum, int limit = 1000);
     /// <summary>All events except those originating from the specified node (for relay/gossip push).</summary>
     Task<List<SyncEvent>> GetEventsToRelayAsync(Guid excludeNodeId, long afterSequenceNum, int limit = 1000);
-    Task<bool> IsHardDeletedAsync(string entityId, long lamportTs);
+    /// <summary>
+    /// The versions at which the purge audit names one of <paramref name="identifiers"/>, in rows of
+    /// <paramref name="entityType"/> when given. The caller compares them with its write through <c>ConflictResolver</c>.
+    /// A row that names no source node answers with the highest node id, so it wins a tie.
+    /// </summary>
+    Task<IReadOnlyList<RowVersion>> GetHardDeleteVersionsAsync(IReadOnlyCollection<string> identifiers, string? entityType = null);
     Task<long?> GetMinSequenceAsync();
     Task<long> GetMaxSequenceAsync();
     Task<int> DeleteUpToAsync(long cpSequenceNum);
@@ -60,7 +72,7 @@ public interface IEventLogRepository
     /// not "undelivered" to it.
     /// </summary>
     Task<int> CountEventsToRelayAfterAsync(Guid excludeNodeId, long afterSequenceNum);
-    Task<SyncEvent?> GetByIdAsync(string eventId);
+    Task<SyncEvent?> GetByIdAsync(Guid eventId);
 
     // ─── Held events (step-a-spec 6) ────────────────────────────────────────
 

@@ -11,6 +11,8 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Hosting;
@@ -511,7 +513,8 @@ public static class Program
                     BuildLan(https),
                     BuildLock(),
                     BuildAlarms(),
-                    lanPort),
+                    lanPort,
+                    childrenProvider: () => orchestrator.ReadyChildren),
                 front => front.StartAsync());
 
             try
@@ -645,10 +648,13 @@ public static class Program
         LanControl? lan = null,
         NodeLockControl? lockControl = null,
         NodeAlarmsControl? alarmsControl = null,
-        int httpsPort = NodeFront.HttpsPort)
+        int httpsPort = NodeFront.HttpsPort,
+        Func<IReadOnlyDictionary<string, BeeMemoryBank.Hosting.ReadyFileInfo>>? childrenProvider = null)
     {
         var builder = WebApplication.CreateBuilder(webArgs);
-        var front = NodeFrontBuilder.Build(builder, readyChildren, enableHttps, dataPath, lan, lockControl, alarmsControl, httpsPort);
+        builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(options =>
+            options.BackgroundServiceExceptionBehavior = Microsoft.Extensions.Hosting.BackgroundServiceExceptionBehavior.Ignore);
+        var front = NodeFrontBuilder.Build(builder, readyChildren, enableHttps, dataPath, lan, lockControl, alarmsControl, httpsPort, childrenProvider);
         var app = builder.Build();
         front.MapEndpoints(app);
         return app;

@@ -18,7 +18,15 @@ public interface IMediaRepository
     Task SoftDeleteByArticleIdAsync(Guid articleId, IDbTransaction? transaction = null);
     Task<List<Media>> GetDeletedOlderThanAsync(DateTime cutoff);
     Task<List<Media>> GetOrphanedOlderThanAsync(DateTime cutoff);
-    Task DeleteByIdAsync(Guid id);
+    /// <summary>
+    /// Removes the row only if it is still what <see cref="GetOrphanedOlderThanAsync"/> selects for this cutoff, asked again by
+    /// the deleting statement itself, and runs <paramref name="removeFile"/> under the same write lock, so that no row of this
+    /// id can appear before the file is gone. False: the row stayed, and nothing was run.
+    /// </summary>
+    Task<bool> DeleteOrphanAsync(Guid id, DateTime cutoff, Action removeFile);
+
+    /// <summary>The same for a row of <see cref="GetDeletedOlderThanAsync"/>.</summary>
+    Task<bool> DeleteExpiredAsync(Guid id, DateTime cutoff, Action removeFile);
     /// <summary>
     /// Soft-deletes one media row. With a transaction, the ACL guard and update run on the
     /// caller's connection and commit with its related writes; otherwise this method owns its
@@ -48,4 +56,16 @@ public interface IMediaRepository
     /// transaction so the media-delete event can commit with it. True if a row changed.
     /// </summary>
     Task<bool> SoftDeleteOwnedOrphanAsync(Guid id, string uploadedBy, IDbTransaction transaction);
+
+    /// <summary>
+    /// Sets an unlinked upload aside for an article that is not here (see <see cref="Media.AwaitingByLink"/>). A local user's
+    /// upload is taken only with <paramref name="takeLocalUpload"/>: its uploader loses it to that article.
+    /// </summary>
+    Task AwaitArticleAsync(Guid mediaId, Guid articleId, long lamportTs, Guid? sourceNodeId, bool takeLocalUpload);
+
+    /// <summary>Links the uploads set aside for this article, if it is here now.</summary>
+    Task AttachAwaitingAsync(Guid articleId);
+
+    /// <summary>Links every upload set aside for an article that is here, under the same conditions.</summary>
+    Task AttachAllAwaitingAsync();
 }

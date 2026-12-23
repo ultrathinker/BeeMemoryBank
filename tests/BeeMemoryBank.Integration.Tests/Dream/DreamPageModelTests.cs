@@ -30,7 +30,7 @@ public class DreamPageModelTests
         foreach (var needed in new[]
         {
             "bands_follow_the_score", "every_outcome_has_words_and_a_colour", "a_history_row_has_the_big_numbers", "the_card_has_the_buttons_the_api_allows",
-            "apply_says_exactly_what_it_will_do", "dismiss_offers_four_reaches", "the_feed_adds_what_is_new_in_order_and_never_twice", "every_function_tolerates_a_stub_answer",
+            "apply_says_exactly_what_it_will_do", "move_apply_names_people_and_roles_whose_access_changes", "dismiss_offers_four_reaches", "the_feed_adds_what_is_new_in_order_and_never_twice", "every_function_tolerates_a_stub_answer",
         })
             Assert.Contains(needed, names);
     }

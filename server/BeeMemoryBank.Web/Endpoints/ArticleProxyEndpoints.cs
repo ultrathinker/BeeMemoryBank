@@ -33,16 +33,12 @@ public static class ArticleProxyEndpoints
         {
             var req = await ctx.Request.ReadFromJsonAsync<UpdateArticleProxyRequest>();
             if (req == null) return Results.BadRequest();
-            // Editing a protected article: forward the passphrase so the API re-wraps the new body.
-            if (!string.IsNullOrEmpty(req.Passphrase) && req.Content != null)
-            {
-                var (art, status, error) = await api.UpdateProtectedArticleAsync(id, req.Title, req.TreePath, req.Content, req.Passphrase);
-                return art != null ? Results.Ok(art) : Results.Json(new { error = error ?? "Update failed" }, statusCode: status);
-            }
-            var (updated, updStatus, updError, updCode) = await api.UpdateArticleForProxyAsync(id, req.Title, req.TreePath, req.Content);
-            return updated != null
-                ? Results.Ok(updated)
-                : Results.Json(new { error = updError ?? "Update failed", code = updCode }, statusCode: updStatus);
+            // One save: the passphrase (of a protected article), the tags and the version the edit is based on go along,
+            // and the API's answer comes back as it is (a changed article brings its current text with it).
+            var (status, body) = await api.PutArticleForProxyAsync(id,
+                new { req.Title, req.TreePath, req.Content, req.ConceptTags, req.Passphrase }, req.Version);
+            if (body == null) return Results.Json(new { error = "Update failed" }, statusCode: status < 400 ? 502 : status);
+            return Results.Json(body, statusCode: status);
         }).RequireAuthorization();
 
         // ─── Protected ("second-layer") articles ───────────────────────────────────

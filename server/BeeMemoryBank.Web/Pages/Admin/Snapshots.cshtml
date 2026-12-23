@@ -30,6 +30,14 @@
     </details>
 }
 
+@if (Model.NetworkRestoreFailure is { } restoreFailure)
+{
+    <sl-alert variant="warning" open id="network-restore-failed" style="margin-bottom:16px;">
+        <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+        <strong>The network restore failed.</strong> @restoreFailure
+    </sl-alert>
+}
+
 @* The upload, the restore and the network restore are sent by admin.js with this token (no form of the page may be there to carry one: an empty list has none). *@
 @Html.AntiForgeryToken()
 
@@ -133,6 +141,7 @@ else
             <strong>This node becomes a new node.</strong> Everything on this node is replaced with the snapshot, and:
             <ul style="margin:8px 0 0 20px;">
                 <li>It gets a <strong>new identity</strong>: a new node id and a new signing key (the name stays).</li>
+                <li>If this node has been offline, it may not know that a superadmin was removed meanwhile: check Admin &rarr; Users afterwards.</li>
                 <li>It <strong>forgets</strong> the nodes it trusted (@activePeers now), its <strong>blind copies</strong> (on a PC, a Mac or a phone) and its <strong>sync history</strong>.</li>
                 <li>Your other devices still know the old node: <strong>join them to this node again</strong>.</li>
                 <li><strong>Pair the blind copies again.</strong></li>
@@ -153,6 +162,10 @@ else
                     </details></li>
                 <li>Keep this node running and reachable: the others download the snapshot from it (the offer is open for 30 days).</li>
                 <li>Blind copies are reseeded.</li>
+                @if (Model.OlderNodes.Count > 0)
+                {
+                    <li id="restore-older-nodes"><strong>Older version on @string.Join(", ", Model.OlderNodes).</strong> The restore may not go through there; update them first, or restore anyway.</li>
+                }
                 <li>A safety backup of this node is always taken first.</li>
             </ul>
             <div style="margin-top:8px;">Only a superadmin can start it, and the vault must be unlocked.</div>

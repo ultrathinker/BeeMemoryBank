@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync.Metadata;
 using Dapper;
 using Microsoft.Data.Sqlite;
@@ -20,7 +21,7 @@ public sealed partial class BaselineStore
         "tbl_blob", "tbl_compaction_log", "tbl_dek_retired_link", "tbl_dek_rotation_state", "tbl_event", "tbl_metadata_activation",
         "tbl_metadata_key", "tbl_migration", "tbl_migration_marker", "tbl_node_identity", "tbl_node_key_conflict", "tbl_node_key_history",
         "tbl_node_state", "tbl_recovery_box",
-        "tbl_recovery_box_check", "tbl_recovery_box_pending_retire", "tbl_restore_event_state", "tbl_restore_replay_shield",
+        "tbl_recovery_box_check", "tbl_recovery_box_covered", "tbl_recovery_box_pending_retire", "tbl_restore_event_state", "tbl_restore_replay_shield",
         "tbl_sealed_secret", "tbl_state_anchor", "tbl_sync_position", "tbl_sync_push_position", "tbl_sync_quarantine",
         "tbl_whitelist",
     ];
@@ -76,7 +77,7 @@ public sealed partial class BaselineStore
             var operational = new HashSet<string>(OperationalTables, StringComparer.Ordinal);
             var removed = 0;
 
-            using (var tx = conn.BeginTransaction())
+            using (var tx = conn.BeginWriteTransaction())
             {
                 foreach (var (name, _) in schema)
                 {

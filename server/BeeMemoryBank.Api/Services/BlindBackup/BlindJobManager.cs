@@ -242,28 +242,32 @@ public sealed class BlindJobManager
     private async Task RunAsync(RunningJob job, Func<BlindJobContext, CancellationToken, Task> work, CancellationToken ct)
     {
         var ctx = new BlindJobContext(job, this);
-        job.State = BlindJobState.Running;
+        lock (_sync) job.State = BlindJobState.Running;
         try
         {
             await work(ctx, ct);
-            job.State = BlindJobState.Done;
+            lock (_sync) job.State = BlindJobState.Done;
         }
         catch (OperationCanceledException)
         {
-            job.State = BlindJobState.Cancelled;
+            lock (_sync) job.State = BlindJobState.Cancelled;
         }
         catch (Exception ex)
         {
-            job.State = BlindJobState.Failed;
             // The detail is shown on the node's pages and kept in its history: a failure of a call to the backup target is told as a kind of failure (FailureText).
-            job.Detail = BeeMemoryBank.Sync.FailureText.Say(ex);
+            var detail = BeeMemoryBank.Sync.FailureText.Say(ex);
+            lock (_sync)
+            {
+                job.Detail = detail;
+                job.State = BlindJobState.Failed;
+            }
             _logger.LogError(ex, "Blind job {Kind} {Id} failed", job.Kind, job.Id);
         }
         finally
         {
-            job.FinishedAt = DateTime.UtcNow;
             lock (_sync)
             {
+                job.FinishedAt = DateTime.UtcNow;
                 _history.Insert(0, job.ToRecord());
                 if (_history.Count > 50) _history.RemoveAt(_history.Count - 1);
                 _current = null;
@@ -449,7 +453,7 @@ public sealed class BlindJobManager
         lock (_sync)
         {
             var list = new List<BlindJobStatus>();
-            if (_current is { State: BlindJobState.Queued or BlindJobState.Running } cur)
+            if (_current is { } cur)
             {
                 cur.ModeName = _mode.Name();
                 list.Add(cur.ToStatus());

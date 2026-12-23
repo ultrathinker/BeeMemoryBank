@@ -50,3 +50,9 @@ public record DeliveryNodeDto(Guid NodeId, string DisplayName, string State, boo
 
 /// <summary><c>GET /api/sync/delivery-status</c>.</summary>
 public record DeliveryStatusDto(Guid? NodeId, bool IsInvisible, List<DeliveryNodeDto> Nodes);
+
+/// <summary>One change this node has failed to apply (<c>GET /api/sync/quarantine</c>). <c>Quarantined</c>: given up on; otherwise it is still retried.</summary>
+public sealed record QuarantinedChangeDto(Guid EventId, string EventType, Guid OriginNodeId, DateTime FirstFailedAtUtc, bool Quarantined);
+
+/// <summary>The answer of "try again" on one of them.</summary>
+public sealed record QuarantineRetryDto(string Outcome, string Message);

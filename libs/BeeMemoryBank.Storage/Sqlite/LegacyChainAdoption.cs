@@ -84,7 +84,7 @@ internal static class LegacyChainAdoption
         {
             try
             {
-                return connection.BeginTransaction();
+                return connection.BeginWriteTransaction();
             }
             catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 && DateTime.UtcNow < until)
             {

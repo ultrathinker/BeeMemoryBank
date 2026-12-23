@@ -84,7 +84,7 @@ public partial class ConceptTagRepository(
         }
 
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         await SetForArticleCoreAsync(conn, tx, articleId, conceptNames);
         tx.Commit();
     }
@@ -195,7 +195,7 @@ public partial class ConceptTagRepository(
     public async Task RenameAsync(string name, string newName)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         // Allow case-only changes (e.g. "foo" → "FOO") — skip duplicate check in that case
         if (!string.Equals(name, newName, StringComparison.OrdinalIgnoreCase))
@@ -226,7 +226,7 @@ public partial class ConceptTagRepository(
             throw new InvalidOperationException("Cannot merge a concept tag into itself.");
 
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         var sourceId = await conn.QueryFirstOrDefaultAsync<int?>(
             "SELECT id FROM tbl_concept_tag WHERE name = @source COLLATE NOCASE",
@@ -259,7 +259,7 @@ public partial class ConceptTagRepository(
     public async Task DeleteAsync(string name)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         var id = await conn.QueryFirstOrDefaultAsync<int?>(
             "SELECT id FROM tbl_concept_tag WHERE name = @name COLLATE NOCASE",

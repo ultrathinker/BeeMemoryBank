@@ -3,6 +3,7 @@ using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using Dapper;
+using System.Data;
 
 namespace BeeMemoryBank.Storage.Sqlite;
 
@@ -137,6 +138,7 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
                 $"Folder path '{folder.Path}' is reserved for the system. Use FolderService.EnsureSystemFolderAsync.");
 
         using var conn = OpenConnection();
+        using var tx = conn.BeginWriteTransaction();
         await conn.ExecuteAsync(
             @"INSERT INTO tbl_folder
               (id, path, name, parent_path, status, lamport_ts, source_node_id, created_at, updated_at, deleted_at, cascade_delete_op_id, is_system, remote_subscription_id, remote_origin_id)
@@ -149,7 +151,63 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
                 IsSystem = folder.IsSystem ? 1 : 0,
                 folder.RemoteSubscriptionId,
                 folder.RemoteOriginId
-            });
+            }, tx);
+        if (folder.Status == "A") await TakeOverRulesOfThePathAsync(conn, tx, folder.Id, folder.Path);
+        tx.Commit();
+        FoldersChanged();
+    }
+
+    /// <summary>After every committed change of a folder's state or path: cached rule sets were read against the folders of before.</summary>
+    private void FoldersChanged() => FolderAccessService.InvalidateDatabase(Factory.DatabaseId);
+
+    private static readonly (string Rows, string Kept, string Subject)[] RuleTables =
+    [
+        ("tbl_folder_acl_entry", "tbl_folder_acl_path", "user_id"),
+        ("tbl_role_folder_acl_entry", "tbl_role_folder_acl_path", "role_name"),
+    ];
+
+    /// <summary>
+    /// A folder made at a path that rules already name (a folder deleted there before): its denies and read-only marks apply to the new folder
+    /// by themselves, and are written onto it so that renaming it takes them along. What an allow granted is not: the administrator says again
+    /// who may see the new folder.
+    /// </summary>
+    private static async Task TakeOverRulesOfThePathAsync(IDbConnection conn, IDbTransaction tx, Guid folderId, string path)
+    {
+        var args = new { folderId, path, now = DateTime.UtcNow };
+        foreach (var (rows, kept, subject) in RuleTables)
+        {
+            var onTwins = $"{rows} e JOIN tbl_folder f ON f.id = e.folder_id WHERE f.path = @path AND f.id <> @folderId";
+
+            await conn.ExecuteAsync(
+                $@"INSERT OR IGNORE INTO {rows} ({subject}, folder_id, effect, created_at, is_read_only)
+                   SELECT {subject}, @folderId, 'deny', @now, 0
+                     FROM (SELECT e.{subject} FROM {onTwins} AND e.effect = 'deny'
+                           UNION SELECT {subject} FROM {kept} WHERE folder_path = @path AND effect = 'deny')", args, tx);
+
+            // A read-only mark cannot be written onto the new folder (an allow row there would grant). It is kept by path, under the id of
+            // the folder it was on, so that removing that old rule never touches a rule of the new folder; follows_id takes it along when
+            // the new folder is renamed.
+            await conn.ExecuteAsync(
+                $@"INSERT OR IGNORE INTO {kept} ({subject}, folder_id, follows_id, folder_path, effect, is_read_only, created_at)
+                   SELECT {subject}, origin, @folderId, @path, 'allow', 1, @now
+                     FROM (SELECT e.{subject}, e.folder_id AS origin FROM {onTwins} AND e.effect = 'allow' AND e.is_read_only = 1
+                           UNION SELECT {subject}, folder_id FROM {kept} WHERE folder_path = @path AND effect = 'allow' AND is_read_only = 1)", args, tx);
+        }
+    }
+
+    /// <summary>The rules that are kept by path follow a rename: the ones carried for the renamed folder, and the ones of anything below it.</summary>
+    private static async Task MoveKeptRulesAsync(IDbConnection conn, IDbTransaction tx, Guid folderId, string oldPath, string newPath)
+    {
+        var (oldLo, oldHi) = TreePathSql.DescendantRange(oldPath);
+        foreach (var (_, kept, _) in RuleTables)
+        {
+            await conn.ExecuteAsync(
+                $"UPDATE OR REPLACE {kept} SET folder_path = @newPath WHERE follows_id = @folderId AND folder_path = @oldPath",
+                new { folderId, oldPath, newPath }, tx);
+            await conn.ExecuteAsync(
+                $"UPDATE OR REPLACE {kept} SET folder_path = @newPath || SUBSTR(folder_path, LENGTH(@oldPath) + 1) WHERE folder_path >= @oldLo AND folder_path < @oldHi",
+                new { oldPath, newPath, oldLo, oldHi }, tx);
+        }
     }
 
     public async Task UpdateAsync(Folder folder)
@@ -166,14 +224,14 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         // The guard read and the UPDATE below must run inside the SAME transaction, not just
         // the same connection: otherwise a concurrent write that sets remote_subscription_id
         // between them (e.g. a sync event turning this folder into a mirrored remote share)
-        // is never seen and this UPDATE proceeds anyway. BeginTransaction() here issues
+        // is never seen and this UPDATE proceeds anyway. BeginWriteTransaction() here issues
         // BEGIN IMMEDIATE, which takes SQLite's write lock the instant the transaction opens
         // (see DbConnectionFactory.CreateConnection), so opening the connection+transaction
         // FIRST and running both the guard query and the UPDATE against it closes that window.
-        // Keep everything between BeginTransaction() and Commit() cheap: the write lock is held
+        // Keep everything between BeginWriteTransaction() and Commit() cheap: the write lock is held
         // for the whole span.
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         if (!_holder.Scope.IsSuperadmin)
         {
@@ -205,6 +263,7 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
             }, tx);
 
         tx.Commit();
+        FoldersChanged();
     }
 
     public async Task SoftDeleteAsync(Guid id, DateTime deletedAt, Guid? cascadeOpId = null)
@@ -215,7 +274,7 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         // authorization decision the guard just made. See the SECURITY comment in UpdateAsync
         // for the full BEGIN IMMEDIATE / write-lock reasoning.
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         if (!_holder.Scope.IsSuperadmin)
         {
@@ -239,6 +298,7 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
             new { id, now, cascadeOpId }, tx);
 
         tx.Commit();
+        FoldersChanged();
     }
 
     public async Task SetDeleteVersionAsync(Guid id, RowVersion version)
@@ -265,15 +325,15 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         // pathPrefix between them is never re-checked: the UPDATE's range match sweeps it up and
         // soft-deletes it without it ever having been authorized.
         //
-        // BeginTransaction() on this provider issues BEGIN IMMEDIATE, which takes SQLite's write
+        // BeginWriteTransaction() on this provider issues BEGIN IMMEDIATE, which takes SQLite's write
         // lock the instant the transaction opens (see DbConnectionFactory.CreateConnection), so any
         // concurrent writer that would create or move a folder under this prefix blocks until this
         // transaction ends, and the descendant set the scan cleared is still accurate when the
         // UPDATE runs. Do not move the scan to a separate, short-lived connection "to keep it
-        // simple" -- that reopens the race. Keep everything between BeginTransaction() and
+        // simple" -- that reopens the race. Keep everything between BeginWriteTransaction() and
         // Commit() cheap: the write lock is held for the whole span.
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         // The two checks above only cover pathPrefix itself. A caller can be authorized on the
         // TOP of a subtree (e.g. allow=/, deny=/Work/Secret) while a DESCENDANT under it is
@@ -294,6 +354,7 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
             new { lo, hi, now, cascadeOpId }, tx);
 
         tx.Commit();
+        FoldersChanged();
         return affected;
     }
 
@@ -371,7 +432,7 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         var newParentPath = GetParentPath(newPath);
         var (oldLo, oldHi) = TreePathSql.DescendantRange(oldPath);
 
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         try
         {
             await conn.ExecuteAsync(
@@ -403,7 +464,10 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
                 new { newPath, oldPath, oldLo, oldHi },
                 tx);
 
+            await MoveKeptRulesAsync(conn, tx, folderId, oldPath, newPath);
+
             tx.Commit();
+            FoldersChanged();
             return childRows;
         }
         catch
@@ -510,18 +574,41 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
 
     public async Task<List<Folder>> SearchAsync(string query)
     {
-        // FTS5-backed search over fts_folder (name + path), mirroring ArticleRepository.
-        // Same tokenize→stem→quoted-prefix MATCH build; same empty-query short-circuit; same
-        // status = 'A' re-filter at the join (soft-deleted folders linger in the FTS index).
-        // bm25 weights name above path; the underscore-prefix-sorts-first quirk stays primary.
+        // FTS5-backed search over fts_folder (name + path), mirroring ArticleRepository:
+        // quoted prefix tokens for stems >= 5 chars and bounded OR inflection groups for shorter
+        // stems, plus exact-token expressions for tier ranking (exact name > name > exact path >
+        // path, with BM25 breaking ties within a tier and underscore-prefix sorting primary).
+        // status = 'A' is re-filtered at the join (soft-deleted folders linger in the FTS index).
         var matchExpr = FtsQueryBuilder.BuildMatchExpression(query);
         if (matchExpr == null)
         {
             return [];
         }
+        var exactExpr = FtsQueryBuilder.BuildExactExpression(query)!;
+        var nameExpr = FtsQueryBuilder.BuildMatchExpression(query, "name")!;
+        var exactNameExpr = FtsQueryBuilder.BuildExactExpression(query, "name")!;
 
         using var conn = OpenConnection();
-        var sql = $@"WITH folder_hits AS (
+        var sql = $@"WITH
+                     exact_name_hits AS (
+                       SELECT fld.id AS id
+                       FROM fts_folder
+                       JOIN tbl_folder fld ON fld.rowid = fts_folder.rowid
+                       WHERE fts_folder MATCH @exactNameExpr AND fld.status = 'A'
+                     ),
+                     name_hits AS (
+                       SELECT fld.id AS id, bm25(fts_folder, 10.0, 2.0) AS score
+                       FROM fts_folder
+                       JOIN tbl_folder fld ON fld.rowid = fts_folder.rowid
+                       WHERE fts_folder MATCH @nameExpr AND fld.status = 'A'
+                     ),
+                     exact_any_hits AS (
+                       SELECT fld.id AS id
+                       FROM fts_folder
+                       JOIN tbl_folder fld ON fld.rowid = fts_folder.rowid
+                       WHERE fts_folder MATCH @exactExpr AND fld.status = 'A'
+                     ),
+                     folder_hits AS (
                        SELECT fld.id AS id, bm25(fts_folder, 10.0, 2.0) AS score
                        FROM fts_folder
                        JOIN tbl_folder fld ON fld.rowid = fts_folder.rowid
@@ -530,9 +617,19 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
                      SELECT {SelectCols}
                      FROM tbl_folder f
                      JOIN folder_hits fh ON fh.id = f.id
+                     LEFT JOIN exact_name_hits en ON en.id = f.id
+                     LEFT JOIN name_hits nh ON nh.id = f.id
+                     LEFT JOIN exact_any_hits ea ON ea.id = f.id
                      WHERE f.status = 'A'
-                     ORDER BY (substr(f.name,1,1)='_') DESC, fh.score ASC, f.name";
-        var folders = (await conn.QueryAsync<Folder>(sql, new { matchExpr })).ToList();
+                     ORDER BY (substr(f.name,1,1)='_') DESC,
+                              CASE
+                                WHEN en.id IS NOT NULL THEN 0
+                                WHEN nh.id IS NOT NULL THEN 1
+                                WHEN ea.id IS NOT NULL THEN 2
+                                ELSE 3
+                              END ASC,
+                              COALESCE(nh.score, fh.score) ASC, f.name";
+        var folders = (await conn.QueryAsync<Folder>(sql, new { matchExpr, exactExpr, nameExpr, exactNameExpr })).ToList();
         return _holder.Scope.FilterFolders(folders);
     }
 

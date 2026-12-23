@@ -19,6 +19,9 @@ public sealed class ChatToolMessage
     /// <summary>Present only on role="tool" messages, echoing the call this answers.</summary>
     [JsonPropertyName("tool_call_id")] public string? ToolCallId { get; set; }
 
+    /// <summary>A role="tool" message made up for a call that never ran (a protocol that can mark an answer as an error does).</summary>
+    [JsonIgnore] public bool NotRun { get; set; }
+
     /// <summary>Vision: an in-memory-only carrier for the image(s) attached to this
     /// message. When set, a protocol client (<see cref="BeeMemoryBank.Api.Services.Providers.OpenAiChatClient"/>) builds a
     /// multimodal egress content array <c>[{type:text},{type:image_url},...]</c> instead of a plain
@@ -119,7 +122,9 @@ public sealed record ToolCompletionResult(
     string Model,
     int? PromptTokens = null,
     int? CompletionTokens = null,
-    ProviderTurnState? ProviderState = null);
+    ProviderTurnState? ProviderState = null,
+    // Why the model stopped, in the chat's words ("stop", "length", "tool_calls" ...); null when the provider did not say.
+    string? FinishReason = null);
 
 /// <summary>A tool call resolved from the model response (arguments kept as the raw
 /// JSON string the model emitted, plus a parsed view for dispatch).</summary>

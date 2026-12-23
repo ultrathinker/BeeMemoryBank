@@ -50,10 +50,11 @@ internal static class ZipBombFixtures
     /// it physically holds.
     ///
     /// <para>
-    /// Only meaningful for a STORED entry. .NET bounds a deflated entry by the declared size, so
-    /// shrinking that field on a compressed entry just truncates the read; a stored entry is
-    /// bounded by its compressed size instead, which is how the declaration and the reality come
-    /// apart. That is exactly the case a <c>ZipArchiveEntry.Length</c> check would wave through.
+    /// Only meaningful for a STORED entry on runtimes where <c>ZipArchive</c> streams a stored
+    /// entry by its compressed size (.NET &lt;= 10.0.15). .NET bounds a deflated entry by the
+    /// declared size; starting with .NET 10.0.16 it also caps a stored entry at the declared
+    /// central-directory size (returning EOF after <paramref name="declaredBytes"/>), and .NET 11+
+    /// fails CRC32 validation with <see cref="InvalidDataException"/>.
     /// </para>
     ///
     /// <para>
@@ -95,5 +96,30 @@ internal static class ZipBombFixtures
         using var zip = new ZipArchive(new MemoryStream(archive), ZipArchiveMode.Read);
         var entry = zip.GetEntry(entryName) ?? throw new InvalidOperationException($"No entry '{entryName}'.");
         return (entry.Length, entry.CompressedLength);
+    }
+
+    /// <summary>
+    /// Reads <paramref name="entryName"/> directly through <see cref="ZipArchive"/> to observe what
+    /// the current .NET runtime actually emits (all physical bytes on .NET &lt;= 10.0.15, truncated
+    /// to the declared length on .NET 10.0.16, or <see cref="InvalidDataException"/> on CRC mismatch).
+    /// </summary>
+    internal static (long bytesRead, Exception? error) MeasureActualEntryBytes(byte[] archive, string entryName)
+    {
+        using var zip = new ZipArchive(new MemoryStream(archive), ZipArchiveMode.Read);
+        var entry = zip.GetEntry(entryName) ?? throw new InvalidOperationException($"No entry '{entryName}'.");
+        using var stream = entry.Open();
+        var buffer = new byte[81920];
+        long total = 0;
+        try
+        {
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                total += read;
+            return (total, null);
+        }
+        catch (InvalidDataException ex)
+        {
+            return (total, ex);
+        }
     }
 }

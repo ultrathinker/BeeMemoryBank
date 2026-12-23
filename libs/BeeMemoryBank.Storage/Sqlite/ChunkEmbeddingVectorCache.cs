@@ -88,13 +88,19 @@ public sealed class ChunkEmbeddingVectorCache
         // Same predicate ArticleChunkEmbeddingRepository.GetAllForActiveArticlesAsync uses --
         // duplicated here (rather than depending on that repository) specifically to avoid the
         // circular dependency the repository's own Invalidate() call on this cache would create.
+        // Protected articles and chunks recorded for an earlier article version (tbl_search_state
+        // disagrees with tbl_article) are excluded so stale text never surfaces via semantic search.
+        // Rows with no embedded_lamport recorded yet are kept so direct callers/tests that write
+        // chunks without updating tbl_search_state continue to see them.
         var raw = (await conn.QueryAsync<RawRow>(
-            @"SELECT c.article_id AS ArticleId, c.chunk_index AS ChunkIndex,
-                     c.projection AS Projection, c.scale AS Scale
-              FROM tbl_article_chunk_embedding c
-              JOIN tbl_article a ON a.id = c.article_id
-              WHERE a.status = 'A'
-              ORDER BY c.article_id, c.chunk_index")).ToList();
+            $@"SELECT c.article_id AS ArticleId, c.chunk_index AS ChunkIndex,
+                      c.projection AS Projection, c.scale AS Scale
+               FROM tbl_article_chunk_embedding c
+               JOIN tbl_article a ON a.id = c.article_id
+               LEFT JOIN tbl_search_state s ON s.article_id = a.id
+               WHERE a.status = 'A' AND a.protected = 0
+                 AND (s.embedded_lamport IS NULL OR ({SearchStateSql.SameVersion("a", "s", "embedded")}))
+               ORDER BY c.article_id, c.chunk_index")).ToList();
 
         int dim = raw.Count > 0 ? raw[0].Projection.Length : 0;
 

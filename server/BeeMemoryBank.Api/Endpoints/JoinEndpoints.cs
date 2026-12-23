@@ -112,6 +112,11 @@ public static class JoinEndpoints
                     "(sign in on its web UI, or POST /api/session/unlock) and retry the join."),
                     statusCode: 409);
 
+            // After the password: a node whose additions the network would refuse takes nobody in, or the newcomer would be a
+            // member here and a stranger everywhere else.
+            if (await WhitelistEndpoints.RefusalAsync(httpCtx) is { } refused)
+                return refused;
+
             // 3. Validate the public key of the new node
             byte[] publicKey;
             try { publicKey = Convert.FromBase64String(req.Ed25519PublicKeyB64); }
@@ -390,8 +395,11 @@ public static class JoinEndpoints
                         statusCode: 409);
 
                 // Log first: the revoke's version is what a later whitelist_add is compared against (see DELETE /api/whitelist/{nodeId}).
-                var version = await eventLogger.LogWhitelistRevokeAsync(req.NodeId);
-                await whitelistRepo.RevokeAsync(req.NodeId, version);
+                // A node whose revoke the others would refuse takes its own row back and publishes nothing.
+                if (await BeeMemoryBank.Sync.OwnAdminRights.RefusingPeerAsync(ctx.RequestServices.GetRequiredService<IDbConnectionFactory>()) is not null)
+                    await BeeMemoryBank.Sync.OwnAdminRights.RevokeHereAsync(whitelistRepo, req.NodeId);
+                else
+                    await whitelistRepo.RevokeAsync(req.NodeId, await eventLogger.LogWhitelistRevokeAsync(req.NodeId));
                 await WhitelistEndpoints.CleanupRevokedPeerAsync(ctx.RequestServices, req.NodeId);
                 JoinAttemptGate.Cancel(req.NodeId);
 

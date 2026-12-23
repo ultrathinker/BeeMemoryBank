@@ -276,6 +276,35 @@
     </div>
 }
 
+@if (Model.QuarantinedChanges.Count > 0)
+{
+    <div class="card" id="quarantined-changes" style="margin-bottom:16px;">
+        <h3 class="devices-card-title"><sl-icon name="arrow-repeat"></sl-icon> Changes this device could not apply</h3>
+        <p class="text-muted text-sm" style="margin:0 0 8px;">
+            Some changes from your other devices did not apply here. &ldquo;Try again&rdquo; asks them for the change once more.
+        </p>
+        <details class="admin-more">
+            <summary>More details</summary>
+            <p>A change is retried by itself for a while and then given up on, so that it does not hold back the ones after it. The device
+               that made it, or another one that has it, sends it again when asked. A device that has since trimmed its history no longer
+               has it.</p>
+        </details>
+        @foreach (var change in Model.QuarantinedChanges)
+        {
+            <div style="display:flex;align-items:center;gap:12px;margin-top:8px;flex-wrap:wrap;">
+                <span style="flex:1;min-width:200px;overflow-wrap:anywhere;">
+                    <strong>@change.EventType.Replace('_', ' ')</strong> from @Model.DeviceName(change.OriginNodeId),
+                    <span class="text-muted">@AdminText.RelativeTime(change.FirstFailedAtUtc) &middot; @(change.Quarantined ? "given up" : "still being retried")</span>
+                </span>
+                <form data-busy="long" data-busy-title="Asking your devices for this change" method="post" asp-page-handler="RetryChange" style="display:inline;">
+                    <input type="hidden" name="eventId" value="@change.EventId" />
+                    <sl-button size="small" type="submit">Try again</sl-button>
+                </form>
+            </div>
+        }
+    </div>
+}
+
 @if (Model.Network is null)
 {
     <sl-alert variant="warning" open id="devices-unavailable">

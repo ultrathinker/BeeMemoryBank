@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Data;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
@@ -86,7 +87,7 @@ public static class PersonDoors
         IUnlockMaterialMirror? mirror, CancellationToken ct = default)
     {
         using var conn = db.CreateConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         try
         {
             ct.ThrowIfCancellationRequested();

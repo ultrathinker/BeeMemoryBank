@@ -90,9 +90,9 @@ public class DeviceModel(ApiClient api) : AdminPageModel(api)
     /// <summary>"Change internet address": the address on record for every node of the network, announced when this node is a superadmin. Needs the master password.</summary>
     public async Task<IActionResult> OnPostChangeNodeAddressAsync(string newApiAddress, string password)
     {
-        var (ok, error, code) = await Api.ChangeNodeAddressAsync(NodeId, newApiAddress, password);
+        var (ok, error, code, notice) = await Api.ChangeNodeAddressAsync(NodeId, newApiAddress, password);
         return ok
-            ? Back(msg: "Node address updated")
+            ? Back(msg: notice ?? "Node address updated")
             : Back(err: error ?? "Failed to update node address", detail: code);
     }
 
@@ -154,9 +154,10 @@ public class DeviceModel(ApiClient api) : AdminPageModel(api)
     public async Task<IActionResult> OnPostRevokeNodeAsync()
     {
         bool ok;
+        string? notice;
         try
         {
-            ok = await Api.RevokeNodeAsync(NodeId);
+            (ok, notice) = await Api.RevokeNodeAsync(NodeId);
         }
         catch (Exception ex) when (IsBlind && ex is HttpRequestException or TaskCanceledException)
         {
@@ -164,7 +165,7 @@ public class DeviceModel(ApiClient api) : AdminPageModel(api)
             return Back(err: down.Message, detail: down.Detail);
         }
         if (ok)
-            return RedirectToPage("Devices", new { msg = IsBlind ? "Blind node disconnected. Wipe it on its own console." : "Node access revoked" });
+            return RedirectToPage("Devices", new { msg = notice ?? (IsBlind ? "Blind node disconnected. Wipe it on its own console." : "Node access revoked") });
         return Back(err: IsBlind ? BlindNodeErrors.ForDisconnect().Message : "Failed to revoke node access");
     }
 

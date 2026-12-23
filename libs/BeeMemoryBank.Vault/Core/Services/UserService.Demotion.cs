@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Data;
 using System.Security.Cryptography;
 using BeeMemoryBank.Core.Exceptions;
@@ -56,6 +57,7 @@ public partial class UserService
         if (user.IsBeingRemoved)
             throw new InvalidOperationException("This person is being removed: the removal process decides what happens to the account.");
         await DemoteCoreAsync(user, role, folderRules, allowOpenRole, displayName, chatAccess, fromRemoval: false, ct, actor);
+        await AfterPersonRemovedAsync(user.PersonId);
     }
 
     /// <summary>
@@ -85,7 +87,10 @@ public partial class UserService
         if (user.KeySlotId.HasValue)
             await EnsureAnotherSuperadminHoldsAKeySlotAsync(userId, "demote");
 
-        await RequireExplicitAccessChoiceAsync(db, newRole, folderRules, allowOpenRole);
+        // A tombstone repeats a choice that was made when the person was demoted. Where it no longer says enough (the role was opened since), the
+        // account still comes out limited to what rules list, so there is nothing to ask.
+        if (!enforcingTombstone)
+            await RequireExplicitAccessChoiceAsync(db, newRole, folderRules, allowOpenRole);
 
         var now = DateTime.UtcNow;
         var rules = folderRules?.Select(r => new
@@ -110,23 +115,31 @@ public partial class UserService
                     if (exists == 0) throw new ArgumentException("A folder of the access choice does not exist.");
                 }
                 await conn.ExecuteAsync("DELETE FROM tbl_folder_acl_entry WHERE user_id = @userId", new { userId }, tx);
+                await conn.ExecuteAsync("DELETE FROM tbl_folder_acl_path WHERE user_id = @userId", new { userId }, tx);
                 foreach (var rule in rules)
                     await conn.ExecuteAsync(
                         @"INSERT INTO tbl_folder_acl_entry (user_id, folder_id, effect, is_read_only, created_at)
                           VALUES (@UserId, @FolderId, @Effect, @IsReadOnly, @CreatedAt)", rule, tx);
             }
 
+            // The person's own access mode, decided here and in this transaction: the whole vault only for somebody who said so out loud, on a role that
+            // is open, with no allow rule left to narrow it. Everything else sees what rules list, and nothing without them.
+            var open = allowOpenRole && await conn.ExecuteScalarAsync<int>(
+                @"SELECT EXISTS(SELECT 1 FROM tbl_role WHERE name = @newRole AND access_mode = 'all')
+                     AND NOT EXISTS(SELECT 1 FROM tbl_folder_acl_entry WHERE user_id = @userId AND effect = 'allow')", new { newRole, userId }, tx) != 0;
+
             // The role is re-checked in the WHERE clause: two demotions of one person race, only one of them writes. So is the account state: a removal
             // that locked the person out in the meantime wins over a demotion that loaded them before.
             var changed = await conn.ExecuteAsync(
                 @"UPDATE tbl_user
                      SET role = @newRole, key_slot_id = NULL, security_stamp = @stamp,
-                         display_name = @displayName, chat_access = @chatAccess, account_state = @active
+                         display_name = @displayName, chat_access = @chatAccess, account_state = @active, access_mode = @accessMode
                    WHERE id = @userId AND role = @superadmin AND is_active = 1 AND account_state = @expectedState",
                 new
                 {
                     newRole, userId, superadmin = UserRoles.Superadmin, stamp = NewSecurityStamp(),
                     active = UserAccountStates.Active,
+                    accessMode = open ? AccessModes.All : AccessModes.Listed,
                     expectedState = fromRemoval ? UserAccountStates.Offboarding : UserAccountStates.Active,
                     displayName = displayName?.Trim() is { Length: > 0 } name ? name : user.DisplayName,
                     chatAccess = (chatAccess ?? user.ChatAccess) ? 1 : 0,
@@ -152,12 +165,8 @@ public partial class UserService
         }
 
         using var conn = db.CreateConnection();
-        var policy = await conn.ExecuteScalarAsync<string?>("SELECT base_policy FROM tbl_role WHERE name = @newRole", new { newRole });
-        if (policy == RoleBasePolicy.Closed) return;
-
-        var allowRules = await conn.ExecuteScalarAsync<int>(
-            "SELECT COUNT(*) FROM tbl_role_folder_acl_entry WHERE role_name = @newRole AND effect = 'allow'", new { newRole });
-        if (allowRules > 0) return;
+        // A role that lists folders says by itself what the person sees: it is listed (a closed role, or one with allow rules).
+        if (await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM tbl_role WHERE name = @newRole AND access_mode <> 'all'", new { newRole }) > 0) return;
 
         if (allowOpenRole) return;
 
@@ -226,7 +235,7 @@ public partial class UserService
         var userId = user.Id;
         var deletedDoors = 0;
         using (var conn = db.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {

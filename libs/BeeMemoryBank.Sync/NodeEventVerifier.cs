@@ -58,7 +58,7 @@ public static class NodeEventVerifier
     /// first delivery. A commit held across its author's re-key falls below the rotation's checkpoint; the Live rule would refuse it for ever.
     /// </summary>
     public static async Task<NodeKeyMode> ReceiptModeAsync(IEventLogRepository log, SyncEvent evt) =>
-        await log.GetByIdAsync(evt.EventId.ToString("D")) is { } held && held.NodeId == evt.NodeId && held.LamportTs == evt.LamportTs
+        await log.GetByIdAsync(evt.EventId) is { } held && held.NodeId == evt.NodeId && held.LamportTs == evt.LamportTs
         && string.Equals(held.EventType, evt.EventType, StringComparison.Ordinal) && string.Equals(held.Payload, evt.Payload, StringComparison.Ordinal)
         && held.Signature is { Length: > 0 } && held.Signature.AsSpan().SequenceEqual(evt.Signature)
             ? NodeKeyMode.Package

@@ -259,7 +259,7 @@ public partial class EventApplier
         if (author is not { Ed25519PublicKey.Length: > 0 }) return false;
         var current = author.Ed25519PublicKey;
         if (!NodeEventVerifier.SignatureVerifies(current, EventSignature.BuildPayload(incoming), incoming.Signature)) return false;
-        var latest = await eventLogRepo.GetByIdAsync(latestId.ToString("D"));
+        var latest = await eventLogRepo.GetByIdAsync(latestId);
         if (latest is null) return false;
         var latestByCurrentKey = NodeEventVerifier.SignatureVerifies(current, EventSignature.BuildPayload(latest), latest.Signature);
         if (!latestByCurrentKey)

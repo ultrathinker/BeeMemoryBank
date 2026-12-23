@@ -56,7 +56,7 @@ public class LegacyPasswordSlotMigrationService(
 
             string? syntheticUsername = null;
 
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             try
             {
                 if (superadminWithSlot != null)
@@ -83,8 +83,8 @@ public class LegacyPasswordSlotMigrationService(
                     {
                         insCmd.Transaction = tx;
                         insCmd.CommandText = @"
-                            INSERT INTO tbl_user (person_id, username, display_name, password_hash, role, key_slot_id, is_active, created_at, last_login_at)
-                            VALUES (@pid, @u, @dn, '', 'superadmin', @slot, 1, @ts, NULL);
+                            INSERT INTO tbl_user (person_id, username, display_name, password_hash, role, key_slot_id, is_active, created_at, last_login_at, access_mode)
+                            VALUES (@pid, @u, @dn, '', 'superadmin', @slot, 1, @ts, NULL, 'listed');
                             SELECT last_insert_rowid();";
                         AddParam(insCmd, "pid", Guid.NewGuid().ToString("D"));
                         AddParam(insCmd, "u", syntheticUsername);

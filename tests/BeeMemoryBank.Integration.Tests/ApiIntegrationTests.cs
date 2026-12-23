@@ -268,7 +268,7 @@ public class ApiIntegrationTests : IAsyncLifetime
         var resp = await _client.PostAsJsonAsync("/api/users", new
         {
             passwordHint = "A test hint",
-            username, password = "UserPass123", displayName = username, role = "user"
+            username, password = "UserPass123", displayName = username, role = "user", accessMode = "all"
         });
         resp.EnsureSuccessStatusCode();
         var id = (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
@@ -535,6 +535,15 @@ public class ApiIntegrationTests : IAsyncLifetime
         var clamped = await GetSearchPageAsync("Zpagx", page: 0, pageSize: 999);
         clamped.Page.Should().Be(1);
         clamped.PageSize.Should().Be(100);
+    }
+
+    [Fact]
+    public async Task FoldersSearch_OverMaxQueryLength_ReturnsBadRequest()
+    {
+        var tooLong = new string('a', BeeMemoryBank.Core.Services.SearchService.MaxQueryLength + 1);
+        var resp = await _client.GetAsync($"/api/folders/search?q={tooLong}");
+
+        resp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
     private async Task<SearchResponse> GetSearchPageAsync(string q, int page, int pageSize)

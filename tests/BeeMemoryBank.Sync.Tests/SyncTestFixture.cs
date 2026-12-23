@@ -30,6 +30,9 @@ public abstract class SyncTestFixture : IAsyncLifetime
     public EventApplier EventApplier { get; private set; } = null!;
     public IEventLogRepository EventLogRepo { get; private set; } = null!;
     public IArticleRepository ArticleRepo { get; private set; } = null!;
+    public EmbeddingVectorCache VectorCache { get; private set; } = null!;
+    public SearchQueryCache QueryCache { get; private set; } = null!;
+    public ConceptTagRepository ConceptTagRepo { get; private set; } = null!;
     public IArticleBodyRepository BodyRepo { get; private set; } = null!;
     public IWhitelistRepository WhitelistRepo { get; private set; } = null!;
     public IAccountsHomeRepository AccountsHomeRepo { get; private set; } = null!;
@@ -42,6 +45,9 @@ public abstract class SyncTestFixture : IAsyncLifetime
     public ICommentRepository CommentRepo { get; private set; } = null!;
     public INodeIdentityRepository NodeRepo { get; private set; } = null!;
     public HardDeleteService HardDeleteService { get; private set; } = null!;
+    public BeeMemoryBank.Storage.Sqlite.FolderRepository FolderRepo { get; private set; } = null!;
+    public FolderService FolderService { get; private set; } = null!;
+    public FolderAccessService FolderAccess { get; private set; } = null!;
     /// <summary>Step A: this node's protocol policy (per node, as in a host), the drain requests and the activation observers.</summary>
     public BeeMemoryBank.Sync.Metadata.SyncProtocolPolicy ProtocolPolicy { get; private set; } = null!;
     public RecordingHeldEventDrain Drain { get; } = new();
@@ -60,7 +66,9 @@ public abstract class SyncTestFixture : IAsyncLifetime
         var runner = new MigrationRunner(Factory);
         await runner.RunMigrationsAsync();
 
-        ArticleRepo = new ArticleRepository(Factory, new CallerScopeHolder());
+        VectorCache = new EmbeddingVectorCache(Factory);
+        QueryCache = new SearchQueryCache();
+        ArticleRepo = new ArticleRepository(Factory, new CallerScopeHolder(), VectorCache);
         BodyRepo = new ArticleBodyRepository(Factory);
         var keySlotRepo = new KeySlotRepository(Factory);
         KeySlotRepo = keySlotRepo;
@@ -91,7 +99,7 @@ public abstract class SyncTestFixture : IAsyncLifetime
         var mediaRepo = new MediaRepository(Factory, new CallerScopeHolder());
         var folderRepo = new BeeMemoryBank.Storage.Sqlite.FolderRepository(Factory, new CallerScopeHolder());
         var versionRepo = new ArticleVersionRepository(Factory, new CallerScopeHolder());
-        var conceptTagRepo = new ConceptTagRepository(Factory, new CallerScopeHolder());
+        var conceptTagRepo = ConceptTagRepo = new ConceptTagRepository(Factory, new CallerScopeHolder(), VectorCache);
         var conceptTagService = new ConceptTagService(conceptTagRepo, new FakeEmbeddingGenerator(), EventLogger);
         HardDeleteService = new HardDeleteService(Factory, EventLogger, Clock, NodeRepo, new MediaStorageOptions(Path.GetTempPath()));
         ArticleService = new ArticleService(ArticleRepo, BodyRepo, Session, NodeRepo, Clock, EventLogger, mediaRepo, folderRepo, versionRepo, new NullActorProvider(), conceptTagService, Factory);
@@ -111,16 +119,23 @@ public abstract class SyncTestFixture : IAsyncLifetime
             .AddScoped<IFolderRepository>(_ => folderRepo)
             .AddScoped(_ => aclScopeHolder)
             .BuildServiceProvider());
+        FolderAccess = folderAccess;
+        FolderRepo = folderRepo;
+        FolderService = new FolderService(folderRepo, ArticleRepo, NodeRepo, Clock, EventLogger, folderAccess, new CallerScopeHolder());
         EventApplier = new EventApplier(ArticleRepo, BodyRepo, EventLogRepo, WhitelistRepo,
-            ConflictRepo, TombstoneRepo, WhitelistRepo, commentRepo, folderRepo, Clock, mediaRepo, NodeRepo, conceptTagService, conceptTagRepo,
+            ConflictRepo, TombstoneRepo, WhitelistRepo, commentRepo, folderRepo, Clock, ApplierMediaRepository(mediaRepo), NodeRepo, conceptTagService, conceptTagRepo,
             new FakeEmbeddingGenerator(), HardDeleteService, null,
             replayShieldRepo, restoreEventStateRepo, CreateRestoreInitiator(),
-            dekRotationStateRepo, new NullDekRotationApplier(), folderAccess, Factory, new BlobRepository(Factory),
+            dekRotationStateRepo, CreateDekRotationApplier(), folderAccess, Factory, new BlobRepository(Factory),
             CreateApplierLogger(),
             ProtocolPolicy, Drain, ActivationObservers, CreateEnvelopeOpener(), BaselineScheduler, PeerState, relayInbox: CreateRelayInbox(),
             accountsHomeRepo: AccountsHomeRepo,
-            sharedDoorsStateRepo: SharedDoorsStateRepo);
+            sharedDoorsStateRepo: SharedDoorsStateRepo,
+            searchResultCache: QueryCache);
     }
+
+    /// <summary>The media repository the applier writes through; a test of two applies at once puts its own step in front.</summary>
+    protected virtual IMediaRepository ApplierMediaRepository(IMediaRepository repository) => repository;
 
     /// <summary>
     /// What this node does with a sealed event (step-a-spec 6.3): a full node opens it with its key ring. A test of a blind
@@ -192,6 +207,9 @@ public abstract class SyncTestFixture : IAsyncLifetime
             => Task.CompletedTask;
         public Task RetryPendingRestoresAsync() => Task.CompletedTask;
     }
+
+    /// <summary>What the applier of this fixture hands key rotations to; a test that watches the calls overrides it.</summary>
+    protected virtual BeeMemoryBank.Core.Interfaces.IDekRotationApplier CreateDekRotationApplier() => new NullDekRotationApplier();
 
     private sealed class NullDekRotationApplier : BeeMemoryBank.Core.Interfaces.IDekRotationApplier
     {

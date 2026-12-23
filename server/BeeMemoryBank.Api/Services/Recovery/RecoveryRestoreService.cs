@@ -320,7 +320,7 @@ public partial class RecoveryRestoreService(
                 await userRepo.CreateAsync(new User
                 {
                     Username = adminUsername, DisplayName = adminUsername,
-                    PasswordHash = passwordHash, Role = UserRoles.Superadmin,
+                    PasswordHash = passwordHash, Role = UserRoles.Superadmin, AccessMode = AccessModes.Listed,
                     KeySlotId = slot.SlotId, IsActive = true, CreatedAt = now
                 });
             }
@@ -332,7 +332,7 @@ public partial class RecoveryRestoreService(
                 await conn.ExecuteAsync(
                     @"UPDATE tbl_user
                          SET display_name = @Name, password_hash = @Hash, role = @Role,
-                             key_slot_id = @Slot, is_active = 1
+                             key_slot_id = @Slot, is_active = 1, password_set_by = '', password_set_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                        WHERE username = @Username COLLATE NOCASE",
                     new
                     {
@@ -350,7 +350,7 @@ public partial class RecoveryRestoreService(
                 // when the whole restore is done (step 8) - the peers, the clock floor and this device's box
                 // included - so that a cut anywhere before that is a restore to run again, never a node that
                 // reports itself finished over a half-done one.
-                using var tx = conn.BeginTransaction();
+                using var tx = conn.BeginWriteTransaction();
                 await conn.ExecuteAsync(
                     "INSERT OR IGNORE INTO tbl_migration_marker (key, value, set_at) VALUES ('legacy_password_unified', '1', @T)",
                     new { T = DateTime.UtcNow.ToString("O") }, tx);
@@ -369,7 +369,7 @@ public partial class RecoveryRestoreService(
                 }
 
                 // Search index and embeddings are node-local: rebuild them from the imported content.
-                await conn.ExecuteAsync("UPDATE tbl_article SET embedding_pending = 1, index_pending = 1 WHERE status = 'A'", transaction: tx);
+                await conn.ExecuteAsync("DELETE FROM tbl_search_state", transaction: tx);
 
                 tx.Commit();
             }
@@ -422,7 +422,7 @@ public partial class RecoveryRestoreService(
             // 8. Done: the initial sync marked and the marker lowered, together.
             using (var conn = connFactory.CreateConnection())
             {
-                using var tx = conn.BeginTransaction();
+                using var tx = conn.BeginWriteTransaction();
                 await conn.ExecuteAsync(
                     "UPDATE tbl_node_identity SET initial_sync_completed = 1 WHERE rowid = (SELECT rowid FROM tbl_node_identity LIMIT 1)",
                     transaction: tx);
@@ -544,7 +544,7 @@ public partial class RecoveryRestoreService(
 
         var unconfirmed = new List<RestoredPeerRef>();
         using var conn = connFactory.CreateConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         // While the marker is up this restore owns both tables (the node is not initialized and nothing else writes them), so what an
         // earlier, cut attempt left in them is its own: a re-run from another source must not keep a peer, a superadmin or a pull
         // position that only the cut run named and the finishing run never checked against its anchor.
@@ -657,7 +657,7 @@ public partial class RecoveryRestoreService(
         }
         try
         {
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             foreach (var table in tables)
             {
                 if (!SnapshotTableImport.SnapshotHasTable(conn, tx, table)) continue;

@@ -55,12 +55,33 @@ public static class PeerNetworkRules
             if (b is [100, 100, 100, 200] or [192, 0, 0, 192] or [168, 63, 129, 16]) return "That address is a cloud metadata service, not a device.";
             if (b[0] >= 224) return "Multicast and broadcast addresses are not devices.";
         }
-        else if (ip.IsIPv6LinkLocal)
-            return "Link-local addresses (fe80::) are not an address a device can be reached at from here.";
-        else if (ip.IsIPv6Multicast)
-            return "Multicast addresses are not devices.";
-        else if (IsIpv6MetadataAddress(ip))
-            return "That address is a cloud metadata service, not a device.";
+        else
+        {
+            if (ip.IsIPv6LinkLocal)
+                return "Link-local addresses (fe80::) are not an address a device can be reached at from here.";
+            if (ip.IsIPv6Multicast)
+                return "Multicast addresses are not devices.";
+            if (IsIpv6MetadataAddress(ip))
+                return "That address is a cloud metadata service, not a device.";
+            if (IsTeredo(ip))
+                return "Teredo addresses (2001::/32) are not allowed because they wrap IPv4 endpoints.";
+            var readings = LocalUseNat64Readings(ip);
+            if (readings.Length > 0)
+            {
+                // Zero-padded RFC 6052 positions read as 0.x.x.x and are not the embedded IPv4 address;
+                // refuse only when every reading is zero-prefixed (e.g. 64:ff9b:1::).
+                var hasNonZeroReading = false;
+                foreach (var reading in readings)
+                {
+                    if (reading.GetAddressBytes()[0] == 0) continue;
+                    hasNonZeroReading = true;
+                    if (Refusal(reading) is { } reason)
+                        return reason;
+                }
+                if (!hasNonZeroReading)
+                    return "0.0.0.0 and :: mean \"this machine, any address\", not a device.";
+            }
+        }
         return null;
     }
 
@@ -72,15 +93,45 @@ public static class PeerNetworkRules
         return b is [0xFD, 0x00, 0x0E, 0xC2, ..] || ip.Equals(IPAddress.Parse("fd20:ce::254"));
     }
 
+    /// <summary>True for the RFC 8215 local-use NAT64 prefix <c>64:ff9b:1::/48</c>.</summary>
+    public static bool IsLocalUseNat64(IPAddress ip) =>
+        ip.AddressFamily == AddressFamily.InterNetworkV6 && ip.GetAddressBytes() is [0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01, ..];
+
+    /// <summary>True for the RFC 4380 Teredo prefix <c>2001::/32</c>.</summary>
+    public static bool IsTeredo(IPAddress ip) =>
+        ip.AddressFamily == AddressFamily.InterNetworkV6 && ip.GetAddressBytes() is [0x20, 0x01, 0x00, 0x00, ..];
+
     /// <summary>
-    /// The IPv4 address an IPv6 address only wraps - IPv4-mapped (<c>::ffff:a.b.c.d</c>), IPv4-compatible (<c>::a.b.c.d</c>), NAT64 (<c>64:ff9b::/96</c>) and 6to4
-    /// (<c>2002::/16</c>) - or the address itself: no spelling of an IPv4 address gets past a rule that judges the IPv4 one.
+    /// The IPv4 addresses carried inside the RFC 8215 local-use NAT64 prefix <c>64:ff9b:1::/48</c>, read at each RFC 6052 position
+    /// (prefix /48, /56, /64 and /96; the u octet, byte 8, skipped). Empty for addresses outside that prefix.
+    /// </summary>
+    public static IPAddress[] LocalUseNat64Readings(IPAddress ip)
+    {
+        if (ip.AddressFamily != AddressFamily.InterNetworkV6) return [];
+        var b = ip.GetAddressBytes();
+        if (b is not [0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01, ..]) return [];
+        return
+        [
+            new IPAddress([b[6], b[7], b[9], b[10]]),
+            new IPAddress([b[7], b[9], b[10], b[11]]),
+            new IPAddress([b[9], b[10], b[11], b[12]]),
+            new IPAddress([b[12], b[13], b[14], b[15]]),
+        ];
+    }
+
+    /// <summary>
+    /// The IPv4 address an IPv6 address only wraps - IPv4-mapped (<c>::ffff:a.b.c.d</c>), IPv4-translated (<c>::ffff:0:a.b.c.d</c>),
+    /// IPv4-compatible (<c>::a.b.c.d</c>), NAT64 (<c>64:ff9b::/96</c>) and 6to4 (<c>2002::/16</c>) - or the address itself: no spelling
+    /// of an IPv4 address gets past a rule that judges the IPv4 one. Multi-position local-use NAT64 (<c>64:ff9b:1::/48</c>) and Teredo
+    /// (<c>2001::/32</c>) are handled by <see cref="LocalUseNat64Readings"/> and <see cref="IsTeredo"/>.
     /// </summary>
     public static IPAddress Unwrap(IPAddress ip)
     {
         if (ip.AddressFamily != AddressFamily.InterNetworkV6) return ip;
         if (ip.IsIPv4MappedToIPv6) return ip.MapToIPv4();
         var b = ip.GetAddressBytes();
+        if (b[..8].All(x => x == 0) && b[8] == 0xFF && b[9] == 0xFF && b[10] == 0 && b[11] == 0)
+            return new IPAddress(b[12..16]);                                        // ::ffff:0:0:0/96 IPv4-translated (RFC 2765)
         if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4..12].All(x => x == 0))
             return new IPAddress(b[12..16]);                                        // 64:ff9b::/96 NAT64
         if (b[..12].All(x => x == 0) && !(b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] <= 1))

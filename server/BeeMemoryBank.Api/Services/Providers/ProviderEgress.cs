@@ -130,7 +130,7 @@ public sealed class ProviderEgress(IHttpClientFactory clients)
     }
 
     /// <summary>The open internet only (<see cref="HostAddressPolicy.IsPublic"/>), resolved by the system.</summary>
-    public static readonly PeerNetwork PublicNetwork = new(HostAddressPolicy.IsPublic, (host, ct) => Dns.GetHostAddressesAsync(host, ct));
+    public static readonly PeerNetwork PublicNetwork = HostAddressPolicy.PublicNetwork;
 }
 
 /// <summary>

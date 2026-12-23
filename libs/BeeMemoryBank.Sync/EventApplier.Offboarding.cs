@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Globalization;
 using System.Text.Json;
 using BeeMemoryBank.Core.Models;
@@ -106,7 +107,7 @@ public partial class EventApplier
         using (var conn = connFactory.CreateConnection())
         {
             if (!await TableExistsAsync(conn, "tbl_offboarding")) return;
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             var stored = await conn.QueryFirstOrDefaultAsync<(long Version, string Origin, string Driver)?>(
                 "SELECT version, origin, driver_node_id FROM tbl_offboarding WHERE process_id = @Id",
                 new { Id = Id(processId) }, tx);
@@ -153,6 +154,21 @@ public partial class EventApplier
 
         if (offboardingObserver is not null)
             await offboardingObserver.OnReplicatedStateAsync(processId, personId, open);
+
+        // A removal's key rotation that arrived before its process was left pending: it is looked at again now. Detached, like
+        // every dispatch of a rotation (it waits for the event-write gate, which this apply holds).
+        if (open)
+            using (ExecutionContext.SuppressFlow())
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await dekRotationApplier.RetryPendingAutoAcceptsAsync();
+                        // One recorded as failed before its process was known here (the unlock's look passed it by) is tried again too.
+                        await dekRotationApplier.RetryFailedAutoAcceptsAsync();
+                    }
+                    catch (Exception ex) { logger.LogWarning(ex, "Looking again at the pending key rotations failed"); }
+                });
     }
 
     /// <summary>The reason a node gives its own re-key when a removal asks for it: <c>offboarding:&lt;process id&gt;</c>.</summary>

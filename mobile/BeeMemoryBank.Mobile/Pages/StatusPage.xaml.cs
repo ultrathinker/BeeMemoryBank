@@ -355,6 +355,12 @@ public partial class StatusPage : ContentPage
                 await AppDialog.AlertAsync(this, AppStrings.Get("NotSavedTitle"), result.Message);
                 return;
             }
+            if (result.Outcome == PeerAddressOutcome.SavedHereOnly)
+            {
+                await AppDialog.AlertAsync(this, AppStrings.Get("AddressSavedHereOnlyTitle"), AppStrings.Get("AddressSavedHereOnlyDesc"));
+                await LoadPeersAsync();
+                return;
+            }
             var unchanged = result.Outcome == PeerAddressOutcome.Unchanged;
             await AppDialog.AlertAsync(this,
                 AppStrings.Get(unchanged ? "NothingToChangeTitle" : "AddressAddedTitle"),
@@ -460,16 +466,25 @@ public partial class StatusPage : ContentPage
 
         await BusyAction.RunAsync(null, async () =>
         {
-            await Task.Run(async () =>
+            var hereOnly = await Task.Run(async () =>
             {
                 using var scope = _services.CreateScope();
                 var whitelist = scope.ServiceProvider.GetRequiredService<IWhitelistRepository>();
+                // The others would refuse this phone's revoke: the device is cut off here and nothing is published.
+                if (await OwnAdminRights.RefusingPeerAsync(scope.ServiceProvider.GetRequiredService<IDbConnectionFactory>()) is not null)
+                {
+                    await OwnAdminRights.RevokeHereAsync(whitelist, entry.NodeId);
+                    return true;
+                }
                 var eventLogger = scope.ServiceProvider.GetRequiredService<IEventLogger>();
                 // Log first, then stamp the row with that version — see WhitelistEndpoints for why
                 // the order matters (a stale add must lose to this revoke).
                 var version = await eventLogger.LogWhitelistRevokeAsync(entry.NodeId);
                 await whitelist.RevokeAsync(entry.NodeId, version);
+                return false;
             });
+            if (hereOnly)
+                await AppDialog.AlertAsync(this, AppStrings.Get("RemovedHereOnlyTitle"), AppStrings.Get("RemovedHereOnlyDesc"));
             await LoadPeersAsync();
         });
     }

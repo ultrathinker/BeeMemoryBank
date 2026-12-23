@@ -10,7 +10,8 @@ namespace BeeMemoryBank.Core.Services;
 public sealed class NullEventLogger : IEventLogger
 {
     public Task LogCreateAsync(Article article, EncryptedArticleBody body, string[] conceptTags, IDbTransaction? transaction = null) => Task.CompletedTask;
-    public Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null) => Task.CompletedTask;
+    public Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null,
+        string? baseVersion = null, bool protectionReset = false) => Task.CompletedTask;
     public Task<RowVersion> LogDeleteAsync(Guid articleId, IDbTransaction? transaction = null) => Task.FromResult(default(RowVersion));
     public void SignalSync() { }
     public Task<RowVersion> LogWhitelistAddAsync(WhitelistEntry entry, Guid? eventId = null) => Task.FromResult(default(RowVersion));
@@ -28,6 +29,7 @@ public sealed class NullEventLogger : IEventLogger
     public Task LogConceptTagMergeAsync(string source, string target) => Task.CompletedTask;
     public Task LogConceptTagDeleteAsync(string name) => Task.CompletedTask;
     public Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs) => Task.CompletedTask;
-    public Task LogHardDeleteAsync(string entityType, string entityIdentifier) => Task.CompletedTask;
+    public Task LogHardDeleteAsync(string entityType, string entityIdentifier, long lamportTs, IDbTransaction? transaction = null,
+        HardDeleteScope? scope = null) => Task.CompletedTask;
     public Task LogSnapshotCheckpointAsync(long cpSeq, int eventsRemoved, string snapshotFileName, string snapshotSha256, string? prevCheckpointSha256, DateTime producedAt) => Task.CompletedTask;
 }

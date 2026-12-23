@@ -63,6 +63,59 @@ public class NotesServiceTests
     }
 
     [Fact]
+    public async Task ASave_BasedOnAnOldNote_WritesNothing()
+    {
+        var (test, _) = await TestVault.CreateAsync("stale");
+        await using var _2 = test;
+        var notes = test.Notes;
+        var id = await notes.SaveAsync(null, "Plan", "/Projects", "first");
+        var opened = (await notes.GetAsync(id))!;
+        await notes.SaveAsync(id, "Plan", "/Projects", "written meanwhile");
+
+        var stale = () => notes.SaveAsync(id, "Mine", "/Projects", "typed in the old editor", opened: opened);
+
+        await stale.Should().ThrowAsync<BeeMemoryBank.Core.Exceptions.VersionConflictException>();
+        (await notes.GetAsync(id))!.Should().Match<NoteView>(n => n.Title == "Plan" && n.Body == "written meanwhile");
+    }
+
+    [Fact]
+    public async Task SavingMineAfterAnotherWriterMovedTheNote_LeavesItWhereTheyPutIt()
+    {
+        var (test, _) = await TestVault.CreateAsync("moved-meanwhile");
+        await using var _2 = test;
+        var notes = test.Notes;
+        var id = await notes.SaveAsync(null, "Plan", "/Old", "first");
+        var opened = (await notes.GetAsync(id))!;
+        await notes.SaveAsync(id, "Plan", "/New", "moved and rewritten meanwhile");
+        var stale = () => notes.SaveAsync(id, "Plan", "/Old", "mine", opened: opened);
+        var conflict = (await stale.Should().ThrowAsync<BeeMemoryBank.Core.Exceptions.VersionConflictException>()).Which;
+
+        await notes.SaveAsync(id, "Plan", "/Old", "mine", opened: NotesService.SeenAgain(opened, conflict.CurrentVersion));
+
+        (await notes.GetAsync(id))!.Should().Match<NoteView>(n => n.Path == "/New" && n.Body == "mine");
+    }
+
+    [Fact]
+    public async Task EditingAndProtectingANote_IsOneWrite()
+    {
+        var (test, _) = await TestVault.CreateAsync("protect-one");
+        await using var _2 = test;
+        var notes = test.Notes;
+        var id = await notes.SaveAsync(null, "Secret", "/", "first");
+        using var scope = test.Services.CreateScope();
+        var events = scope.ServiceProvider.GetRequiredService<IEventLogRepository>();
+        var before = (await events.GetAfterSequenceAsync(0)).Count;
+
+        await notes.SaveAsync(id, "Secret, renamed", "/", "second", tags: ["t"], protect: new ProtectSpec(true, "pass-1234", "hint"),
+            opened: (await notes.GetAsync(id))!);
+
+        (await events.GetAfterSequenceAsync(0)).Count.Should().Be(before + 1);
+        var note = (await notes.GetAsync(id))!;
+        note.IsProtected.Should().BeTrue();
+        NotesService.OpenProtected(note.Body, "pass-1234").Should().Be("second");
+    }
+
+    [Fact]
     public async Task Delete_MovesTheNoteToTheTrash_AndRestore_BringsItBackAsACopy()
     {
         var (test, _) = await TestVault.CreateAsync("trash");

@@ -144,6 +144,21 @@ public static class SearchMetricsEndpoints
 
             return Results.Accepted(value: new { message = "Backfill started in the background; watch server logs or GET /metrics for progress." });
         });
+
+        // POST /api/admin/search/index/rebuild -- drops the keyword index; the background worker builds it again from the
+        // articles, starting at once. The answer says how many are waiting.
+        group.MapPost("/index/rebuild", async (
+            SessionService session,
+            PendingIndexProcessor indexProcessor,
+            IHostApplicationLifetime lifetime) =>
+        {
+            if (!session.IsUnlocked)
+                return Results.Json(new ErrorResponse("Session is locked"), statusCode: 403);
+
+            // Not the request's token: a rebuild half done must not be left because the browser went away.
+            var waiting = await indexProcessor.RebuildAsync(lifetime.ApplicationStopping);
+            return Results.Ok(new SearchIndexRebuildResponse(waiting));
+        });
     }
 
 }
@@ -186,6 +201,8 @@ public sealed record SearchIndexHealthDto(
     int SealedSegmentCount,
     int HotBufferCount,
     bool WarmStartAttempted);
+
+public sealed record SearchIndexRebuildResponse(int Waiting);
 
 public sealed record EmbeddingsEnabledRequest(bool Enabled);
 public sealed record EmbeddingsEnabledResponse(bool Enabled);

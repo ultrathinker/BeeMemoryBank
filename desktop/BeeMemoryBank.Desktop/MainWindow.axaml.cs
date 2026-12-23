@@ -20,6 +20,8 @@ public partial class MainWindow : Window
     // the ownership-aware stop inside SwitchToAsync.
     private readonly Services.ProfileSwitchService _profileSwitch;
     private bool _isRealClose;
+    private bool _stoppedForUpdate;
+    private int _intentionalNodeStopDepth;
     private CancellationTokenSource? _initCts;
     // Created ONCE and only ever cancelled on window close - NOT recreated per switch call.
     // ProfileSwitchService already single-flight-rejects a second concurrent SwitchToAsync
@@ -115,6 +117,7 @@ public partial class MainWindow : Window
             () => _frontUrl,
             () => _nodeLifecycle.IsAttachedToExternalNode ? null : Environment.GetEnvironmentVariable("BMB_INTERNAL_KEY"));
         InitializeComponent();
+        _nodeLifecycle.HostedNodeExited += OnHostedNodeExited;
         BmbWebView.EnvironmentRequested += OnWebViewEnvironmentRequested;
         Opened += MainWindow_Opened;
     }
@@ -147,6 +150,7 @@ public partial class MainWindow : Window
 
     private void StartHostOrAttach()
     {
+        _stoppedForUpdate = false;
         _initCts?.Cancel();
         _initCts = new CancellationTokenSource();
 
@@ -216,6 +220,19 @@ public partial class MainWindow : Window
     private void ApplySuccessfulNodeStart(
         BeeMemoryBank.Profiles.ProfileEntry profile, string frontUrl)
     {
+        // Do not let a successful-start UI post overwrite an error panel from a node that
+        // already exited between the readiness probe and this UI-thread callback.
+        if (!_nodeLifecycle.IsAttachedToExternalNode && !_nodeLifecycle.HasRunningHostedNode)
+        {
+            if (!_isRealClose && !_stoppedForUpdate && Volatile.Read(ref _intentionalNodeStopDepth) == 0)
+            {
+                var reason = _nodeLifecycle.LastUnexpectedFailureReason
+                    ?? Services.NodeLifecycleService.ReadLastFailureReason(profile.DataPath);
+                ShowNodeStoppedError(_nodeLifecycle.LastUnexpectedExitCode, reason);
+            }
+            return;
+        }
+
         // Subscribe BEFORE assigning Source: the origin-lock handlers must be in place before
         // the very first navigation happens, otherwise a tampered .runtime.json that passed
         // the loose /node/status probe could navigate once, unguarded, before these handlers
@@ -223,6 +240,7 @@ public partial class MainWindow : Window
         // unsubscribe/subscribe pair is idempotent and keeps the contract explicit.
         _frontUrl = frontUrl;
         _activeProfileId = profile.Id;
+        _stoppedForUpdate = false;
         BmbWebView.NavigationStarted -= OnWebViewNavigationStarted;
         BmbWebView.NavigationStarted += OnWebViewNavigationStarted;
         BmbWebView.NewWindowRequested -= OnWebViewNewWindowRequested;
@@ -274,6 +292,7 @@ public partial class MainWindow : Window
         var cookieClearer = new Services.NativeWebViewCookieClearer(BmbWebView);
 
         Services.SwitchResult result;
+        Interlocked.Increment(ref _intentionalNodeStopDepth);
         try
         {
             result = await _profileSwitch.SwitchToAsync(
@@ -288,6 +307,10 @@ public partial class MainWindow : Window
             ShowError($"Profile switch failed: {ex.Message}");
             ActiveProfileChanged?.Invoke(this, EventArgs.Empty);
             return;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _intentionalNodeStopDepth);
         }
 
         // The switch service already handled revert-to-A on B-start failure, so even on
@@ -334,6 +357,7 @@ public partial class MainWindow : Window
         }
 
         Services.RelocateResult result;
+        if (isActive) Interlocked.Increment(ref _intentionalNodeStopDepth);
         try
         {
             result = await _profileSwitch.RelocateAsync(
@@ -346,6 +370,10 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             result = Services.RelocateResult.Error(ex.Message);
+        }
+        finally
+        {
+            if (isActive) Interlocked.Decrement(ref _intentionalNodeStopDepth);
         }
 
         if (isActive)
@@ -386,6 +414,7 @@ public partial class MainWindow : Window
         StatusText.Text = "Re-keying the vault...";
 
         Services.DesktopRekeyResult result;
+        Interlocked.Increment(ref _intentionalNodeStopDepth);
         try
         {
             result = await new Services.DesktopRekeyService(_nodeLifecycle).RunAsync(
@@ -394,6 +423,10 @@ public partial class MainWindow : Window
         catch (OperationCanceledException)
         {
             result = new Services.DesktopRekeyResult { Outcome = Services.RekeyOutcome.NotRun, Message = "The re-key was cancelled." };
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _intentionalNodeStopDepth);
         }
 
         if (result.FrontUrl != null)
@@ -452,6 +485,7 @@ public partial class MainWindow : Window
         StatusText.Text = "Opening the profile...";
 
         Services.RelocateResult result;
+        Interlocked.Increment(ref _intentionalNodeStopDepth);
         try
         {
             result = await _profileSwitch.OpenFolderAsActiveAsync(
@@ -464,6 +498,10 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             result = Services.RelocateResult.Error(ex.Message);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _intentionalNodeStopDepth);
         }
 
         if (result.Profile != null && !string.IsNullOrEmpty(result.FrontUrl))
@@ -516,11 +554,35 @@ public partial class MainWindow : Window
         });
     }
 
-    private void ShowError(string message)
+    private void ShowError(string message, string title = "Startup Failed", string retryText = "Retry Startup")
     {
+        ErrorTitle.Text = title;
         ErrorText.Text = message;
+        RetryButton.Content = retryText;
         SplashPanel.IsVisible = false;
         ErrorPanel.IsVisible = true;
+    }
+
+    private void ShowNodeStoppedError(int? exitCode, string? failureReason)
+    {
+        var codeText = exitCode.HasValue ? $" (exit code {exitCode.Value})" : "";
+        var message = !string.IsNullOrWhiteSpace(failureReason)
+            ? $"The local Bee Memory Bank node stopped{codeText}:\n\n{failureReason}"
+            : $"The local Bee Memory Bank node stopped unexpectedly{codeText}. Check the logs and click Retry to start it again.";
+        WebPanel.IsVisible = false;
+        ShowError(message, title: "Node Stopped", retryText: "Retry");
+    }
+
+    private void OnHostedNodeExited(object? sender, Services.NodeProcessExitedEventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isRealClose || _stoppedForUpdate || Volatile.Read(ref _intentionalNodeStopDepth) > 0)
+            {
+                return;
+            }
+            ShowNodeStoppedError(e.ExitCode, e.FailureReason);
+        });
     }
 
     private void OnRetryClick(object? sender, RoutedEventArgs e)
@@ -541,6 +603,7 @@ public partial class MainWindow : Window
     /// </summary>
     public void StopNodeForUpdate()
     {
+        _stoppedForUpdate = true;
         WebPanel.IsVisible = false;
         ErrorPanel.IsVisible = false;
         SplashPanel.IsVisible = true;

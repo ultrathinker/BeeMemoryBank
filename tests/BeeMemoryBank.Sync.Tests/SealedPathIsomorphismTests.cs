@@ -158,11 +158,11 @@ public class SealedPathIsomorphismTests : IAsyncLifetime
         foreach (var (table, rows3, rows4) in tables)
             Lines(table, rows4, local).Should().Equal(Lines(table, rows3, local), $"{table} is the same after the sealed run");
 
-        // The state digest, run against run (content and history; the trust sections hold each node's own whitelist). A
-        // conflict copy's id and times and the id of a folder the applier revived for a newer edit are the receiver's own,
-        // as the control shows: set alike on both before hashing.
-        // Against the author the digest differs in protocol 3 already (the author keeps version history, a receiver keeps
-        // conflict copies instead), so the run against run comparison is the one that isolates the sealed path.
+        // The state digest, run against run (content and history; the trust sections hold each node's own whitelist). The
+        // ids and times of a conflict copy and of a history row, and the id of a folder the applier revived for a newer
+        // edit, are the receiver's own, as the control shows: set alike on both before hashing.
+        // Against the author the history differs anyway (each node writes its own rows), so the run against run
+        // comparison is the one that isolates the sealed path.
         foreach (var b in new[] { _b3, _b4 }) await NormaliseNodeLocalRowsAsync(b);
         var (digest3, digest4) = (await DigestAsync(_b3), await DigestAsync(_b4));
         StateDigest.Matches(digest3.Digest, digest4).Should().BeTrue();
@@ -240,7 +240,9 @@ public class SealedPathIsomorphismTests : IAsyncLifetime
         // Hard delete of a subtree.
         var doomedArticle = await _a.ArticleService.CreateAsync(Ascii("Doomed"), $"/{doomed}", [], "doomed body");
         await _a.ArticleService.CreateAsync(Ascii("Deeper"), $"/{doomed}/{deeper}", [], "deeper body");
-        await _a.HardDeleteService.DeleteFolderAsync($"/{doomed}", 1, null, CancellationToken.None);
+        var doomedFolder = (await folderRepo.GetByPathAsync($"/{doomed}"))!.Id;
+        var seen = (await _a.HardDeleteService.PreviewFolderAsync(doomedFolder, CancellationToken.None))!;
+        await _a.HardDeleteService.DeleteFolderAsync(doomedFolder, seen.Status, seen.Token, 1, null, CancellationToken.None);
 
         // Media: created on an article, and uploaded on its own then linked.
         await media.CreateAsync(Ascii("attached") + ".txt", "text/plain", Encoding.UTF8.GetBytes("attached"), kept.Id, isAttachment: true);
@@ -305,6 +307,10 @@ public class SealedPathIsomorphismTests : IAsyncLifetime
         "tbl_conflict_version.id", "tbl_conflict_version.created_at", "tbl_conflict_version.expires_at",
         // a tag row is inserted by name and its created_at is the receiver's own clock (the column default)
         "tbl_concept_tag.created_at",
+        // when the article row last changed here, and the history row a receiver writes for a replaced or losing text
+        "tbl_article.changed_at", "tbl_article_version.id", "tbl_article_version.created_at",
+        // when the attachment arrived on this node
+        "tbl_media.received_at",
     ];
 
     /// <summary>Every row of a table, its columns as text (blobs in base64).</summary>
@@ -332,6 +338,8 @@ public class SealedPathIsomorphismTests : IAsyncLifetime
         using var conn = node.Factory.CreateConnection();
         await conn.ExecuteAsync(
             "UPDATE tbl_conflict_version SET id = article_id || ':' || lamport_ts, created_at = '2000-01-01', expires_at = '2000-01-08'");
+        await conn.ExecuteAsync(
+            "UPDATE tbl_article_version SET id = article_id || ':' || version_number, created_at = '2000-01-01'");
         // A folder no event created (Lamport time 0): the applier made it for an article that names its path. Renamed with
         // its articles' references in one go, so the foreign key is checked off for these two statements.
         await conn.ExecuteAsync("PRAGMA foreign_keys = OFF");

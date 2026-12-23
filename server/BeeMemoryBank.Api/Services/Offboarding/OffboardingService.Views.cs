@@ -17,7 +17,8 @@ public sealed record OffboardingStepView(int Number, string Title, string State,
 public sealed record OffboardingView(
     Guid ProcessId, Guid PersonId, string Person, string Target, string? TargetRole, int Step, int StepCount, bool Open, bool DrivenHere,
     bool CanTakeOver, string? Outcome, DateTime StartedAt, DateTime? ClosedAt, string StartedBy, bool NeedsPassword,
-    IReadOnlyList<OffboardingStepView> Steps, IReadOnlyList<OffboardingReviewItem> Review, IReadOnlyList<string> Bridges, IReadOnlyList<string> Reminders)
+    IReadOnlyList<OffboardingStepView> Steps, IReadOnlyList<OffboardingReviewItem> Review, IReadOnlyList<string> Bridges, IReadOnlyList<string> Reminders,
+    IReadOnlyList<OffboardingServerView> Servers)
 {
     /// <summary>"being removed, step k of n" (plan E5).</summary>
     public string Status => Open ? $"being removed, step {Math.Min(Step, OffboardingSteps.Count - 1) + 1} of {StepCount}" : $"{Outcome ?? "closed"}";
@@ -107,11 +108,14 @@ public sealed partial class OffboardingService
         }
 
         var p = record.Progress;
+        var conflicted = drivenHere && record.IsOpen ? await ConflictedRecipientsAsync(sp, self) : [];
         // What keeps the close back once every step before it is done.
         var closeBlockers = drivenHere && record.IsOpen && p.S1Done && p.S2Done && p.S3Done && p.S4Done && !p.S5Done
             ? await CloseBlockersAsync(sp, record, ct) : [];
+        var servers = drivenHere && record.IsOpen ? await ServersAsync(sp, record, self, ct) : [];
+        var unchecked_ = servers.Count(s => s.State != OffboardingServerStates.Clean);
         var needsPassword = drivenHere && record.IsOpen && p.S1Done && p.S2Done && p.S3Done && !p.S4Done && TakeHold(record.ProcessId) is null
-                            && (p.S4CommitId is null || p.S4NewDekFp is null);
+                            && (p.S4CommitId is null ? unchecked_ == 0 && conflicted.Count == 0 : p.S4NewDekFp is null);
         // A replica (a process another node drives) has no progress of its own: its row carries the step the driver last reported.
         var current = record.Origin == "replicated" ? Math.Clamp(record.Step, OffboardingSteps.LockOut, OffboardingSteps.Closed) : p.CurrentStep;
         string State(bool done, int number) => done || record.ClosedAt is not null ? "done" : current == number ? "waiting" : number < current ? "done" : "pending";
@@ -136,7 +140,8 @@ public sealed partial class OffboardingService
         {
             new(0, OffboardingSteps.Titles[0], State(p.S0Done, 0), LockOutSentence(), []),
             new(1, OffboardingSteps.Titles[1], p.S1Done ? "done" : State(false, 1),
-                p.S1Done ? "This node and the shared nodes have new identity keys."
+                conflicted.Count > 0 ? ConflictSentence(conflicted)
+                    : p.S1Done ? "This node and the shared nodes have new identity keys."
                     : rekeyStep.IsAvailable
                         ? "Waiting for the nodes to report their new identity keys. Until every node named below has its new key, or is updated or " +
                           "revoked where it cannot follow, a stolen backup of this node still opens the network."
@@ -156,7 +161,9 @@ public sealed partial class OffboardingService
                 p.S3Done ? "Every remaining device and way in was reviewed." : "Decide every item of the review below.", []),
             new(4, OffboardingSteps.Titles[4], p.S4Done ? "done" : State(false, 4),
                 p.S4Done ? "Every full node uses the new master key." : needsPassword ? "Enter your password to change the master key." :
-                    p.S4NewDekFp is not null ? "Waiting for every full node to report the new master key." : "Starts when the steps above are done.",
+                    p.S4NewDekFp is not null ? "Waiting for every full node to report the new master key."
+                    : unchecked_ > 0 && p.S4CommitId is null ? "Starts when the steps above are done and every shared server below is checked."
+                    : "Starts when the steps above are done.",
                 await WaitsAsync(OffboardingSteps.Rotate)),
             new(5, OffboardingSteps.Titles[5], p.S5Done ? "done" : closeBlockers.Count > 0 ? "waiting" : "pending",
                 p.S5Done ? (record.IsDelete ? "The account was deleted." : "The account is an ordinary user's.")
@@ -165,7 +172,7 @@ public sealed partial class OffboardingService
 
         return new OffboardingView(record.ProcessId, record.PersonId, person, record.Target, record.TargetRole, record.IsOpen ? current : OffboardingSteps.Closed,
             OffboardingSteps.Count, record.IsOpen, drivenHere, canTakeOver, record.Outcome, record.StartedAt, record.ClosedAt, record.StartedBy, needsPassword,
-            steps, record.Review ?? [], p.Bridges, record.IsOpen ? [] : Reminders);
+            steps, record.Review ?? [], p.Bridges, record.IsOpen ? [] : Reminders, servers);
     }
 
     /// <summary>
@@ -323,7 +330,9 @@ public sealed partial class OffboardingService
         if (admin.Replicated)
         {
             using var conn = sp.GetRequiredService<IDbConnectionFactory>().CreateConnection();
-            await conn.ExecuteAsync("UPDATE tbl_user SET replicated = 0, password_hash = @hash WHERE id = @id AND replicated = 1",
+            await conn.ExecuteAsync(
+                @"UPDATE tbl_user SET replicated = 0, password_hash = @hash, password_set_by = '', password_set_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                  WHERE id = @id AND replicated = 1",
                 new { hash = UserService.HashPassword(password), id = admin.Id });
             CallerStateCache.Invalidate(admin.Id);
         }

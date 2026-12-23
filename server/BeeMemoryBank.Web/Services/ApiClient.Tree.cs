@@ -88,13 +88,13 @@ public partial class ApiClient
 
     public async Task<(ArticleDto? Article, int Status, string? Error)> CreateArticleWithErrorAsync(
         string title, string treePath, string content, string? passphrase = null, string? hint = null,
-        List<Guid>? attachmentIds = null)
+        List<Guid>? attachmentIds = null, List<string>? conceptTags = null)
     {
         // passphrase != null → create the article ALREADY protected (body wrapped server-side before
         // the first save, so the plaintext never reaches the event log / sync).
         // attachmentIds: files uploaded (unlinked) while the article was being written.
         var resp = await http.PostAsync("/api/articles",
-            Body(new { title, treePath, content, passphrase, hint, attachmentIds }));
+            Body(new { title, treePath, content, passphrase, hint, attachmentIds, conceptTags }));
         if (!resp.IsSuccessStatusCode)
             return (null, (int)resp.StatusCode, await ReadErrorAsync(resp));
         var dto = await resp.Content.ReadFromJsonAsync<ArticleDto>(JsonOpts);
@@ -111,39 +111,46 @@ public partial class ApiClient
         return await resp.Content.ReadFromJsonAsync<EditContentDto>(JsonOpts);
     }
 
-    public async Task<ArticleDto?> UpdateArticleAsync(
-        Guid id, string? title, string? treePath, string? content)
+    /// <summary>
+    /// One save of the editor: title, folder, text and tags in one write, based on <paramref name="version"/>. A null
+    /// member is not changed. A save based on an old version comes back with what the article is now.
+    /// </summary>
+    public async Task<(ArticleDto? Article, int Status, string? Error, ArticleConflictDto? Conflict)> SaveArticleAsync(
+        Guid id, string? title, string? treePath, string? content, List<string>? conceptTags, string? version)
     {
-        var (article, _, _) = await UpdateArticleWithErrorAsync(id, title, treePath, content);
-        return article;
-    }
-
-    public async Task<(ArticleDto? Article, int Status, string? Error)> UpdateArticleWithErrorAsync(
-        Guid id, string? title, string? treePath, string? content)
-    {
-        var resp = await http.PutAsync($"/api/articles/{id}",
-            Body(new { title, treePath, content }));
-        if (!resp.IsSuccessStatusCode)
-            return (null, (int)resp.StatusCode, await ReadErrorAsync(resp));
-        var dto = await resp.Content.ReadFromJsonAsync<ArticleDto>(JsonOpts);
-        return (dto, (int)resp.StatusCode, null);
-    }
-
-    // The JSON proxy passes the API's status, error and code through, so the browser can tell
-    // "passphrase required" (code PassphraseRequired) from a validation error.
-    public async Task<(ArticleDto? Article, int Status, string? Error, string? Code)> UpdateArticleForProxyAsync(
-        Guid id, string? title, string? treePath, string? content)
-    {
-        var resp = await http.PutAsync($"/api/articles/{id}",
-            Body(new { title, treePath, content }));
+        using var resp = await PutArticleAsync(id, new { title, treePath, content, conceptTags }, version);
         if (resp.IsSuccessStatusCode)
             return (await resp.Content.ReadFromJsonAsync<ArticleDto>(JsonOpts), (int)resp.StatusCode, null, null);
+        if (resp.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            var body = await resp.Content.ReadFromJsonAsync<JsonNode>(JsonOpts);
+            if (body?["code"]?.GetValue<string>() == "VersionMismatch")
+                return (null, (int)resp.StatusCode, null, body.Deserialize<ArticleConflictDto>(JsonOpts));
+            return (null, (int)resp.StatusCode, body?["error"]?.GetValue<string>(), null);
+        }
+        return (null, (int)resp.StatusCode, await ReadErrorAsync(resp), null);
+    }
+
+    // The JSON proxy passes the API's status and body through, so the browser can tell "passphrase required" (code
+    // PassphraseRequired) and a changed article (code VersionMismatch, with its texts) from a validation error.
+    public async Task<(int Status, JsonNode? Body)> PutArticleForProxyAsync(Guid id, object payload, string? version)
+    {
+        using var resp = await PutArticleAsync(id, payload, version);
         try
         {
-            var err = await resp.Content.ReadFromJsonAsync<JsonNode>(JsonOpts);
-            return (null, (int)resp.StatusCode, err?["error"]?.GetValue<string>(), err?["code"]?.GetValue<string>());
+            return ((int)resp.StatusCode, await resp.Content.ReadFromJsonAsync<JsonNode>(JsonOpts));
         }
-        catch { return (null, (int)resp.StatusCode, null, null); }
+        catch (JsonException)
+        {
+            return ((int)resp.StatusCode, null);
+        }
+    }
+
+    private Task<HttpResponseMessage> PutArticleAsync(Guid id, object payload, string? version)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, $"/api/articles/{id}") { Content = Body(payload) };
+        if (!string.IsNullOrEmpty(version)) request.Headers.TryAddWithoutValidation("If-Match", $"\"{version}\"");
+        return http.SendAsync(request);
     }
 
     // ─── Protected ("second-layer") articles ───────────────────────────────────
@@ -199,18 +206,6 @@ public partial class ApiClient
         var resp = await http.PostAsync($"/api/articles/{id}/change-passphrase", Body(new { oldPassphrase, newPassphrase, hint }));
         if (resp.IsSuccessStatusCode) return (true, (int)resp.StatusCode, null);
         return (false, (int)resp.StatusCode, await ReadErrorAsync(resp));
-    }
-
-    // Edit of a protected article: PUT carries the passphrase so the server re-wraps the new body.
-    public async Task<(ArticleDto? Article, int Status, string? Error)> UpdateProtectedArticleAsync(
-        Guid id, string? title, string? treePath, string content, string passphrase)
-    {
-        var resp = await http.PutAsync($"/api/articles/{id}",
-            Body(new { title, treePath, content, passphrase }));
-        if (!resp.IsSuccessStatusCode)
-            return (null, (int)resp.StatusCode, await ReadErrorAsync(resp));
-        var dto = await resp.Content.ReadFromJsonAsync<ArticleDto>(JsonOpts);
-        return (dto, (int)resp.StatusCode, null);
     }
 
 }

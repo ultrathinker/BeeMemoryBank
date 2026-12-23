@@ -26,15 +26,17 @@ sequence number of the newest event that is deleted: with `N` events in the log,
 `(N - keep_count)`-th oldest one. The keep-count is also how far a peer may fall behind before a compaction would cut it
 off; raise it when devices stay offline for longer.
 
-The safety check uses the positions the peers have reported (`POST /api/sync/report-position`). A peer would be cut off
-when it has reported a position and `keep_count` or more events lie after it, or when it is in the whitelist and has never
-reported a position at all. The preview names such peers (`atRiskPeers`) and says it cannot compact; executing without
+The safety check uses the positions the peers have reported (`POST /api/sync/report-position`), not what was merely served to
+them. A peer this node only dials never reports (it does not read the log itself); it is judged by what was pushed to it. A peer
+would be cut off when `keep_count` or more events lie after its position, or when it is in the whitelist and has neither
+reported nor been pushed anything. The preview names such peers (`atRiskPeers`) and says it cannot compact; executing without
 `"acceptCuttingOffPeers": true` is refused with HTTP 409. With that flag compaction goes ahead, the stranded peers are
 written to the log, and they must wipe and rejoin. An `explicitCp` goes through the same check, must lie above the lowest
 retained sequence number and not above the head (HTTP 400 otherwise).
 
 When the log holds no more than `keep_count` events, the preview proposes no CP ("nothing to remove") and executing without an
-`explicitCp` is refused (HTTP 400: it would compact to sequence 0). It also refuses (409) while the
+`explicitCp` is refused (HTTP 400: it would compact to sequence 0); the compaction that runs by itself after a key rotation does
+nothing then. It also refuses (409) while the
 node holds events it received but has not applied yet (metadata encryption: a sealed event that arrived while the vault
 was locked, or before its key; see [sync.md](sync.md#held-events-received-and-applied)): cutting the log below them
 would lose them. Unlock the node and wait until they are applied.
@@ -103,8 +105,8 @@ All endpoints require the `X-Internal-Key` header and the superadmin role. POST 
 
 The "Event Log & Compaction" page of the Admin area (`/Admin/Compaction`) explains what the log is and what compaction does, and shows:
 - **Statistics grid**: total events, head seq, min retained seq, active peers
-- **Peer positions**: each peer's last synced sequence number
-- **Warnings**: a peer that would be cut off (`keep_count` or more events behind, or never reported a position), a peer that last reported more than 14 days ago
+- **Peer positions**: how far each peer has read this node's log
+- **Warnings**: a peer that would be cut off (`keep_count` or more events behind, or with no position at all), a peer that last reported more than 14 days ago
 - **Compact button**: with preview info and confirmation dialog
 - **Compaction history**: expandable table of all `snapshot_checkpoint` events showing CP, events removed, snapshot file, timestamp, and chain link
 

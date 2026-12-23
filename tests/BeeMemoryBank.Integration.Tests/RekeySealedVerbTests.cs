@@ -491,15 +491,28 @@ public sealed class RekeySealedVerbTests : IAsyncLifetime, IClassFixture<RekeySe
         var canaryHits = new System.Collections.Concurrent.ConcurrentBag<string>();
         var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
         var stop = false;
+        Exception? pollerError = null;
         using var started = new ManualResetEventSlim();
         var poller = new Thread(() =>
         {
             started.Set();
             var magic = "SQLite format 3\0"u8.ToArray();
-            while (!Volatile.Read(ref stop))
+            try
             {
-                if (Directory.Exists(newDir))
-                    foreach (var file in Directory.GetFiles(newDir))
+                while (!Volatile.Read(ref stop))
+                {
+                    string[] files;
+                    try
+                    {
+                        if (!Directory.Exists(newDir)) { Thread.Sleep(1); continue; }
+                        files = Directory.GetFiles(newDir);
+                    }
+                    catch (DirectoryNotFoundException)
+                    {
+                        Thread.Sleep(1);
+                        continue;
+                    }
+                    foreach (var file in files)
                     {
                         var name = Path.GetFileName(file);
                         seen.TryAdd(name, 0);
@@ -517,7 +530,12 @@ public sealed class RekeySealedVerbTests : IAsyncLifetime, IClassFixture<RekeySe
                         catch (IOException) { }
                         catch (UnauthorizedAccessException) { }
                     }
-                Thread.Sleep(1);
+                    Thread.Sleep(1);
+                }
+            }
+            catch (Exception ex)
+            {
+                Volatile.Write(ref pollerError, ex);
             }
         }) { IsBackground = true };
         poller.Start();
@@ -528,6 +546,7 @@ public sealed class RekeySealedVerbTests : IAsyncLifetime, IClassFixture<RekeySe
         Volatile.Write(ref stop, true);
         poller.Join();
 
+        pollerError.Should().BeNull("the watcher thread must not fail unexpectedly");
         outcome.Exit.Should().Be(RekeyExit.Done, outcome.Message);
         seen.Keys.Should().Contain(RekeyRunner.MainDb, "the poller did watch the copy");
         plainFiles.Should().BeEmpty("only the boot store is a plain SQLite file; the copy and the scrub were sealed at every moment");

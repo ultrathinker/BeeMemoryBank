@@ -38,7 +38,9 @@ public class SyncClient(
     // What other peers report about the rest (their my-standing): "not on this network, reachable through X" (docs/design/lan-peer-sync.md 10).
     Channels.PeerReachability? reachability = null,
     // The TLS key of a peer this device holds none for (a join before 2.5.1 did not store it), taken from the standing of a trusted node (BMB-337).
-    PeerTlsBackfill? tlsBackfill = null)
+    PeerTlsBackfill? tlsBackfill = null,
+    // Where a peer's word about this node's own standing is kept (OwnAdminRights).
+    IDbConnectionFactory? connections = null)
 {
     // WhenWritingNull: the push body is written through this too, and the stripped envelope
     // fields (SyncWire.Strip) must vanish from the wire, not ride along as explicit nulls.
@@ -112,7 +114,9 @@ public class SyncClient(
     {
         if (!string.Equals(ex.ErrorCode, SnapshotRequiredException.SequenceTooOldCode, StringComparison.Ordinal))
             return $"its 410 does not carry the {SnapshotRequiredException.SequenceTooOldCode} code";   // what it says instead is its own text: not quoted
-        if (await syncPositionRepo.GetAsync(peerNodeId) is { } held)
+        // A position a join snapshot brought is not this node's own reading of that log: the peer may have compacted past it
+        // before this node's first pull.
+        if (await syncPositionRepo.GetAsync(peerNodeId) is { } held && !(held.Inherited && ex.LastCompactionCp > held.LastSequenceNum))
             return $"this node already holds a pull position for it ({held.LastSequenceNum}), and a 410 never moves a cursor that exists";
         if (ex.LastCompactionCp <= 0)
             return $"its checkpoint ({ex.LastCompactionCp}) is not above zero";
@@ -179,37 +183,12 @@ public class SyncClient(
     }
 
     /// <summary>
-    /// Synchronizes with a remote node. Returns the number of new events applied locally.
+    /// What every session starts with: the sentinel check, who answers (the node id and the key on record), a protocol this node
+    /// syncs with, and a token.
     /// </summary>
-    /// <param name="expectedPeerNodeId">
-    /// The whitelist entry's NodeId for the peer being dialed — the audience anchor for the
-    /// challenge-relay protection. It is a required parameter rather than something resolved in
-    /// here precisely because it must come from a source the peer does not control: every caller
-    /// (SyncScheduler, and the mobile InitialSyncPage/SyncWorker/SyncStatusService) is already
-    /// iterating tbl_whitelist rows and has it in hand. Do not resolve it by matching
-    /// remoteApiBase against tbl_whitelist.api_address: an address in a different shape resolves
-    /// to "nothing pinned", the only safe answer to which is refusing, so a string mismatch would
-    /// become a sync outage. Passing the id explicitly keeps string comparison out of the trust path.
-    /// </param>
-    public async Task<int> SyncWithAsync(
-        HttpClient http, string remoteApiBase, Guid expectedPeerNodeId, CancellationToken ct = default)
+    private async Task<(NodeIdentity Identity, RemoteIdentity Remote, string Token)> OpenSessionAsync(
+        HttpClient http, string remoteApiBase, Guid expectedPeerNodeId, CancellationToken ct)
     {
-        // Defensive: every request below is built as $"{remoteApiBase}/api/sync/...", so a base
-        // that ends in a slash produces a double slash and a 404 from ASP.NET routing. Addresses
-        // are normalized on ingest (JoinEndpoints, WhitelistEndpoints), but a row predating that,
-        // or a caller assembling an address by hand, would otherwise wedge sync with this peer.
-        remoteApiBase = remoteApiBase.TrimEnd('/');
-
-        // Belt-and-suspenders for stuck restores: in addition to the unlock-time sweep in
-        // SessionService, retry stuck restore events at the start of every sync cycle.
-        // Catches the case where the user stays unlocked but a transient failure (network,
-        // disk) left a restore in Pending/Downloading. Cheap — no-op if nothing stuck.
-        if (restoreRetrier != null)
-        {
-            try { await restoreRetrier.RetryPendingRestoresAsync(); }
-            catch (Exception ex) { logger.LogWarning(ex, "Pre-sync restore retry sweep failed"); }
-        }
-
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Local node is not initialized.");
 
@@ -272,6 +251,75 @@ public class SyncClient(
         // The key on record lets a peer's signed "this device was revoked" refusal be told from a plain 401 (ThisDeviceRevokedException).
         var token = await AuthenticateAsync(http, remoteApiBase, identity, expectedPeerNodeId, ct, onRecord?.Ed25519PublicKey);
 
+        return (identity, remoteIdentity, token);
+    }
+
+    /// <summary>
+    /// One event of a peer's log, asked for by its id, with the blobs it names fetched into the store; null when that log does
+    /// not hold it (it never had it, compacted it away, or is of a version without this route). For a change this node gave up
+    /// on. The event is not applied here.
+    /// </summary>
+    public async Task<SyncEvent?> FetchEventAsync(
+        HttpClient http, string remoteApiBase, Guid expectedPeerNodeId, Guid eventId, CancellationToken ct = default)
+    {
+        remoteApiBase = remoteApiBase.TrimEnd('/');
+        using var session = await EventWriteGate.SyncSessions.EnterAdmissionAsync(ct);
+        var (_, _, token) = await OpenSessionAsync(http, remoteApiBase, expectedPeerNodeId, ct);
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{remoteApiBase}/api/sync/events/{eventId:D}");
+        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var resp = await http.SendAsync(req, ct);
+        if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        PeerPausedException.ThrowIfPaused(resp);
+        resp.EnsureSuccessStatusCode();
+        var evt = await resp.Content.ReadFromJsonAsync<SyncEvent>(JsonOpts, ct);
+        if (evt is null || evt.EventId != eventId) return null;
+        await BlobTransport.FetchForAsync(http, remoteApiBase, token, [evt], blobRepo, logger, ct);
+        return evt;
+    }
+
+    /// <summary>
+    /// Synchronizes with a remote node. Returns the number of new events applied locally.
+    /// </summary>
+    /// <param name="expectedPeerNodeId">
+    /// The whitelist entry's NodeId for the peer being dialed — the audience anchor for the
+    /// challenge-relay protection. It is a required parameter rather than something resolved in
+    /// here precisely because it must come from a source the peer does not control: every caller
+    /// (SyncScheduler, and the mobile InitialSyncPage/SyncWorker/SyncStatusService) is already
+    /// iterating tbl_whitelist rows and has it in hand. Do not resolve it by matching
+    /// remoteApiBase against tbl_whitelist.api_address: an address in a different shape resolves
+    /// to "nothing pinned", the only safe answer to which is refusing, so a string mismatch would
+    /// become a sync outage. Passing the id explicitly keeps string comparison out of the trust path.
+    /// </param>
+    public async Task<int> SyncWithAsync(
+        HttpClient http, string remoteApiBase, Guid expectedPeerNodeId, CancellationToken ct = default)
+    {
+        // Defensive: every request below is built as $"{remoteApiBase}/api/sync/...", so a base
+        // that ends in a slash produces a double slash and a 404 from ASP.NET routing. Addresses
+        // are normalized on ingest (JoinEndpoints, WhitelistEndpoints), but a row predating that,
+        // or a caller assembling an address by hand, would otherwise wedge sync with this peer.
+        remoteApiBase = remoteApiBase.TrimEnd('/');
+
+        // Belt-and-suspenders for stuck restores: in addition to the unlock-time sweep in
+        // SessionService, retry stuck restore events at the start of every sync cycle.
+        // Catches the case where the user stays unlocked but a transient failure (network,
+        // disk) left a restore in Pending/Downloading. Cheap — no-op if nothing stuck.
+        // Not awaited: a restore waits for the sync cycle and its sessions to end, this one included.
+        if (restoreRetrier != null)
+        {
+            using (ExecutionContext.SuppressFlow())
+                _ = Task.Run(async () =>
+                {
+                    try { await restoreRetrier.RetryPendingRestoresAsync(); }
+                    catch (Exception ex) { logger.LogWarning(ex, "Pre-sync restore retry sweep failed"); }
+                });
+        }
+
+        // A key rotation and the other operations that rewrite the bank do not run across a session (ExclusiveVault).
+        using var session = await EventWriteGate.SyncSessions.EnterAdmissionAsync(ct);
+
+        var (identity, remoteIdentity, token) = await OpenSessionAsync(http, remoteApiBase, expectedPeerNodeId, ct);
+
         // The identity was read on this connection and the challenge proved who answers it (spec 5.2): what it advertises
         // is an observation of this peer, for the readiness report of the activation. A 2.5 peer advertises nothing.
         if (whitelistRepo is not null)
@@ -319,7 +367,7 @@ public class SyncClient(
             {
                 remoteEvents = await PullEventsAsync(http, remoteApiBase, token, afterSeq, ct);
             }
-            catch (SnapshotRequiredException ex) when (position is null && !BlindNodeId.IsBlind(remoteIdentity.NodeId))
+            catch (SnapshotRequiredException ex) when (position is null or { Inherited: true } && !BlindNodeId.IsBlind(remoteIdentity.NodeId))
             {
                 // A full peer this node has never pulled from, compacted: see AdoptFullPeerCheckpointAsync. A blind peer
                 // has its own rule (SyncWithPeerAsync), and a cursor that exists never gets here.
@@ -483,9 +531,13 @@ public class SyncClient(
         // A peer that does not advertise peer-endpoints-v1 (a 2.7.5 node) never gets a node_endpoints event: a locked, encrypted 2.7.5 node refuses an
         // unknown type in its relay inbox, and every later push would stall behind it (docs/design/lan-peer-sync.md 8, 12). The cursor moves over it.
         var peerCapabilities = remoteIdentity.Capabilities ?? [];
+        // A peer that does not see this node as a superadmin refuses its whitelist changes: sent, each one would hold the queue for hours
+        // before it is given up on (BMB-172).
+        var refused = connections is not null && await OwnAdminRights.IsRefusedByAsync(connections, remoteIdentity.NodeId);
         bool Withheld(SyncEvent e) =>
             (withholdClearContent && Metadata.EventClasses.IsClearContent(e.ProtocolVersion, e.EventType))
-            || Metadata.MetadataCapabilities.IsWithheldFrom(e.EventType, peerCapabilities);
+            || Metadata.MetadataCapabilities.IsWithheldFrom(e.EventType, peerCapabilities)
+            || (refused && e.NodeId == identity.NodeId && OwnAdminRights.IsWhitelistChange(e.EventType));
 
         logger.LogInformation("Push to {Remote}: localMaxSeq={MaxSeq}, pushAfter={After}", remoteIdentity.NodeId, localMaxSeq, pushAfter);
         // True when the loop ran out of events to send (not when it stopped on a stall): everything after the cursor
@@ -512,13 +564,35 @@ public class SyncClient(
                 // whatever the peer still reports missing.
                 await BlobTransport.ShipForAsync(http, remoteApiBase, token, chunk, blobRepo, logger, ct);
 
-                var (applied, skipped, dropped, lastAppliedSeq) =
+                var (applied, skipped, dropped, lastAppliedSeq, outcomes) =
                     await PushChunkWithSplitAsync(http, remoteApiBase, token, chunk, ct);
                 totalApplied += applied;
                 totalSkipped += skipped;
                 totalDropped += dropped;
 
-                // Advance the cursor only as far as the remote actually applied. If the remote
+                if (outcomes is not null)
+                {
+                    // Per event: the cursor passes over what the peer took or has given up on, and stops at the first
+                    // event it wants again (or says nothing about).
+                    var final = outcomes.Where(o => PushOutcomes.IsFinal(o.Outcome)).Select(o => o.EventId).ToHashSet();
+                    var rejected = outcomes.Count(o => o.Outcome == PushOutcomes.Rejected);
+                    if (rejected > 0)
+                        logger.LogWarning("{Remote} has given up on {Count} pushed event(s); they are in its sync quarantine and are not sent again.",
+                            remoteIdentity.NodeId, rejected);
+                    foreach (var sent in chunk)
+                    {
+                        if (!final.Contains(sent.EventId)) break;
+                        pushAfter = sent.SequenceNum;
+                    }
+                    if (chunk.All(sent => final.Contains(sent.EventId))) continue;
+                    logger.LogWarning("Push to {Remote}: it wants {Count} event(s) again later; leaving the cursor at {After}",
+                        remoteIdentity.NodeId, chunk.Count(sent => !final.Contains(sent.EventId)), pushAfter);
+                    stalled = true;
+                    break;
+                }
+
+                // A peer that does not say what became of each event (an older version, or a closed node's relay):
+                // advance the cursor only as far as the remote actually applied. If the remote
                 // skipped event N (signature, schema, replay shield, etc.) and applied N+1,
                 // advancing to the chunk end (`chunk[^1].SequenceNum`) would jump past N
                 // permanently — the remote would never see it again.
@@ -638,12 +712,14 @@ public class SyncClient(
             if (standing is not null && standing.ResponderNodeId == remote.NodeId)
             {
                 reachability!.NoteStanding(remote.NodeId, remote.DisplayName, standing, self, DateTime.UtcNow);
+                if (connections is not null) await OwnAdminRights.NoteAsync(connections, remote.NodeId, standing.CallerIsSuperadmin);
                 await FillMissingTlsKeysAsync(remote.NodeId, standing, self);
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or NotSupportedException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or NotSupportedException
+            or System.Data.Common.DbException)
         {
-            // Evidence, not a duty: a peer that does not answer it leaves the others as they were.
+            // Evidence, not a duty: a peer that does not answer it, or a database too busy to note it, leaves things as they were.
             logger.LogDebug("my-standing of {NodeId} could not be read ({Type})", remote.NodeId, ex.GetType().Name);
         }
     }
@@ -817,7 +893,7 @@ public class SyncClient(
         // split and retry. Throwing would unwind the whole push loop with the cursor unchanged,
         // and the next cycle would resend the same request and 413 again, forever.
         if (resp.StatusCode == System.Net.HttpStatusCode.RequestEntityTooLarge)
-            return new ApplyResultDto(0, 0, null, 0, TooLarge: true);
+            return new ApplyResultDto(0, 0, null, 0, null, TooLarge: true);
         // A blind node whose owner's limit stops it answers 503 + X-BMB-Paused: a pause with a time, not a failure (PausedPeers).
         PeerPausedException.ThrowIfPaused(resp);
         resp.EnsureSuccessStatusCode();
@@ -836,12 +912,12 @@ public class SyncClient(
     /// counted as permanently skipped rather than retried every cycle with no operator-visible
     /// signal beyond a log line.
     /// </summary>
-    private async Task<(int Applied, int Skipped, int Dropped, long? LastAppliedSequence)> PushChunkWithSplitAsync(
+    private async Task<(int Applied, int Skipped, int Dropped, long? LastAppliedSequence, List<SyncEventOutcome>? Outcomes)> PushChunkWithSplitAsync(
         HttpClient http, string baseUrl, string token, List<SyncEvent> chunk, CancellationToken ct)
     {
         var result = await PushEventsAsync(http, baseUrl, token, chunk, ct);
         if (!result.TooLarge)
-            return (result.Applied, result.Skipped, result.Dropped, result.LastAppliedSequence);
+            return (result.Applied, result.Skipped, result.Dropped, result.LastAppliedSequence, result.Outcomes);
 
         if (chunk.Count == 1)
         {
@@ -862,7 +938,7 @@ public class SyncClient(
             // block every later event forever.
             logger.LogDebug("Push: too-large event {EventId} recorded as quarantined={Quarantined}",
                 evt.EventId, quarantined);
-            return (0, 0, 1, evt.SequenceNum);
+            return (0, 0, 1, evt.SequenceNum, [new SyncEventOutcome(evt.EventId, PushOutcomes.Rejected)]);
         }
 
         var mid = chunk.Count / 2;
@@ -874,7 +950,8 @@ public class SyncClient(
         // Applied without applying its data again.
         var firstHalfAccepted = a.Applied + a.Dropped == mid;
         return (a.Applied + b.Applied, a.Skipped + b.Skipped, a.Dropped + b.Dropped,
-            firstHalfAccepted ? b.LastAppliedSequence ?? a.LastAppliedSequence : a.LastAppliedSequence);
+            firstHalfAccepted ? b.LastAppliedSequence ?? a.LastAppliedSequence : a.LastAppliedSequence,
+            a.Outcomes is null || b.Outcomes is null ? null : [.. a.Outcomes, .. b.Outcomes]);
     }
 
     /// <summary>
@@ -915,5 +992,6 @@ public class SyncClient(
     // through JSON (the server never returns it; PushEventsAsync constructs it directly), so it's
     // fine that ReadFromJsonAsync<ApplyResultDto> would leave it false by default on every real
     // deserialized response.
-    private sealed record ApplyResultDto(int Applied, int Skipped, long? LastAppliedSequence = null, int Dropped = 0, bool TooLarge = false);
+    private sealed record ApplyResultDto(int Applied, int Skipped, long? LastAppliedSequence = null, int Dropped = 0,
+        List<SyncEventOutcome>? Outcomes = null, bool TooLarge = false);
 }

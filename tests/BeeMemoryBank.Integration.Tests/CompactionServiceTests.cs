@@ -137,6 +137,38 @@ public class CompactionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PreviewAsync_JudgesAPeerByWhatItSaysItHasRead_NotByWhatItWasSent()
+    {
+        await InsertEventsAsync(5000);
+
+        var peerId = Guid.NewGuid();
+        await InsertWhitelistPeerAsync(peerId, "ServedButStalled");
+        await _syncPushPosRepo.UpsertAsync(new SyncPushPosition
+        {
+            RemoteNodeId = peerId,
+            LastPushedSeq = 5000,
+            PushedAt = DateTime.UtcNow
+        });
+        await _syncPushPosRepo.RecordReportedPositionAsync(peerId, 100);
+
+        var preview = await _compactionService.PreviewAsync();
+
+        preview.CanCompact.Should().BeFalse();
+        preview.AtRiskPeers.Should().Equal(peerId);
+        preview.PeerPositions.Single().LastSequenceNum.Should().Be(100);
+    }
+
+    [Fact]
+    public async Task ExecuteIfDueAsync_OnAShortLog_DoesNothingAndIsNotAFailure()
+    {
+        await InsertEventsAsync(100);
+
+        await _compactionService.ExecuteIfDueAsync("dek-rotation");
+
+        (await _eventLogRepo.GetTotalCountAsync()).Should().Be(100);
+    }
+
+    [Fact]
     public async Task PreviewAsync_WithStalePeer_AddsWarning()
     {
         await InsertEventsAsync(5000);

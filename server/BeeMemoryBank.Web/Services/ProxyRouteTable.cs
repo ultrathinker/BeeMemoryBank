@@ -155,13 +155,17 @@ public static class ProxyRouteTable
 
         // ── Snapshots / compaction / search admin ────────────────────────────────
         ["snapshots"] = new("/api/snapshots",
-            [new("GET", null), new("POST", UserRoles.Superadmin), new("DELETE", UserRoles.Superadmin)]),
+            [new("GET", null), new("POST", UserRoles.Superadmin), new("DELETE", UserRoles.Superadmin)],
+            ProxyRouteFlags.RequireAntiforgery),
         ["compact"] = new("/api/admin/compact", [new("GET", UserRoles.Superadmin)]),
         ["rekey/report"] = new("/api/rekey/report", [new("GET", UserRoles.Superadmin)]),
         ["admin/search/embeddings-enabled"] = new("/api/admin/search/embeddings-enabled",
             [new("GET", UserRoles.Superadmin), new("PUT", UserRoles.Superadmin)]),
         ["admin/search/embeddings/backfill"] = new("/api/admin/search/embeddings/backfill",
             [new("POST", UserRoles.Superadmin)]),
+        ["admin/search/index/rebuild"] = new("/api/admin/search/index/rebuild",
+            [new("POST", UserRoles.Superadmin)],
+            ProxyRouteFlags.RequireAntiforgery),
 
         // ── Chat: JSON routes. The SSE passthroughs (chat/stream, chat/{id}/confirm) stay
         //    explicit — see ChatProxyEndpoints. Role split is per method. ──
@@ -198,25 +202,30 @@ public static class ProxyRouteTable
             ProxyRouteFlags.RequireAntiforgery),
 
         // ── User & role administration (superadmin; /me/* password change is per-user) ──
-        ["users/me/change-password"] = new("/api/users/me/change-password", [new("POST", null)]),
+        ["users/me/change-password"] = new("/api/users/me/change-password", [new("POST", null)], ProxyRouteFlags.RequireAntiforgery),
         // The Profile page's soft "Add a password hint": the caller's own row only.
-        ["users/me/password-hint"] = new("/api/users/me/password-hint", [new("POST", null)]),
+        ["users/me/password-hint"] = new("/api/users/me/password-hint", [new("POST", null)], ProxyRouteFlags.RequireAntiforgery),
         ["users"] = new("/api/users",
-            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin), new("PUT", UserRoles.Superadmin), new("DELETE", UserRoles.Superadmin)]),
+            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin), new("PUT", UserRoles.Superadmin), new("DELETE", UserRoles.Superadmin)],
+            ProxyRouteFlags.RequireAntiforgery),
         // The removal of a superadmin (release 2.12.0): the Users page starts one and follows it.
         ["offboarding"] = new("/api/offboarding",
-            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin)]),
+            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin)],
+            ProxyRouteFlags.RequireAntiforgery),
         ["restrictions"] = new("/api/restrictions",
-            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin), new("PATCH", UserRoles.Superadmin), new("DELETE", UserRoles.Superadmin)]),
+            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin), new("PATCH", UserRoles.Superadmin), new("DELETE", UserRoles.Superadmin)],
+            ProxyRouteFlags.RequireAntiforgery),
         ["roles"] = new("/api/roles",
-            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin), new("PUT", UserRoles.Superadmin), new("DELETE", UserRoles.Superadmin)]),
+            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin), new("PUT", UserRoles.Superadmin), new("DELETE", UserRoles.Superadmin)],
+            ProxyRouteFlags.RequireAntiforgery),
         ["hard-delete"] = new("/api/hard-delete",
-            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin)]),
+            [new("GET", UserRoles.Superadmin), new("POST", UserRoles.Superadmin)],
+            ProxyRouteFlags.RequireAntiforgery),
         // Scoped to the ONE keys route the browser needs (Admin's add-recovery button). A bare
         // "keys" prefix would expose change-password, password-notice and auto-unlock endpoints
         // to the browser-facing table — the API still gates them superadmin-only, but
         // deny-by-default is the point.
-        ["keys/add-recovery"] = new("/api/keys/add-recovery", [new("POST", UserRoles.Superadmin)]),
+        ["keys/add-recovery"] = new("/api/keys/add-recovery", [new("POST", UserRoles.Superadmin)], ProxyRouteFlags.RequireAntiforgery),
 
         // ── The encrypted database (docs/design/step-b-spec.md 10.9): the page follows the migration; every other call of the page is a form post.
         //    "vault/seal" covers seal/progress; the status is the unauthenticated one the login page reads server-side. ──

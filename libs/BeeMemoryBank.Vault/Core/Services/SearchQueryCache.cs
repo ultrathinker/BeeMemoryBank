@@ -1,3 +1,4 @@
+using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using System.Collections.Concurrent;
 
@@ -45,12 +46,14 @@ namespace BeeMemoryBank.Core.Services;
 ///
 /// <para>
 /// <b>Invalidation.</b> Freshness is bounded solely by <see cref="_ttl"/> (default 30s). There is
-/// deliberately no proactive write-hook: the obvious candidate (the Lamport
+/// deliberately no general write-hook: the obvious candidate (the Lamport
 /// clock) does NOT tick on concept-tag mutations, which DO affect FTS5 search results, so it is an
-/// incomplete invalidation signal. A clean, honest TTL is preferred over a fragile half-signal.
+/// incomplete invalidation signal. Explicit <see cref="Clear"/> calls are limited to events where
+/// stale results are unacceptable: database replacement and enabling or resetting article protection
+/// (locally or via a remote sync event).
 /// </para>
 /// </summary>
-public sealed class SearchQueryCache
+public sealed class SearchQueryCache : ISearchResultCacheInvalidator
 {
     /// <summary>
     /// Default result TTL. 30s is long enough
@@ -86,6 +89,9 @@ public sealed class SearchQueryCache
         _maxEntries = max;
         _clock = clock ?? (() => DateTime.UtcNow);
     }
+
+    /// <summary>Forgets every result: the content they were found in is gone (the database was replaced).</summary>
+    public void Clear() => _entries.Clear();
 
     /// <summary>Number of keys currently tracked (in-flight or cached). Test/diagnostic hook.</summary>
     public int EntryCount => _entries.Count;
@@ -252,7 +258,7 @@ public sealed class SearchQueryCache
             .Remove(KeyValuePair.Create(key, mine));
 
     private static SearchResults CopyResult(SearchResults result)
-        => new(new List<Folder>(result.Folders), new List<Article>(result.Articles));
+        => result with { Folders = new List<Folder>(result.Folders), Articles = new List<Article>(result.Articles) };
 
     private readonly record struct QueryKey(string Method, string Query, string Scope);
 

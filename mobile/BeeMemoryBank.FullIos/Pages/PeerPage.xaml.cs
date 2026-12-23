@@ -130,7 +130,8 @@ public partial class PeerPage : ContentPage
                 AppStrings.Format("RemoveDeviceDescFormat", _name), AppStrings.Get("Delete"), danger: true)) return;
         await BusyAction.RunAsync(sender as Button, async () =>
         {
-            await Task.Run(() => _security.RevokePeerAsync(_nodeId));
+            if (await Task.Run(() => _security.RevokePeerAsync(_nodeId)))
+                await AppDialog.AlertAsync(this, AppStrings.Get("RemovedHereOnlyTitle"), AppStrings.Get("RemovedHereOnlyDesc"));
             await Navigation.PopAsync();
         }, new BusyOptions { FailureTitle = AppStrings.Get("DeviceRemoveDevice") });
     }

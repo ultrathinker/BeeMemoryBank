@@ -135,7 +135,10 @@ public class EndToEndIntegrationTests : IDisposable
 
         // 4. Build and start front using the wired logic in Program.BuildFront
         // We tell Kestrel to listen on a random loopback port
-        var frontApp = Program.BuildFront(new[] { "--urls", "http://127.0.0.1:0" }, orchestrator.ReadyChildren);
+        var frontApp = Program.BuildFront(
+            new[] { "--urls", "http://127.0.0.1:0" },
+            orchestrator.ReadyChildren,
+            childrenProvider: () => orchestrator.ReadyChildren);
         await frontApp.StartAsync();
 
         var frontUrl = frontApp.Urls.FirstOrDefault();
@@ -370,6 +373,177 @@ public class EndToEndIntegrationTests : IDisposable
         // 8. Verify status files on disk are cleaned up
         File.Exists(statusPath).Should().BeFalse("node.status.json should be deleted.");
         File.Exists(Path.Combine(_testDataDir, ".runtime.json")).Should().BeFalse(".runtime.json should be deleted.");
+    }
+
+    [Fact]
+    public async Task E2E_ChildOnPortZero_CrashesAndRestarts_FrontStillProxiesAndRuntimeKeepsFrontUrl()
+    {
+        var webBackend = await StartKestrelStubAsync(app =>
+        {
+            app.MapFallback((HttpContext ctx) => Results.Ok(new { service = "web" }));
+        });
+        var webBackendUrl = webBackend.Urls.First();
+
+        var apiReadyFile = Path.Combine(_testDataDir, "api-pin.ready");
+        var webReadyFile = Path.Combine(_testDataDir, "web-pin.ready");
+
+        var apiConfig = new ChildProcessConfig(
+            ApplicationName: "BeeMemoryBank.Api",
+            ExecutablePath: "dotnet",
+            WorkingDirectory: AppContext.BaseDirectory,
+            ReadyFilePath: apiReadyFile,
+            Arguments: $"\"{_stubDllPath}\" --ready-file \"{apiReadyFile}\" --app-name BeeMemoryBank.Api --serve-http",
+            EnvironmentVariables: new Dictionary<string, string>
+            {
+                ["ASPNETCORE_URLS"] = "http://127.0.0.1:0"
+            }
+        );
+
+        var webConfig = new ChildProcessConfig(
+            ApplicationName: "BeeMemoryBank.Web",
+            ExecutablePath: "dotnet",
+            WorkingDirectory: AppContext.BaseDirectory,
+            ReadyFilePath: webReadyFile,
+            Arguments: $"\"{_stubDllPath}\" --ready-file \"{webReadyFile}\" --app-name BeeMemoryBank.Web --urls \"{webBackendUrl}\""
+        );
+
+        using var orchestrator = new NodeOrchestrator(_testDataDir, new[] { apiConfig, webConfig }, _ => TimeSpan.FromMilliseconds(50));
+        await orchestrator.StartAsync(CancellationToken.None);
+
+        var frontApp = Program.BuildFront(
+            new[] { "--urls", "http://127.0.0.1:0" },
+            orchestrator.ReadyChildren,
+            childrenProvider: () => orchestrator.ReadyChildren);
+        await frontApp.StartAsync();
+        var frontUrl = frontApp.Urls.First();
+        orchestrator.UpdateFrontUrl(frontUrl);
+
+        using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+
+        // Before crash: request goes through front to Api stub on its OS-assigned port
+        var firstRes = await httpClient.GetFromJsonAsync<JsonElement>($"{frontUrl}/health");
+        var initialPid = firstRes.GetProperty("pid").GetInt32();
+        var initialUrl = firstRes.GetProperty("url").GetString();
+        initialUrl.Should().NotBeNullOrEmpty();
+
+        // Kill the Api stub process
+        using (var proc = Process.GetProcessById(initialPid))
+        {
+            proc.Kill(entireProcessTree: true);
+            await proc.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token);
+        }
+
+        // Wait for orchestrator to restart Api stub and re-publish Ready status
+        var statusPath = Path.Combine(_testDataDir, "node.status.json");
+        var runtimePath = Path.Combine(_testDataDir, ".runtime.json");
+        var sw = Stopwatch.StartNew();
+        int newPid = 0;
+        while (sw.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            var ready = ReadyFileManager.Read(apiReadyFile);
+            if (ready.Success && ready.Info != null && ready.Info.Pid != initialPid && File.Exists(statusPath))
+            {
+                newPid = ready.Info.Pid;
+                break;
+            }
+            await Task.Delay(100);
+        }
+
+        newPid.Should().NotBe(0, "the crashed Api child should restart");
+
+        // After restart: request through the same front must still reach the restarted Api child
+        var secondRes = await httpClient.GetAsync($"{frontUrl}/health");
+        secondRes.StatusCode.Should().Be(HttpStatusCode.OK,
+            "the restarted Api child must keep the port pinned at first start so the front continues routing to it");
+        var secondJson = await secondRes.Content.ReadFromJsonAsync<JsonElement>();
+        secondJson.GetProperty("pid").GetInt32().Should().Be(newPid);
+        secondJson.GetProperty("url").GetString().Should().Be(initialUrl);
+
+        // .runtime.json must retain FrontUrl after restart
+        var runtime = JsonSerializer.Deserialize<RuntimeDescriptor>(
+            await File.ReadAllTextAsync(runtimePath),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        runtime.Should().NotBeNull();
+        runtime!.FrontUrl.Should().Be(frontUrl,
+            ".runtime.json must preserve FrontUrl when status is rewritten after a child restart");
+
+        // /node/status must reflect the live restarted PID and pinned URL
+        var nodeStatus = await httpClient.GetFromJsonAsync<JsonElement>($"{frontUrl}/node/status");
+        var apiStatus = nodeStatus.GetProperty("children").GetProperty("BeeMemoryBank.Api");
+        apiStatus.GetProperty("pid").GetInt32().Should().Be(newPid,
+            "/node/status must report the live PID after a child restart");
+        apiStatus.GetProperty("urls").EnumerateArray().Select(e => e.GetString())
+            .Should().ContainSingle().Which.Should().Be(initialUrl);
+
+        await frontApp.StopAsync();
+        await frontApp.DisposeAsync();
+        await orchestrator.StopAsync();
+    }
+
+    [Fact]
+    public async Task E2E_ChildOnPortZero_RestartFailsWhenPinnedPortIsOccupied_DoesNotWriteReady()
+    {
+        var apiReadyFile = Path.Combine(_testDataDir, "api-busy.ready");
+        var apiConfig = new ChildProcessConfig(
+            ApplicationName: "BeeMemoryBank.Api",
+            ExecutablePath: "dotnet",
+            WorkingDirectory: AppContext.BaseDirectory,
+            ReadyFilePath: apiReadyFile,
+            Arguments: $"\"{_stubDllPath}\" --ready-file \"{apiReadyFile}\" --app-name BeeMemoryBank.Api --serve-http",
+            EnvironmentVariables: new Dictionary<string, string>
+            {
+                ["ASPNETCORE_URLS"] = "http://127.0.0.1:0"
+            }
+        );
+
+        // Give ourselves a 500ms window to claim the pinned port right after killing the child.
+        using var orchestrator = new NodeOrchestrator(_testDataDir, new[] { apiConfig }, _ => TimeSpan.FromMilliseconds(500));
+        var criticalFailure = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        orchestrator.OnCriticalFailure += reason => criticalFailure.TrySetResult(reason);
+
+        await orchestrator.StartAsync(CancellationToken.None);
+
+        var initialInfo = orchestrator.ReadyChildren["BeeMemoryBank.Api"];
+        var initialPid = initialInfo.Pid;
+        var pinnedPort = new Uri(initialInfo.Urls.First()).Port;
+
+        using (var proc = Process.GetProcessById(initialPid))
+        {
+            proc.Kill(entireProcessTree: true);
+            await proc.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token);
+        }
+
+        // Immediately occupy the port that the Api child used on first start.
+        using var blocker = new System.Net.Sockets.TcpListener(IPAddress.Loopback, pinnedPort);
+        var bindSw = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                blocker.Start();
+                break;
+            }
+            catch (System.Net.Sockets.SocketException) when (bindSw.Elapsed < TimeSpan.FromMilliseconds(450))
+            {
+                await Task.Delay(25);
+            }
+        }
+
+        var completed = await Task.WhenAny(criticalFailure.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+        completed.Should().Be(criticalFailure.Task,
+            "the orchestrator must fail instead of restarting onto a different port or writing READY when the pinned port is busy");
+
+        var reason = await criticalFailure.Task;
+        reason.Should().Contain(pinnedPort.ToString());
+        orchestrator.HasFailed.Should().BeTrue();
+        File.Exists(Path.Combine(_testDataDir, "node.status.json")).Should().BeFalse(
+            "the node must not leave a READY status file when restart fails because the pinned port is occupied");
+        NodeStatusManager.ReadFailure(_testDataDir).Should().NotBeNullOrEmpty()
+            .And.Contain(pinnedPort.ToString(),
+                "the critical failure reason must be persisted for the desktop shell to show");
+
+        blocker.Stop();
+        await orchestrator.StopAsync();
     }
 }
 

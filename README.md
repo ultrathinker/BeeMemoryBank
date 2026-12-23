@@ -250,6 +250,7 @@ Nothing else to download: the search model is inside the image.
   one:** the current version refuses a database older than 2.6 (and leaves it unchanged, with a message that says so).
   **2.7 raises the database schema to 42:** update the blind nodes of a network together with its full nodes (a 2.6 blind node refuses a seed from a 2.7 node and says to upgrade it first).
   **2.12 raises the schema to 47 and has its own upgrade checklist** (update every node, sign in once as every superadmin, review device ownership, re-issue personal recovery keys, no downgrade afterwards): see [Upgrading to 2.12.0](docs/deployment.md#upgrading-to-2120).
+  **2.13 raises the schema to 58:** update every node of a network together, see [Upgrading to 2.13.0](docs/deployment.md#upgrading-to-2130).
 - **Back up:** Admin → Snapshots, and a copy of the data while the node is stopped:
   `docker compose stop && docker compose cp bmb:/app/data ./bmb-data-copy && docker compose start`.
 - **AI assistants on this computer:** uncomment the two marked lines in the compose file, see
@@ -754,7 +755,7 @@ automatic certificates, Cloudflare Tunnel or Tailscale instead of an open port)?
 | Windows Desktop | Automatic: the tray offers "Restart to update" when a release is out (or Tray icon → Check for updates...) |
 | Windows Server (MSI) | `git pull` → `.\scripts\pack-windows-msi.ps1` → `msiexec /i ...` (the stable `UpgradeCode` lets it upgrade in place; data in `ProgramData` is preserved) |
 
-Tip: take a snapshot via Admin → Snapshots → Create before updating, in case a DB migration goes sideways. A database older than 2.6 must go through 2.6.1 first. **Upgrading a network to 2.12.0 has its own checklist** (update every node, sign in once as every superadmin, review device ownership, re-issue personal recovery keys, no downgrade afterwards): see [Upgrading to 2.12.0](docs/deployment.md#upgrading-to-2120).
+Tip: take a snapshot via Admin → Snapshots → Create before updating, in case a DB migration goes sideways. A database older than 2.6 must go through 2.6.1 first. What is new when updating to this version: [Upgrading to 2.13.0](docs/deployment.md#upgrading-to-2130). **Upgrading a network to 2.12.0 has its own checklist** (update every node, sign in once as every superadmin, review device ownership, re-issue personal recovery keys, no downgrade afterwards): see [Upgrading to 2.12.0](docs/deployment.md#upgrading-to-2120).
 
 #### Troubleshooting
 

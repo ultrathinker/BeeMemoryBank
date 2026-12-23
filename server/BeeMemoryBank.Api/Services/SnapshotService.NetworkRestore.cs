@@ -11,10 +11,14 @@ using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Sync;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
 namespace BeeMemoryBank.Api.Services;
+
+/// <summary>What a network restore that happened has to say: empty, or what could not be finished after the content was replaced.</summary>
+public sealed record NetworkRestoreOutcome(IReadOnlyList<string> Warnings);
 
 public partial class SnapshotService
 {
@@ -102,7 +106,7 @@ public partial class SnapshotService
                 attachCmd.CommandText = _connFactory.AttachStatement(extractedDb, "snap");
                 attachCmd.ExecuteNonQuery();
 
-                using var tx = conn.BeginTransaction();
+                using var tx = conn.BeginWriteTransaction();
                 try
                 {
                     foreach (var table in importTables)
@@ -127,6 +131,7 @@ public partial class SnapshotService
                         }
                     }
                     SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+                    SnapshotTableImport.ImportJoinState(conn, tx, manifest.RootElement);
 
                     using (var fkCheckCmd = conn.CreateCommand())
                     {
@@ -202,10 +207,18 @@ public partial class SnapshotService
             _protocolPolicy.MarkActivated();
     }
 
-    public async Task ApplyNetworkRestoreAsync(
+    /// <summary>
+    /// Replaces the replicated content of this node with the snapshot's. It throws only while nothing has been replaced; once the transaction has
+    /// committed the restore is done (the state row says so in the same transaction), and what fails afterwards is returned as a warning.
+    /// </summary>
+    public async Task<NetworkRestoreOutcome> ApplyNetworkRestoreAsync(
         string snapshotFilePath,
         BeeMemoryBank.Sync.RestoreNetworkEventPayload restorePayload,
-        BeeMemoryBank.Core.Models.SyncEvent restoreEvent)
+        BeeMemoryBank.Core.Models.SyncEvent restoreEvent,
+        // The writes and the sync loop to hold off while the content is replaced (ExclusiveVault); null holds off what every host has.
+        ExclusiveVaultOptions? exclusion = null,
+        // Run once the node is held and before anything is changed: what the caller records as "the replacement has begun".
+        Func<Task>? onceHeld = null)
     {
         // Before the archive is looked at: a node whose database is not encrypted takes no restore (BMB-306).
         RequireEncryptedNodeForRestore();
@@ -216,43 +229,35 @@ public partial class SnapshotService
         if (!File.Exists(snapshotFilePath))
             throw new FileNotFoundException($"Snapshot file not found: {snapshotFilePath}");
 
-        var dbPath = Path.Combine(_dataPath, DbFileName);
-        var backupPath = dbPath + $".backup-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
-        var backupCreated = false;
+        var warnings = new List<string>();
+        var committed = false;
+        Action? takeBackTheMark = null;
 
-        // Block until any in-flight CompactionService.CompactAsync finishes, then hold the lock
-        // for the duration of the import. CompactionService.CompactAsync uses WaitAsync(0) and
-        // bails out on contention, so it will simply skip while we hold this — no deadlock.
-        await HeavyOperationLock.Instance.WaitAsync();
+        // Writes, sync and event writes held off and any in-flight compaction waited for, in the one order of ExclusiveVault.
+        // Compaction uses WaitAsync(0) and skips while the heavy-operation lock is held.
+        using var vault = await ExclusiveVault.EnterAsync(exclusion ?? new ExclusiveVaultOptions());
+        if (onceHeld is not null) await onceHeld();
         try
         {
         try
         {
             var snapSize = new FileInfo(snapshotFilePath).Length;
-            var tempDriveInfo = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(SnapshotStaging.DirIn(_dataPath)))!);
-            var dataDriveInfo = new DriveInfo(Path.GetPathRoot(_dataPath)!);
-            
+            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(SnapshotStaging.DirIn(_dataPath)))!);
+
             // Need space to extract payload.sqlite + media, plus some buffer
             var requiredBytes = snapSize * 2;
-            
+
             // Typed for the same reason as the create-path check: RestoreInitiatorService turns a
             // disk-space refusal into a NeedsAdminDecision step and everything else into a plain
             // Failed, and it must not decide that by reading this string.
-            if (tempDriveInfo.AvailableFreeSpace < requiredBytes)
-                throw new InsufficientDiskSpaceException($"Insufficient disk space in the staging folder for restore: need ~{requiredBytes / (1024 * 1024)}MB");
-            if (dataDriveInfo.AvailableFreeSpace < requiredBytes)
-                throw new InsufficientDiskSpaceException($"Insufficient disk space in data for restore: need ~{requiredBytes / (1024 * 1024)}MB");
+            if (drive.AvailableFreeSpace < requiredBytes)
+                throw new InsufficientDiskSpaceException($"Insufficient disk space for restore: need ~{requiredBytes / (1024 * 1024)}MB");
         }
         catch (ArgumentException) { /* DriveInfo can fail on unusual paths */ }
         catch (DriveNotFoundException) { }
 
-        if (File.Exists(dbPath))
-        {
-            File.Copy(dbPath, backupPath, overwrite: false);
-            backupCreated = true;
-            _logger?.LogInformation("Created pre-restore DB backup at {Path}", backupPath);
-        }
-
+        // No copy of the live database is taken here: the content is replaced in one transaction, which either commits whole or leaves the live database
+        // as it was, and the caller has taken a full snapshot before this (the way back).
         var tempDir = SnapshotStaging.NewDirectory(_dataPath);
 
         try
@@ -308,9 +313,12 @@ public partial class SnapshotService
                 attachCmd.CommandText = _connFactory.AttachStatement(extractedDb, "snap");
                 attachCmd.ExecuteNonQuery();
 
-                using var tx = conn.BeginTransaction();
+                using var tx = conn.BeginWriteTransaction();
                 try
                 {
+                    // Read with the folder paths of the content that is about to be replaced: the rules are this node's own.
+                    var folderRules = SnapshotFolderRules.Read(conn, tx);
+
                     foreach (var table in importTables)
                     {
                         if (!SnapshotTableImport.SnapshotHasTable(conn, tx, table)) continue;
@@ -342,6 +350,7 @@ public partial class SnapshotService
                         SnapshotTableImport.CopyTable(conn, tx, table, orIgnore: false);
                     }
                     SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+                    SnapshotFolderRules.Reattach(conn, tx, folderRules);
 
                     // Node-local tables that reference an imported one are NOT in importTables:
                     // they belong to this node and must survive the restore. But the import above
@@ -351,7 +360,7 @@ public partial class SnapshotService
                     // which would roll the whole restore back on that node. Rolling back to a point
                     // before some articles existed is precisely what a network restore is for, so
                     // this is the common case, not an edge case.
-                    foreach (var orphanTable in new[] { "tbl_favorite", "tbl_article_chunk_embedding" })
+                    foreach (var orphanTable in new[] { "tbl_favorite" })
                     {
                         using var orphanCmd = conn.CreateCommand();
                         orphanCmd.Transaction = tx;
@@ -359,6 +368,22 @@ public partial class SnapshotService
                             $"DELETE FROM [{orphanTable}] WHERE article_id NOT IN (SELECT id FROM tbl_article)";
                         // Older DBs predate these tables; a restore must not fail because one is absent.
                         try { orphanCmd.ExecuteNonQuery(); } catch (SqliteException) { }
+                    }
+
+                    // What this node's index and vectors were built from describes the replaced content: a version that comes back
+                    // must not pass for one that is already indexed and embedded, and old chunk vectors must not surface before
+                    // re-embedding (or permanently when embedding generation is disabled).
+                    using (var chunkCmd = conn.CreateCommand())
+                    {
+                        chunkCmd.Transaction = tx;
+                        chunkCmd.CommandText = "DELETE FROM tbl_article_chunk_embedding";
+                        try { chunkCmd.ExecuteNonQuery(); } catch (SqliteException) { }
+                    }
+                    using (var searchStateCmd = conn.CreateCommand())
+                    {
+                        searchStateCmd.Transaction = tx;
+                        searchStateCmd.CommandText = "DELETE FROM tbl_search_state";
+                        searchStateCmd.ExecuteNonQuery();
                     }
 
                     using (var checkEventCmd = conn.CreateCommand())
@@ -416,18 +441,6 @@ public partial class SnapshotService
                         resetPushCmd.ExecuteNonQuery();
                     }
 
-                    using (var resetSyncCmd = conn.CreateCommand())
-                    {
-                        resetSyncCmd.Transaction = tx;
-                        resetSyncCmd.CommandText = @"
-                            UPDATE tbl_sync_position SET last_sequence_num = (
-                                SELECT COALESCE(MAX(sequence_num), 0)
-                                FROM tbl_event
-                                WHERE node_id = tbl_sync_position.remote_node_id
-                            )";
-                        resetSyncCmd.ExecuteNonQuery();
-                    }
-
                     if (_whitelistRepo != null)
                     {
                         var peers = await _whitelistRepo.GetAllActiveAsync();
@@ -475,11 +488,17 @@ public partial class SnapshotService
                         }
                     }
 
+                    RecordApplied(conn, tx, restoreEvent.EventId);
+                    // Before the commit: a process that dies right after it must still bring what lives beside the database in line.
+                    takeBackTheMark = DatabaseReplaced.Mark(_dataPath);
+                    BeforeCommit?.Invoke();
                     tx.Commit();
+                    committed = true;
                 }
                 catch
                 {
                     tx.Rollback();
+                    takeBackTheMark?.Invoke();   // nothing was replaced
                     if (Directory.Exists(mediaStagingDir))
                     {
                         try { Directory.Delete(mediaStagingDir, true); } catch { /* ignore */ }
@@ -488,84 +507,118 @@ public partial class SnapshotService
                 }
                 finally
                 {
-                    using (var detachCmd = conn.CreateCommand())
+                    try
                     {
-                        detachCmd.CommandText = "DETACH DATABASE snap";
-                        detachCmd.ExecuteNonQuery();
+                        using (var detachCmd = conn.CreateCommand())
+                        {
+                            detachCmd.CommandText = "DETACH DATABASE snap";
+                            detachCmd.ExecuteNonQuery();
+                        }
+                        using var fkOn = conn.CreateCommand();
+                        fkOn.CommandText = "PRAGMA foreign_keys = ON";
+                        fkOn.ExecuteNonQuery();
                     }
-                    using var fkOn = conn.CreateCommand();
-                    fkOn.CommandText = "PRAGMA foreign_keys = ON";
-                    fkOn.ExecuteNonQuery();
+                    catch (Exception ex) when (committed)
+                    {
+                        _logger?.LogWarning(ex, "Could not detach the snapshot database after the restore");
+                    }
                 }
             }
 
-            // Atomic media swap after successful DB commit.
-            var mediaOldDir = Path.Combine(_dataPath, "media.old");
-            if (Directory.Exists(mediaStagingDir) && Directory.GetFiles(mediaStagingDir, "*.enc").Length > 0)
+            // The restore is done from here on: whatever fails now is reported, never thrown.
+            PlaceRestoredMedia(mediaStagingDir, mediaDir, warnings);
+            // What follows may author events of its own (the tombstones close accounts), so writes and sync go on.
+            vault.Resume();
+            AfterReplacement(() => AfterCommit?.Invoke(), warnings);
+            try { CleanupOrphanMediaFiles(); }
+            catch (Exception ex)
             {
-                if (Directory.Exists(mediaOldDir))
-                {
-                    try { Directory.Delete(mediaOldDir, true); } catch { /* ignore stale old */ }
-                }
-                if (Directory.Exists(mediaDir))
-                {
-                    try { Directory.Move(mediaDir, mediaOldDir); } catch { /* first restore, no existing dir */ }
-                }
-                Directory.Move(mediaStagingDir, mediaDir);
-                if (Directory.Exists(mediaOldDir))
-                {
-                    try { Directory.Delete(mediaOldDir, true); } catch (Exception ex) { _logger?.LogWarning(ex, "Failed to sweep media.old/ after atomic swap"); }
-                }
-            }
-            else
-            {
-                if (Directory.Exists(mediaStagingDir))
-                {
-                    try { Directory.Delete(mediaStagingDir, true); } catch { /* ignore */ }
-                }
-            }
-
-            CleanupOrphanMediaFiles();
-
-            if (backupCreated && File.Exists(backupPath))
-            {
-                try { File.Delete(backupPath); } catch { /* ignore */ }
+                _logger?.LogWarning(ex, "Could not remove the media files the restored content does not name");
+                warnings.Add("Some files left from before the restore could not be removed.");
             }
 
             // The merged tombstones (tbl_removed_person is monotonic) close the accounts they name before anybody signs in (release 2.12.0, plan R1).
             BeeMemoryBank.Core.Services.CallerStateCache.InvalidateAll();
-            await RunAfterRestoreAsync();
+            if (!await RunAfterRestoreAsync()) warnings.Add(AfterRestoreWarning);
         }
         finally
         {
-            await CleanupStagingOrFailAsync(tempDir);
+            try { await CleanupStagingOrFailAsync(tempDir); }
+            catch (Exception ex) when (committed)
+            {
+                _logger?.LogError("A working copy of the restore could not be removed ({Failure}).", ex.GetType().Name);
+                warnings.Add("A working copy of the restore could not be removed. The node removes it at the next start.");
+            }
         }
         }
-        catch (Exception ex) when (backupCreated && File.Exists(backupPath))
+        catch (Exception ex) when (committed)
         {
-            _logger?.LogWarning(ex, "Network restore failed — attempting to restore DB from backup {Path}", backupPath);
-            try
-            {
-                await ReplaceLiveDatabaseAsync(() => File.Copy(backupPath, dbPath, overwrite: true));
-                _logger?.LogInformation("DB restored from backup after failed network restore");
-            }
-            catch (Exception restoreEx)
-            {
-                _logger?.LogError(restoreEx, "Failed to restore DB from backup — manual recovery needed");
-            }
-            try { if (File.Exists(backupPath)) File.Delete(backupPath); } catch { }
-            throw;
+            // Whatever else is thrown after the commit, cancellation too: the content is the restored one, and nothing may report the restore as failed.
+            AfterReplacementFailed(ex, warnings);
         }
         finally
         {
             // Same reason as SnapshotService.RestoreAsync: the database was replaced under an
             // unchanged path, so the process-wide folder-ACL cache now describes users from the
-            // previous data set, and user ids restart at 1 in the restored one. In the finally
-            // block on purpose — the rollback path above also leaves the database in a state the
-            // cache was not built from.
+            // previous data set, and user ids restart at 1 in the restored one.
             BeeMemoryBank.Core.Services.FolderAccessService.InvalidateAll();
             BeeMemoryBank.Core.Services.CallerStateCache.InvalidateAll();   // the cached roles belong to the previous data set too
-            HeavyOperationLock.Instance.Release();
+        }
+        return new NetworkRestoreOutcome(warnings);
+    }
+
+    /// <summary>
+    /// The state row says "applied" in the same transaction as the content it speaks of, so there is no moment at which the content is restored and the
+    /// row says otherwise (a restart would mark it failed, a sweep would run it again). Inserted where the caller keeps no row of its own.
+    /// </summary>
+    private static void RecordApplied(SqliteConnection conn, SqliteTransaction tx, Guid eventId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            INSERT INTO tbl_restore_event_state (event_id, state, rejected_locally, applied_at, created_at, updated_at)
+            VALUES (@eventId, @state, 0, @now, @now, @now)
+            ON CONFLICT(event_id) DO UPDATE SET state = excluded.state, applied_at = excluded.applied_at, error_message = NULL,
+                updated_at = excluded.updated_at";
+        cmd.Parameters.AddWithValue("eventId", eventId.ToString());
+        cmd.Parameters.AddWithValue("state", RestoreEventState.Applied.ToString().ToUpperInvariant());
+        cmd.Parameters.AddWithValue("now", DateTime.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Swaps the staged attachments into <c>media</c>. What does not move stays in <c>media.staging</c>, which the next start moves in.</summary>
+    private void PlaceRestoredMedia(string stagingDir, string mediaDir, List<string> warnings)
+    {
+        var oldDir = Path.Combine(_dataPath, "media.old");
+        try
+        {
+            if (!Directory.Exists(stagingDir)) return;
+            if (Directory.GetFiles(stagingDir, "*.enc").Length == 0)
+            {
+                Directory.Delete(stagingDir, true);
+                return;
+            }
+            if (Directory.Exists(oldDir))
+            {
+                try { Directory.Delete(oldDir, true); } catch { /* ignore stale old */ }
+            }
+            if (Directory.Exists(mediaDir))
+            {
+                try { Directory.Move(mediaDir, oldDir); } catch { /* first restore, no existing dir */ }
+            }
+            Directory.Move(stagingDir, mediaDir);
+            if (Directory.Exists(oldDir))
+            {
+                try { Directory.Delete(oldDir, true); } catch (Exception ex) { _logger?.LogWarning(ex, "Failed to sweep media.old/ after atomic swap"); }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "The restored attachments could not be moved into place");
+            warnings.Add("The restored attachments could not be moved into place. The node tries it again at the next start.");
+            // The attachments of before stay readable meanwhile.
+            try { if (!Directory.Exists(mediaDir) && Directory.Exists(oldDir)) Directory.Move(oldDir, mediaDir); }
+            catch (Exception moveBack) when (moveBack is IOException or UnauthorizedAccessException) { _logger?.LogWarning(moveBack, "Failed to move media.old/ back"); }
         }
     }
 

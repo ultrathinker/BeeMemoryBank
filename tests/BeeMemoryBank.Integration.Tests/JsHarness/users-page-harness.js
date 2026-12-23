@@ -156,6 +156,32 @@ const scenarios = {
         const put = p.log.requests.find(r => r.method === 'PUT');
         return put && put.body.role === 'user-closed' ? ok('the choice of an ordinary user holds no superadmin') : fail('unexpected ' + JSON.stringify(put));
     },
+    async the_edit_dialog_says_an_open_role_does_not_open_an_account_that_is_limited() {
+        const edit = button({ uid: '5', display: 'Bob', role: 'user', chatAccess: 'true' });
+        const p = usersPage({ editButtons: [edit], fetch: { '/api-proxy/roles': ROLES, '/api-proxy/restrictions/user/5/access': { accessMode: 'listed' } } });
+        run(p);
+        await flush();
+        edit.fire('click');
+        await flush();
+        const hint = p.elements['edit-role-hint'];
+        if (!/limited to listed folders/.test(hint.textContent) || hint.style.display !== '') return fail('nothing said for the user role: ' + hint.textContent);
+        p.elements['edit-role'].value = 'user-open';
+        p.elements['edit-role'].fire('sl-change');
+        if (!/limited to listed folders/.test(hint.textContent)) return fail('nothing said for an open custom role: ' + hint.textContent);
+        p.elements['edit-role'].value = 'user-closed';
+        p.elements['edit-role'].fire('sl-change');
+        return /limited to listed folders, and an open role/.test(hint.textContent) ? fail('said of a closed role: ' + hint.textContent) : ok('the limit of the account is said');
+    },
+    async the_edit_dialog_says_nothing_of_a_limit_for_an_open_account() {
+        const edit = button({ uid: '5', display: 'Bob', role: 'user', chatAccess: 'true' });
+        const p = usersPage({ editButtons: [edit], fetch: { '/api-proxy/roles': ROLES, '/api-proxy/restrictions/user/5/access': { accessMode: 'all' } } });
+        run(p);
+        await flush();
+        edit.fire('click');
+        await flush();
+        const hint = p.elements['edit-role-hint'];
+        return hint.style.display === 'none' ? ok('nothing to say') : fail('said: ' + hint.textContent);
+    },
     async a_superadmin_picked_in_the_edit_dialog_is_not_sent() {
         // Whatever reaches the select, the save of an ordinary user never carries 'superadmin': the way across is the other dialog.
         const edit = button({ uid: '5', display: 'Bob', role: 'user', chatAccess: 'true' });

@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using Dapper;
 
 namespace BeeMemoryBank.Rekey.Steps;
@@ -25,7 +26,7 @@ public sealed class PeerRevokeStep : IRekeyStep
     {
         var db = ctx.Main;
         var notes = new List<string>();
-        using var tx = db.BeginTransaction();
+        using var tx = db.BeginWriteTransaction();
 
         var peers = (await db.QueryAsync<(string NodeId, string Name)>(
             "SELECT node_id, display_name FROM tbl_whitelist WHERE status <> 'R' AND node_id <> @self COLLATE NOCASE ORDER BY node_id",
@@ -93,6 +94,7 @@ public sealed class PeerRevokeStep : IRekeyStep
     private static string OwnRowsKept(string table) =>
         table == "tbl_node_key_history" ? " WHERE node_id <> @self COLLATE NOCASE" : "";
 
-    private static async Task<bool> TableExistsAsync(System.Data.IDbConnection db, string table, System.Data.IDbTransaction? tx) =>
+    /// <summary>The verb migrates nothing: a step asks before it touches what a later migration added.</summary>
+    internal static async Task<bool> TableExistsAsync(System.Data.IDbConnection db, string table, System.Data.IDbTransaction? tx) =>
         await db.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = @table", new { table }, tx) > 0;
 }

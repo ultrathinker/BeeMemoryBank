@@ -60,6 +60,51 @@ public sealed class PlainImageImporterTests : IDisposable
         return memory.ToArray();
     }
 
+    [Fact]
+    public async Task ToSealedFileAsync_Deserialized_WithDriftedRowids_RepairsSearch()
+    {
+        var sourcePath = Path.Combine(_dir, "plain_drift.db");
+        var targetPath = Path.Combine(_dir, "sealed_drift.db");
+        var pageKey = RandomNumberGenerator.GetBytes(32);
+
+        try
+        {
+            using (var factory = new BeeMemoryBank.Storage.Sqlite.DbConnectionFactory(sourcePath))
+            {
+                await new BeeMemoryBank.Storage.Sqlite.MigrationRunner(factory).RunMigrationsAsync();
+                using var conn = factory.CreateConnection();
+                var now = DateTime.UtcNow.ToString("o");
+                conn.Execute(
+                    "INSERT INTO tbl_article (id, title, tree_path, status, created_at, updated_at) VALUES ('imp-1', 'Import drift gamma', '/Ops', 'A', @now, @now)",
+                    new { now });
+
+                var aiSql = conn.QuerySingle<string>("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_fts_article_ai'");
+                var adSql = conn.QuerySingle<string>("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_fts_article_ad'");
+                conn.Execute("DROP TRIGGER trg_fts_article_ai; DROP TRIGGER trg_fts_article_ad;");
+                conn.Execute("UPDATE tbl_article SET rowid = rowid + 50");
+                conn.Execute(aiSql);
+                conn.Execute(adSql);
+                conn.Execute("PRAGMA journal_mode = DELETE; PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+            SqliteConnection.ClearAllPools();
+
+            var bytes = await File.ReadAllBytesAsync(sourcePath);
+            using var stream = new MemoryStream(bytes);
+            var method = await PlainImageImporter.ToSealedFileAsync(stream, bytes.LongLength, targetPath, pageKey, memoryCap: 64 * 1024 * 1024);
+            method.Should().Be(SealedImportMethod.Deserialized);
+
+            using var target = SealedSqlite.OpenKeyed(targetPath, pageKey, readOnly: true);
+            target.Query<string>(
+                "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH 'gamma'")
+                .Should().Equal("imp-1");
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            CryptographicOperations.ZeroMemory(pageKey);
+        }
+    }
+
     private static void AssertSameContent(string sealedPath, byte[] key, string expectedRows, string expectedFts, string word)
     {
         SqliteConnection.ClearAllPools();

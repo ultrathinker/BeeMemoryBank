@@ -34,6 +34,9 @@ namespace BeeMemoryBank.Api.Middleware;
 /// </summary>
 public class BlindUsageMiddleware(RequestDelegate next)
 {
+    /// <summary>One event of the log by its id: a read of the log like a page of it, keyed by its route pattern.</summary>
+    private const string OneEventRoute = "/api/sync/events/{eventId}";
+
     /// <summary>
     /// The data surface: every route that moves the mesh's ciphertext in bulk, as "METHOD path"
     /// keys. A poll of a few hundred bytes (a seed's progress, a position report) is not on it:
@@ -54,6 +57,7 @@ public class BlindUsageMiddleware(RequestDelegate next)
         // Reads that serve phones and restoring devices (a pull page, the blobs it needs, the
         // first load's package, a restore's package and its events).
         ["GET /api/sync/events"] = new(WritesStorage: false),
+        ["GET " + OneEventRoute] = new(WritesStorage: false),
         ["POST /api/sync/blobs/get"] = new(WritesStorage: false, MaxBody: BlindBodyLimits.HashList),
         ["GET /api/blind/replica"] = new(WritesStorage: false),
         ["GET /api/blind/restore/package"] = new(WritesStorage: false),
@@ -73,6 +77,7 @@ public class BlindUsageMiddleware(RequestDelegate next)
     {
         var guard = ctx.RequestServices.GetService<BlindUsageGuard>();
         var path = RateLimitPath.Normalize(ctx.Request.Path.Value);
+        if (path.StartsWith("/api/sync/events/", StringComparison.OrdinalIgnoreCase)) path = OneEventRoute;
         if (guard is null || !DataRoutes.TryGetValue(ctx.Request.Method + " " + path, out var route))
         {
             await next(ctx);

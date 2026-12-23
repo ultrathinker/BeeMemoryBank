@@ -168,9 +168,12 @@ public sealed class HttpCallerScope : ICallerScope
         var ordered = paths.OrderBy(p => p, StringComparer.Ordinal);
         foreach (var path in ordered)
         {
+            // The length goes first: a path may hold any character, the separators too, so a list of paths without it could read as
+            // another list ({"/a;d:/b"} and {"/a", "/b"}).
             sb.Append(prefix);
+            sb.Append(path.Length);
+            sb.Append(':');
             sb.Append(path);
-            sb.Append(';');
         }
     }
 }

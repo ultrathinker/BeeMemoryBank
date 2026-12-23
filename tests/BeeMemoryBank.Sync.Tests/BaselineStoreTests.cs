@@ -268,6 +268,32 @@ public sealed class BaselineStoreTests : IAsyncLifetime
         (await _store.TrimAsync()).Should().Be(3, "not activated: read by all (3) and covered by the anchor (4), no baseline needed");
     }
 
+    [Fact]
+    public async Task ATrimThatCannotRecordItsCut_RemovesNothing()
+    {
+        var reader = Guid.NewGuid();
+        await _node.TrustAsync(reader, new byte[32], superadmin: false, name: "reader");
+        for (var i = 1; i <= 4; i++)
+            await _node.Events.AppendAsync(Format2TestKit.SealedEvent(_producer.NodeId, _producer.PrivateKey, i));
+        var push = new SyncPushPositionRepository(_node.Factory);
+        await push.RecordReportedPositionAsync(reader, 3);
+        await push.RecordReportedPositionAsync(_producer.NodeId, 4);
+        using (var conn = _node.Factory.CreateConnection())
+        {
+            await conn.ExecuteAsync(
+                @"INSERT INTO tbl_state_anchor (anchor_id, author_node_id, dek_fingerprint, position_vector, digest, hmac, created_at, lamport_ts)
+                  VALUES ('a1', @author, 'fp', @vector, 'd', 'h', @at, 10)",
+                new { author = _producer.NodeId.ToString(), vector = $"{{\"{_producer.NodeId}\": 4}}", at = DateTime.UtcNow.ToString("O") });
+            await conn.ExecuteAsync(
+                "CREATE TRIGGER trg_no_record BEFORE INSERT ON tbl_compaction_log BEGIN SELECT RAISE(ABORT, 'no record'); END");
+        }
+
+        var trim = () => _store.TrimAsync();
+        await trim.Should().ThrowAsync<SqliteException>();
+
+        (await _node.Events.GetMinSequenceAsync()).Should().Be(1, "rows gone with no record would leave a peer below the cut without its 410");
+    }
+
     /// <summary>Spec 9.6 and 16.3 item 6, run by every adoption.</summary>
     [Fact]
     public async Task BlobCleanUp_KeepsBaselineAndDeltaReferences_DropsTheRest()

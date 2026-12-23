@@ -192,6 +192,26 @@ public class NodeOrchestratorTests : IDisposable
         await orchestrator.StopAsync();
     }
 
+    /// <summary>A child that is alive and says it is still starting (a long migration before it listens) is waited for, not killed.</summary>
+    [Fact]
+    public async Task Orchestrator_WaitsForAChildThatIsStillStarting()
+    {
+        var readyFile = Path.Combine(_testDataDir, "slow.ready");
+        var config = new ChildProcessConfig(
+            ApplicationName: "Api",
+            ExecutablePath: "dotnet",
+            WorkingDirectory: AppContext.BaseDirectory,
+            ReadyFilePath: readyFile,
+            Arguments: $"\"{_stubDllPath}\" --ready-file \"{readyFile}\" --start-delay-ms 40000 --heartbeat");
+        using var orchestrator = new NodeOrchestrator(_testDataDir, [config], _ => TimeSpan.FromMilliseconds(50));
+
+        await orchestrator.StartAsync(CancellationToken.None);
+
+        orchestrator.AllReady.Should().BeTrue();
+        orchestrator.HasFailed.Should().BeFalse();
+        await orchestrator.StopAsync();
+    }
+
     [Fact]
     public async Task Orchestrator_ShouldFail_AfterFiveCrashes()
     {
@@ -219,5 +239,119 @@ public class NodeOrchestratorTests : IDisposable
         criticalFailureTriggered.Should().BeTrue();
 
         await orchestrator.StopAsync();
+    }
+
+    [Theory]
+    [InlineData("--urls http://127.0.0.1:0", "http://127.0.0.1:51234", "--urls http://127.0.0.1:51234")]
+    [InlineData("--urls=\"http://127.0.0.1:0\" --serve-http", "http://127.0.0.1:51234", "--urls=http://127.0.0.1:51234 --serve-http")]
+    [InlineData("--app Api --urls 'http://127.0.0.1:0' --flag", "http://127.0.0.1:51234", "--app Api --urls http://127.0.0.1:51234 --flag")]
+    [InlineData("--my-urls http://127.0.0.1:0 --urls-file foo.txt", "http://127.0.0.1:51234", "--my-urls http://127.0.0.1:0 --urls-file foo.txt")]
+    [InlineData("--urls http://127.0.0.1:0", "http://127.0.0.1:51234;https://127.0.0.1:51235", "--urls \"http://127.0.0.1:51234;https://127.0.0.1:51235\"")]
+    public void PinUrlsInArguments_ReplacesAllUrlsForms_AndLeavesOtherArgsUntouched(string input, string pinned, string expected)
+    {
+        var urls = pinned.Split(';');
+        NodeOrchestrator.PinUrlsInArguments(input, urls).Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task Orchestrator_ChildWithUrlsArgOnPortZero_PinsArgumentsOnRestart()
+    {
+        var readyFile = Path.Combine(_testDataDir, "argspin.ready");
+        var config = new ChildProcessConfig(
+            ApplicationName: "ArgsPinApp",
+            ExecutablePath: "dotnet",
+            WorkingDirectory: AppContext.BaseDirectory,
+            ReadyFilePath: readyFile,
+            Arguments: $"\"{_stubDllPath}\" --ready-file \"{readyFile}\" --app-name ArgsPinApp --urls http://127.0.0.1:0 --serve-http"
+        );
+
+        using var orchestrator = new NodeOrchestrator(_testDataDir, [config], _ => TimeSpan.FromMilliseconds(50));
+        await orchestrator.StartAsync(CancellationToken.None);
+
+        var first = orchestrator.ReadyChildren["ArgsPinApp"];
+        var pinnedUrl = first.Urls.Should().ContainSingle().Subject;
+
+        using (var proc = Process.GetProcessById(first.Pid))
+        {
+            proc.Kill(entireProcessTree: true);
+            await proc.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token);
+        }
+
+        var sw = Stopwatch.StartNew();
+        ReadyFileInfo? restarted = null;
+        while (sw.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            var read = ReadyFileManager.Read(readyFile);
+            if (read.Success && read.Info != null && read.Info.Pid != first.Pid)
+            {
+                restarted = read.Info;
+                break;
+            }
+            await Task.Delay(100);
+        }
+
+        restarted.Should().NotBeNull("the child should restart");
+        restarted!.Urls.Should().ContainSingle().Which.Should().Be(pinnedUrl,
+            "--urls in child Arguments must be pinned on restart");
+
+        await orchestrator.StopAsync();
+    }
+
+    [Fact]
+    public async Task Orchestrator_RestartReturnsDifferentUrl_FailsWithoutReady_AndConcurrentStopSucceeds()
+    {
+        var readyFile = Path.Combine(_testDataDir, "mismatch.ready");
+        var urlsFile = Path.Combine(_testDataDir, "mismatch.urls");
+        await File.WriteAllTextAsync(urlsFile, "http://127.0.0.1:19101");
+
+        var config = new ChildProcessConfig(
+            ApplicationName: "MismatchApp",
+            ExecutablePath: "dotnet",
+            WorkingDirectory: AppContext.BaseDirectory,
+            ReadyFilePath: readyFile,
+            Arguments: $"\"{_stubDllPath}\" --ready-file \"{readyFile}\" --app-name MismatchApp --urls-file \"{urlsFile}\""
+        );
+
+        using var orchestrator = new NodeOrchestrator(_testDataDir, [config], _ => TimeSpan.FromMilliseconds(50));
+        var critical = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? stopFromCallback = null;
+        orchestrator.OnCriticalFailure += reason =>
+        {
+            stopFromCallback = orchestrator.StopAsync();
+            critical.TrySetResult(reason);
+        };
+
+        await orchestrator.StartAsync(CancellationToken.None);
+        var firstPid = orchestrator.ReadyChildren["MismatchApp"].Pid;
+
+        // Change URL before the restart happens so the child reports a different URL than pinned.
+        await File.WriteAllTextAsync(urlsFile, "http://127.0.0.1:19102");
+        using (var proc = Process.GetProcessById(firstPid))
+        {
+            proc.Kill(entireProcessTree: true);
+            await proc.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token);
+        }
+
+        var done = await Task.WhenAny(critical.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+        done.Should().Be(critical.Task);
+
+        var reason = await critical.Task;
+        reason.Should().Contain("19101").And.Contain("19102");
+        stopFromCallback.Should().NotBeNull();
+        await stopFromCallback!;
+        orchestrator.HasFailed.Should().BeTrue();
+        File.Exists(Path.Combine(_testDataDir, "node.status.json")).Should().BeFalse();
+        NodeStatusManager.ReadFailure(_testDataDir).Should().Contain("19102");
+    }
+
+    [Fact]
+    public void FormatUnexpectedLifecycleFailure_OmitsExceptionMessageAndKeepsTypeName()
+    {
+        var ex = new IOException(@"C:\Users\owner\secret-profile\private.key denied");
+
+        var text = NodeOrchestrator.FormatUnexpectedLifecycleFailure("Api", ex);
+
+        text.Should().Contain("Api").And.Contain(nameof(IOException));
+        text.Should().NotContain("secret-profile").And.NotContain("private.key").And.NotContain("denied");
     }
 }

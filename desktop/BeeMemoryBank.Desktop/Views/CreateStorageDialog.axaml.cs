@@ -82,6 +82,9 @@ public partial class CreateStorageDialog : Window
                 case VaultFolderState.Vault:
                     ShowError("This folder already contains a Bee Memory Bank profile. To use it, choose Profiles → Add existing profile.");
                     return;
+                case VaultFolderState.Unreadable:
+                    ShowError("The database in this folder is busy or cannot be read. Choose another folder, or close the program that uses it.");
+                    return;
                 case VaultFolderState.Other:
                     ShowError("This folder is not empty. Choose an empty folder for the new profile.");
                     return;

@@ -385,7 +385,7 @@ public class ArticleTransactionalityTests : IAsyncLifetime
         });
 
         // Update the protected article's body to embed the orphan media reference.
-        await _articleService.UpdateAsync(article.Id, plaintext: $"![img](/api/media/{mediaId})");
+        await _articleService.UpdateProtectedContentAsync(article.Id, $"![img](/api/media/{mediaId})", "protectPass");
 
         using var conn = _factory.CreateConnection();
         var linkedArticleId = await conn.QuerySingleOrDefaultAsync<string?>(
@@ -580,11 +580,13 @@ internal sealed class FailingEventLogRepository(IEventLogRepository inner) : IEv
     public Task<List<SyncEvent>> GetAfterSequenceAsync(long afterSequenceNum, int limit = 1000) => inner.GetAfterSequenceAsync(afterSequenceNum, limit);
     public Task<List<SyncEvent>> GetAllAfterSequenceAsync(long afterSequenceNum, int limit = 1000) => inner.GetAllAfterSequenceAsync(afterSequenceNum, limit);
     public Task<List<SyncEvent>> GetRecentAsync(int limit = 50, int offset = 0, string? eventType = null) => inner.GetRecentAsync(limit, offset, eventType);
+    public Task<List<SyncEvent>> GetActivityPageAsync(long? beforeSequenceNum, int limit, Guid? articleId = null, string? eventType = null) => inner.GetActivityPageAsync(beforeSequenceNum, limit, articleId, eventType);
     public Task<int> GetTotalCountAsync() => inner.GetTotalCountAsync();
     public Task<List<SyncEvent>> GetByArticleAsync(Guid articleId, int limit = 50) => inner.GetByArticleAsync(articleId, limit);
     public Task<List<SyncEvent>> GetLocalEventsAfterSequenceAsync(Guid nodeId, long afterSequenceNum, int limit = 1000) => inner.GetLocalEventsAfterSequenceAsync(nodeId, afterSequenceNum, limit);
     public Task<List<SyncEvent>> GetEventsToRelayAsync(Guid excludeNodeId, long afterSequenceNum, int limit = 1000) => inner.GetEventsToRelayAsync(excludeNodeId, afterSequenceNum, limit);
-    public Task<bool> IsHardDeletedAsync(string entityId, long lamportTs) => inner.IsHardDeletedAsync(entityId, lamportTs);
+    public Task<IReadOnlyList<RowVersion>> GetHardDeleteVersionsAsync(IReadOnlyCollection<string> identifiers, string? entityType = null)
+        => inner.GetHardDeleteVersionsAsync(identifiers, entityType);
     public Task<long?> GetMinSequenceAsync() => inner.GetMinSequenceAsync();
     public Task<long> GetMaxSequenceAsync() => inner.GetMaxSequenceAsync();
     public Task<int> DeleteUpToAsync(long cpSequenceNum) => inner.DeleteUpToAsync(cpSequenceNum);
@@ -593,7 +595,7 @@ internal sealed class FailingEventLogRepository(IEventLogRepository inner) : IEv
     public Task<long?> GetSequenceAtRankAsync(int rank) => inner.GetSequenceAtRankAsync(rank);
     public Task<int> CountEventsAfterSequenceAsync(long seqNum) => inner.CountEventsAfterSequenceAsync(seqNum);
     public Task<int> CountEventsToRelayAfterAsync(Guid excludeNodeId, long afterSequenceNum) => inner.CountEventsToRelayAfterAsync(excludeNodeId, afterSequenceNum);
-    public Task<SyncEvent?> GetByIdAsync(string eventId) => inner.GetByIdAsync(eventId);
+    public Task<SyncEvent?> GetByIdAsync(Guid eventId) => inner.GetByIdAsync(eventId);
     public Task<bool> AnyHeldAsync() => inner.AnyHeldAsync();
     public Task<List<long>> GetHeldSequencesAsync(long afterSequenceNum, int limit) => inner.GetHeldSequencesAsync(afterSequenceNum, limit);
     public Task<HeldEventRow?> GetHeldAsync(long sequenceNum) => inner.GetHeldAsync(sequenceNum);

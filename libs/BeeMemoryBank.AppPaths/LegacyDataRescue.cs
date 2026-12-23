@@ -116,10 +116,6 @@ internal enum SqliteFileStatus
 /// </remarks>
 public static class LegacyDataRescue
 {
-    // SQLite magic bytes: "SQLite format 3\0" (16 bytes)
-    private static readonly byte[] SqliteMagic =
-        Encoding.ASCII.GetBytes("SQLite format 3\0");
-
     // No minimum-size threshold: the SQLite header magic alone decides whether a file is a
     // "real" database (which implies at least 16 bytes). File size is at most a weak signal,
     // so it never blocks a rescue on its own.
@@ -417,37 +413,12 @@ public static class LegacyDataRescue
 
         try
         {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (fs.Length < SqliteMagic.Length)
+            return DatabaseFileReader.ReadHeader(path).State switch
             {
-                return SqliteFileStatus.InvalidHeader;
-            }
-
-            var header = new byte[SqliteMagic.Length];
-            int read = fs.Read(header, 0, header.Length);
-            if (read < SqliteMagic.Length)
-            {
-                return SqliteFileStatus.InvalidHeader;
-            }
-
-            for (int i = 0; i < SqliteMagic.Length; i++)
-            {
-                if (header[i] != SqliteMagic[i])
-                {
-                    return SqliteFileStatus.InvalidHeader;
-                }
-            }
-
-            return SqliteFileStatus.ValidSqlite;
-        }
-        catch (IOException)
-        {
-            // File exists but cannot be opened — AV lock, sharing violation, permissions, etc.
-            return SqliteFileStatus.Unreadable;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return SqliteFileStatus.Unreadable;
+                DatabaseHeaderState.Sqlite => SqliteFileStatus.ValidSqlite,
+                DatabaseHeaderState.NotSqlite => SqliteFileStatus.InvalidHeader,
+                _ => SqliteFileStatus.Unreadable,
+            };
         }
         catch
         {

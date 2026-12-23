@@ -69,9 +69,10 @@ public class RestoreService(
     /// Creates a new folder at root with name "[RESTORED] {name}" (with " (2)", " (3)"...
     /// suffix if the name is taken) and — if the folder was cascade-deleted with subfolders
     /// — recreates the cascaded subfolder tree under it, preserving relative structure.
-    /// Articles are not restored: soft-deleting a folder doesn't soft-delete its articles,
-    /// it orphans them (folder_id = NULL, tree_path = '/'). Those orphans remain active in
-    /// the root and the user can move them into the restored folder if they wish.
+    /// Articles are not restored: the web folder-delete route soft-deletes articles first
+    /// (<c>FolderEndpoints</c>), while <see cref="FolderService.DeleteAsync"/> itself only orphans
+    /// any remaining articles (<c>folder_id = NULL, tree_path = '/'</c>). Soft-deleted articles
+    /// can be restored separately from the trash; any orphaned active articles stay in root.
     /// </summary>
     public async Task<RestoreFolderResult> RestoreFolderAsync(Guid id, CancellationToken ct = default)
     {

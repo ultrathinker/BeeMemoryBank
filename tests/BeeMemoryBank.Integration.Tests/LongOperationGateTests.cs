@@ -157,7 +157,7 @@ public sealed class LongOperationGateTests : IAsyncLifetime
             ["POST /api/downloads/prepare"] = "export-folder:{path}|export-all",
             ["POST /api/folders/{id:guid}/copy"] = "copy-folder:{id}",
             ["POST /api/hard-delete/article/{id:guid}"] = "hard-delete-article:{id}",
-            ["POST /api/hard-delete/folder"] = "hard-delete-folder:{path}",
+            ["POST /api/hard-delete/folder"] = "hard-delete-folder:{folderId}",
             ["POST /api/hard-delete/restore/article/{id:guid}"] = "restore-article:{id}",
             ["POST /api/hard-delete/restore/folder/{id:guid}"] = "restore-folder:{id}",
             ["POST /api/users/me/change-password"] = "user-password:{userId}",
@@ -188,7 +188,7 @@ public sealed class LongOperationGateTests : IAsyncLifetime
     [InlineData("/api/downloads/prepare", "{\"kind\":\"all\",\"withImages\":false}", "export-all")]
     [InlineData("/api/folders/5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001/copy", "{\"targetParentPath\":\"/x\"}", "copy-folder:5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001")]
     [InlineData("/api/hard-delete/article/5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001", "{}", "hard-delete-article:5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001")]
-    [InlineData("/api/hard-delete/folder", "{\"path\":\"/Docs\"}", "hard-delete-folder:docs")]
+    [InlineData("/api/hard-delete/folder", "{\"folderId\":\"5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001\",\"status\":\"A\",\"token\":\"x\"}", "hard-delete-folder:5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001")]
     [InlineData("/api/hard-delete/restore/article/5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001", "{}", "restore-article:5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001")]
     [InlineData("/api/hard-delete/restore/folder/5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001", "{}", "restore-folder:5d7e4cc2-1c1e-4a6b-8a38-0c5bd5b0f001")]
     [InlineData("/api/users/7/change-password", "{\"newPassword\":\"x\"}", "user-password:7")]

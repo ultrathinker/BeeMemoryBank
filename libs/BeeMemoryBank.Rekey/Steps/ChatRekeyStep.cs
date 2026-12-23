@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Security.Cryptography;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Core.Interfaces;
@@ -51,7 +52,7 @@ public sealed class ChatRekeyStep : IRekeyStep, IRekeySealedSourceConsumer
                 secure.CommandText = "PRAGMA secure_delete = ON";
                 secure.ExecuteNonQuery();
 
-                using var tx = ctx.Chat.BeginTransaction();
+                using var tx = ctx.Chat.BeginWriteTransaction();
                 var columns = ChatColumns.All.Where(c => HasColumns(ctx.Chat, c)).ToList();
                 long total = columns.Sum(c => Count(ctx.Chat, c)), done = 0;
                 foreach (var column in columns)

@@ -194,6 +194,8 @@ public static partial class ChatEndpoints
                 if (turn.ToolCalls is null || turn.ToolCalls.Count == 0)
                 {
                     var finalContent = string.IsNullOrEmpty(turn.Content) ? "(no response)" : turn.Content;
+                    if (turn.FinishReason == "length")
+                        finalContent += "\n\n_(The answer was cut off: the model reached its output limit.)_";
                     var finalModel = turn.Model;
                     var finalProvider = answeredBy.ProviderName;
                     var contextWindow = answeredBy.Model.ContextWindow ?? lc.ContextWindow;
@@ -231,8 +233,10 @@ public static partial class ChatEndpoints
                     return;
                 }
 
-                // Has tool calls → record the assistant tool-call turn (memory + persistence).
-                var assistantToolCalls = turn.ToolCalls.Select(tc => new ChatToolCall
+                // Has tool calls → record the assistant tool-call turn (memory + persistence). A call id names one call of the
+                // conversation: the confirm card and the stored answers go by it, and some providers repeat ids between turns.
+                turn = WithOwnCallIds(turn, lc.ConvoMessages);
+                var assistantToolCalls = turn.ToolCalls!.Select(tc => new ChatToolCall
                 {
                     Id = tc.Id,
                     Type = "function",
@@ -427,6 +431,8 @@ public static partial class ChatEndpoints
         var tools = ChatToolDispatcher.ToolDefinitions;
         var router = lc.Routes.Router;
         var failures = new List<string>();
+        // What the provider is sent: every call answered, notes after the answers, old answers within their budget.
+        var messages = ChatConversationNormalizer.Prepare(lc.ConvoMessages);
 
         foreach (var model in lc.Routes.Chain)
         {
@@ -449,7 +455,7 @@ public static partial class ChatEndpoints
                 try
                 {
                     var turn = await route.Client.StreamWithToolsAsync(
-                        route.Call(key), lc.ConvoMessages, tools,
+                        route.Call(key), messages, tools,
                         async (delta, token) =>
                         {
                             emittedThisAttempt = true;
@@ -504,6 +510,21 @@ public static partial class ChatEndpoints
         }
 
         throw new AllKeysExhaustedException(ModelRouter.Summarize(failures));
+    }
+
+    // A call the model gave no id, or one already used in this conversation, gets one of its own. The turn's provider state names the
+    // calls by the model's ids, so it cannot go with a turn whose ids changed.
+    private static ToolCompletionResult WithOwnCallIds(ToolCompletionResult turn, List<ChatToolMessage> conversation)
+    {
+        var taken = conversation.SelectMany(m => m.ToolCalls ?? []).Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var changed = false;
+        var calls = turn.ToolCalls!.Select(c =>
+        {
+            if (!string.IsNullOrEmpty(c.Id) && taken.Add(c.Id)) return c;
+            changed = true;
+            return c with { Id = "call_" + Guid.NewGuid().ToString("N") };
+        }).ToList();
+        return changed ? turn with { ToolCalls = calls, ProviderState = null } : turn;
     }
 
     /// <summary>Forces <c>confirm=true</c> on a delete tool call's args. bee_delete_article keeps its

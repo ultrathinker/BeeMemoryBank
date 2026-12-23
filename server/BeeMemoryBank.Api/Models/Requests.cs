@@ -31,6 +31,9 @@ public record ProtectArticleRequest(string Passphrase, string? Hint = null);
 public record UnprotectArticleRequest(string Passphrase);
 public record ChangeArticlePassphraseRequest(string OldPassphrase, string NewPassphrase, string? Hint = null);
 public record UnlockArticleRequest(string Passphrase);
+// POST /api/articles/{id}/versions/{n}/restore. The passphrase is needed for a protected article (or version).
+// VersionPassphrase: the password the version was saved with, when it has been changed since.
+public record RestoreVersionRequest(string? Passphrase = null, string? ExpectedVersion = null, string? VersionPassphrase = null);
 
 public record ChangePasswordRequest(string OldPassword, string NewPassword, string? PasswordHint = null);
 
@@ -75,7 +78,7 @@ public record SemanticSearchRequest(string Query, int TopK = 10);
 /// </summary>
 public record HybridSearchRequest(string Query, string Mode = "hybrid", int TopK = 20);
 
-public record MoveArticleRequest(string NewPath);
+public record MoveArticleRequest(string NewPath, bool ClearHistory = false);
 
 public record CreateFolderRequest(string Path);
 
@@ -128,7 +131,10 @@ public record SetPasswordHintRequest(string PasswordHint);
 
 public record SessionSettingsRequest(int ExpireHours, bool SlidingExpiration);
 
-public record CreateUserRequest(string Username, string DisplayName, string Password, string Role, bool ChatAccess = true, string? PasswordHint = null);
+/// <param name="AccessMode">What the new account may see of its own: "all" (the whole vault) or "listed" (only what rules list). Nothing means
+/// "listed": nobody said otherwise.</param>
+public record CreateUserRequest(string Username, string DisplayName, string Password, string Role, bool ChatAccess = true, string? PasswordHint = null,
+    string? AccessMode = null);
 
 /// <param name="AllowOpenRole">Only for taking superadmin rights away: the caller says out loud that the person may see everything an open role sees. Never the default.</param>
 /// <param name="FolderRules">Only for taking superadmin rights away: the folders (per-user rules, built-in 'user' role only) the person may see afterwards.</param>
@@ -158,6 +164,9 @@ public record ResolveOffboardingReviewRequest(List<OffboardingReviewDecisionRequ
 /// <summary>Take a removal over on a shared full node (the node where it started was revoked).</summary>
 public record TakeOverOffboardingRequest(string Password = "", string? ActingUser = null);
 
+/// <summary>The administrator's check of one shared server: the identity fingerprint read on that server.</summary>
+public record ConfirmOffboardingServerRequest(string? Fingerprint = null, string? ActingUser = null);
+
 /// <summary>Deleting a superadmin is a removal process (release 2.12.0): it starts only with the administrator's own password.</summary>
 public record DeleteUserRequest(string? AdminPassword = null, string? ActingUser = null);
 
@@ -166,6 +175,8 @@ public record ChangeUserPasswordRequest(string NewPassword, string? PasswordHint
 public record AddAclEntryRequest(Guid FolderId, string Effect, bool IsReadOnly = false);
 
 public record UpdateAclReadOnlyRequest(bool IsReadOnly);
+
+public record SetAccessModeRequest(string AccessMode);
 
 // BasePolicy has no default on purpose. It decides what "this role has no allow rows" means, so
 // a caller that omits it would silently pick a visibility policy — an absent value must fail
@@ -250,9 +261,10 @@ public record InitJoinRequest(string AdminUsername, string DisplayName, string R
 
 public record ResetRequest(string MasterPassword);
 
-public record PreviewFolderRequest(string Path);
+public record PreviewFolderRequest(Guid FolderId);
 
-public record HardDeleteFolderRequest(string Path);
+/// <summary>The folder row to purge, with the status and the token of the preview the caller was shown.</summary>
+public record HardDeleteFolderRequest(Guid FolderId, string Status, string Token);
 
 public enum RestoreMode
 {

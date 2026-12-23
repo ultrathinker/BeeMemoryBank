@@ -292,6 +292,7 @@ public static class SnapshotCommand
     {
         try
         {
+            Console.WriteLine("If this node has been offline, it may not know that a superadmin was removed meanwhile: check the users afterwards.");
             Console.Write("Enter Master Password: ");
             var pwd = Console.ReadLine();
 
@@ -313,6 +314,10 @@ public static class SnapshotCommand
                 return 1;
             }
             Console.WriteLine("Standalone restore completed successfully.");
+            using var answer = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            if (answer.RootElement.TryGetProperty("warnings", out var warnings) && warnings.ValueKind == JsonValueKind.Array)
+                foreach (var warning in warnings.EnumerateArray())
+                    Console.WriteLine($"Warning: {warning.GetString()}");
             return 0;
         }
         catch (Exception ex)

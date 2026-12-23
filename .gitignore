@@ -58,3 +58,5 @@ installers/windows/velopack/releases/
 *.pfx
 *.keystore
 .archive/
+# Python bytecode of the repository tools
+__pycache__/

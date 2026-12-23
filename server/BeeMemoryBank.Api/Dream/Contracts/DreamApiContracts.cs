@@ -220,8 +220,23 @@ public sealed record DreamAdviceDto
     public string? LastError { get; init; }
     /// <summary>Why an expired advice expired (status_note of an expired row).</summary>
     public string? ExpiredReason { get; init; }
+    /// <summary>For an open move_article or move_articles advice that Apply can execute: active non-superadmin people and
+    /// roles that start or stop seeing the note(s), computed with FolderAccessService's rules. Null otherwise.</summary>
+    public IReadOnlyList<DreamMoveAccessChange>? MoveAccess { get; init; }
     public DreamAdviceCan Can { get; init; } = new(false, false, false, false, false);
 }
+
+public sealed record DreamMoveAccessChange(
+    string FromPath,
+    string ToPath,
+    IReadOnlyList<DreamAccessSubject> GainedUsers,
+    IReadOnlyList<DreamAccessSubject> LostUsers,
+    IReadOnlyList<DreamAccessRole> GainedRoles,
+    IReadOnlyList<DreamAccessRole> LostRoles);
+
+public sealed record DreamAccessSubject(int Id, string Name);
+
+public sealed record DreamAccessRole(string Name, string DisplayName);
 
 public sealed record DreamAdviceModelLabel(string Label, string PromptVersion);
 

@@ -223,6 +223,8 @@ public class RepositoryWriteGuardrailTests
             "tbl_dek_rotation_state is this node's local progress tracker for an in-flight rotation, not synced content — the rotation commit itself is a separate, already-logged sync event."),
         new("server/BeeMemoryBank.Api/Services/RestoreInitiatorService.cs", "IRestoreEventStateRepository", "UpdateStateAsync",
             "RestoreEventStateRow carries no LamportTs/SourceNodeId — it is this node's own progress tracker for an already-logged restore_network event, not synced content."),
+        new("server/BeeMemoryBank.Api/Services/RestoreInitiatorService.cs", "IRestoreEventStateRepository", "UpsertAsync",
+            "The same local progress row, made for the node that started the restore (a peer's row is made when its event is applied): not synced content."),
 
         // ── Concept-tag graph maintenance: a superadmin-only rebuild of a DERIVED cache (edges
         // computed from existing tag co-occurrence), not a content write — there is nothing for a
@@ -268,6 +270,7 @@ public class RepositoryWriteGuardrailTests
         new("server/BeeMemoryBank.Api/Endpoints/KeyEndpoints.cs", "IAuditLogRepository", "LogAsync", AuditLogReason),
         // The acknowledgement of a retired-key attention mark: a node-local marker, no event to log.
         new("server/BeeMemoryBank.Api/Endpoints/NodeIdentityEndpoints.cs", "IAuditLogRepository", "LogAsync", AuditLogReason),
+        new("server/BeeMemoryBank.Api/Endpoints/RemoteAuthEndpoints.cs", "IAuditLogRepository", "LogAsync", AuditLogReason),
         new("server/BeeMemoryBank.Api/Endpoints/RestrictionEndpoints.cs", "IAuditLogRepository", "LogAsync", AuditLogReason),
         new("server/BeeMemoryBank.Api/Endpoints/RoleEndpoints.cs", "IAuditLogRepository", "LogAsync", AuditLogReason),
         new("server/BeeMemoryBank.Api/Endpoints/SnapshotEndpoints.cs", "IAuditLogRepository", "LogAsync", AuditLogReason),

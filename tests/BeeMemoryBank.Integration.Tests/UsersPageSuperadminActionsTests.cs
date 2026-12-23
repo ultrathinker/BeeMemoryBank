@@ -176,7 +176,10 @@ public sealed class UsersPageSuperadminActionsTests : IAsyncLifetime
 
     private async Task<HttpResponseMessage> SendAsync(object body)
     {
+        var html = await UsersPageAsync();
+        var token = System.Text.RegularExpressions.Regex.Match(html, "__RequestVerificationToken[^>]*value=\"([^\"]+)\"").Groups[1].Value;
         using var request = new HttpRequestMessage(HttpMethod.Put, $"/api-proxy/users/{_carolId}") { Content = JsonContent.Create(body) };
+        request.Headers.TryAddWithoutValidation("RequestVerificationToken", token);
         return await _admin.SendAsync(request);
     }
 }

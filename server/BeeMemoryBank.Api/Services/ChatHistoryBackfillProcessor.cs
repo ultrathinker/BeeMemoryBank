@@ -54,29 +54,46 @@ public sealed class ChatHistoryBackfillProcessor(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Give startup (chat.db schema init, node init/join, first unlock) a moment to settle
-        // before the first tick — matches PendingEmbeddingProcessor's own startup delay.
-        await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
-
+        var outerFailures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
-            // chat.db is not opened while a sealed node is closed (docs/design/step-b-spec.md 5.5).
-            await scopeFactory.WaitUsableAsync(stoppingToken);
-
             try
             {
-                await ProcessPendingAsync(stoppingToken);
-            }
-            catch (VaultSealedException)
-            {
-                logger.LogDebug("The chat history backfill stopped a tick: the database was closed");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogError(ex, "Error backfilling legacy plaintext chat history");
-            }
+            // Give startup (chat.db schema init, node init/join, first unlock) a moment to settle
+            // before the first tick — matches PendingEmbeddingProcessor's own startup delay.
+            await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
 
-            await Task.Delay(_interval, stoppingToken);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                // chat.db is not opened while a sealed node is closed (docs/design/step-b-spec.md 5.5).
+                await scopeFactory.WaitUsableAsync(stoppingToken);
+
+                try
+                {
+                    await ProcessPendingAsync(stoppingToken);
+                }
+                catch (VaultSealedException)
+                {
+                    logger.LogDebug("The chat history backfill stopped a tick: the database was closed");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Error backfilling legacy plaintext chat history");
+                }
+
+                outerFailures = 0;
+                await Task.Delay(_interval, stoppingToken);
+            }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (!await BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(ChatHistoryBackfillProcessor), ex, ++outerFailures, stoppingToken))
+                    break;
+            }
         }
     }
 

@@ -37,7 +37,8 @@ public class MediaLinkEventTests : IAsyncLifetime
         {
             NodeId = identityA.NodeId, DisplayName = identityA.DisplayName,
             Ed25519PublicKey = identityA.Ed25519PublicKey,
-            Status = "A", CreatedAt = now, UpdatedAt = now
+            // A joined full node is a superadmin; only such a node's link may publish a file it did not upload.
+            Status = "A", CreatedAt = now, UpdatedAt = now, IsSuperadmin = true
         });
 
         await _nodeA.WhitelistRepo.CreateAsync(new WhitelistEntry

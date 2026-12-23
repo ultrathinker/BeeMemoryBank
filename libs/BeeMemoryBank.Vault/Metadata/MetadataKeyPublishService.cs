@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Text.Json;
 using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
@@ -130,13 +131,12 @@ public sealed class MetadataKeyPublishService : IMetadataKeyPublishGate, IDispos
             ActorType = "system",
             ActorName = identity.DisplayName,
         };
-        evt.Signature = NodeIdentityVault.SignWithIdentityOrGetDek(
-            identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-            identity.NodeId, _session.GetMasterDek, EventSignature.BuildPayload(evt));
+        evt.Signature = await NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+            identity, nodeRepo, _session.GetMasterDek, EventSignature.BuildPayload(evt));
 
         // The event and the end of the marker are one fact: both or neither.
         using (var conn = _db.CreateConnection())
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             try
             {
@@ -210,7 +210,7 @@ public sealed class MetadataKeyPublishService : IMetadataKeyPublishGate, IDispos
     private void ClearMarker()
     {
         using var conn = _db.CreateConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         MetadataKeyPublishMarker.Clear(conn, tx);
         tx.Commit();
     }

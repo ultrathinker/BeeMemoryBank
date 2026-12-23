@@ -19,7 +19,8 @@ public sealed record NoteListItem(string Name, bool IsFolder, string Path, Guid?
 }
 
 /// <summary>A note as the note page shows it. <see cref="Body"/> is the text, or the sealed blob of a note protected by its own passphrase.</summary>
-public sealed record NoteView(Guid Id, string Title, string Path, DateTime UpdatedAt, bool IsProtected, string? ProtectionHint, string Body);
+public sealed record NoteView(Guid Id, string Title, string Path, DateTime UpdatedAt, bool IsProtected, string? ProtectionHint, string Body,
+    string? Version = null);
 
 /// <summary>A note in the trash.</summary>
 public sealed record TrashItem(Guid Id, string Title, string Path, DateTime DeletedAt);
@@ -80,7 +81,9 @@ public sealed class NotesService(IServiceProvider services)
         if (article is null) return null;
         var body = await articles.GetContentAsync(id);
         var isProtected = article.Protected || ProtectedContentCodec.IsProtected(body);
-        return new NoteView(id, article.Title, NormalizePath(article.TreePath), article.UpdatedAt, isProtected, article.ProtectionHint, body);
+        // The version of the row read before the body: a change in between is then seen as one at the save.
+        return new NoteView(id, article.Title, NormalizePath(article.TreePath), article.UpdatedAt, isProtected, article.ProtectionHint, body,
+            ArticleVersionToken.Of(article));
     }
 
     /// <summary>The text of a note protected by its own passphrase; null for a wrong passphrase.</summary>
@@ -98,9 +101,12 @@ public sealed class NotesService(IServiceProvider services)
 
     /// <summary>
     /// Creates a note (<paramref name="id"/> null) or saves an existing one; returns its id. <paramref name="passphrase"/> is the note's
-    /// own passphrase when it is a protected note being edited: the text is sealed again under it.
+    /// own passphrase when it is a protected note being edited: the text is sealed again under it. An existing note is saved as ONE
+    /// write. <paramref name="opened"/> is the note as the editor read it: a note changed since is not written over
+    /// (<see cref="VersionConflictException"/>), and its folder is sent only when the person chose another.
     /// </summary>
-    public async Task<Guid> SaveAsync(Guid? id, string title, string path, string body, string? passphrase = null, List<string>? tags = null, ProtectSpec? protect = null)
+    public async Task<Guid> SaveAsync(Guid? id, string title, string path, string body, string? passphrase = null, List<string>? tags = null,
+        ProtectSpec? protect = null, NoteView? opened = null)
     {
         title = (title ?? "").Trim();
         if (title.Length == 0) throw new ArgumentException("Give the note a title.");
@@ -121,41 +127,32 @@ public sealed class NotesService(IServiceProvider services)
         }
 
         var value = id.Value;
-        if (passphrase is not null)
-        {
-            // An existing protected note, opened with its verified passphrase.
-            if (protect is { Enable: false })
-            {
-                // The switch turned off: take the protection off the body and the comments.
-                await articles.UnprotectAsync(value, passphrase);
-                await comments.ReprotectAsync(value, passphrase, null);
-                await articles.UpdateAsync(value, title: title, treePath: path, tags: tags, plaintext: body);
-                return value;
-            }
-            var effective = passphrase;
-            if (protect is { Enable: true, Passphrase: { } changed } && changed != passphrase)
-            {
-                // A new passphrase: re-wrap the body and re-seal the comments under it.
-                await articles.ChangePassphraseAsync(value, passphrase, changed, protect.Hint);
-                await comments.ReprotectAsync(value, passphrase, changed);
-                effective = changed;
-            }
-            await articles.UpdateProtectedContentAsync(value, body, effective);
-            await articles.UpdateAsync(value, title: title, treePath: path, tags: tags, plaintext: null,
-                protectionHint: protect?.Hint, updateHint: protect is not null);
-            return value;
-        }
+        var change = passphrase is null
+            ? protect is { Enable: true } ? ProtectionChange.Enable : ProtectionChange.Keep
+            : protect is { Enable: false } ? ProtectionChange.Disable
+            : protect is { Enable: true, Passphrase: { } changed } && changed != passphrase ? ProtectionChange.ChangePassphrase
+            : ProtectionChange.Keep;
 
-        // A plain note.
-        if (protect is { Enable: true, Passphrase: { } pass })
+        // One scope for the save and the comments sealed with it.
+        using var authoring = await articles.BeginAuthoringAsync();
+        await articles.SaveAsync(value, new ArticleSave
         {
-            // Save the text, then seal it (and the comments).
-            await articles.UpdateAsync(value, title: title, treePath: path, tags: tags, plaintext: body);
-            await articles.ProtectAsync(value, pass, protect.Hint);
-            await comments.ReprotectAsync(value, null, pass);
-            return value;
-        }
-        await articles.UpdateAsync(value, title: title, treePath: path, tags: tags, plaintext: body);
+            Title = title,
+            TreePath = opened != null && opened.Path == path ? null : path,
+            Tags = tags,
+            Content = body,
+            Protection = change,
+            Passphrase = passphrase,
+            NewPassphrase = change is ProtectionChange.Enable or ProtectionChange.ChangePassphrase ? protect!.Passphrase : null,
+            ProtectionHint = protect?.Hint,
+            UpdateHint = protect is { Enable: true },
+            ExpectedVersion = opened?.Version
+        });
+
+        // The comments go behind, or come out of, the same passphrase as the text.
+        if (change == ProtectionChange.Enable) await comments.ReprotectAsync(value, null, protect!.Passphrase);
+        if (change == ProtectionChange.ChangePassphrase) await comments.ReprotectAsync(value, passphrase, protect!.Passphrase);
+        if (change == ProtectionChange.Disable) await comments.ReprotectAsync(value, passphrase, null);
         return value;
     }
 
@@ -477,6 +474,12 @@ public sealed class NotesService(IServiceProvider services)
         if (query.Length == 0) found = found.OrderByDescending(a => a.UpdatedAt).ToList();
         return found.Select(a => new NoteListItem(a.Title, false, NormalizePath(a.TreePath), a.Id, a.UpdatedAt, a.Protected)).ToList();
     }
+
+    /// <summary>
+    /// The note as opened, carrying the version of a change the person has just been asked about and chose to write over.
+    /// The folder stays the one the editor opened with: one they did not change is then left where the other writer put it.
+    /// </summary>
+    public static NoteView SeenAgain(NoteView opened, string currentVersion) => opened with { Version = currentVersion };
 
     public static string NormalizePath(string? path)
     {

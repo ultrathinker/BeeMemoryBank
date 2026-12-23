@@ -155,7 +155,9 @@ public sealed partial class BlindSeedService(
     ILogger<BlindSeedService> logger,
     // The node's own limits (a server blind node; null where there are none): the storage limit is judged here, part by part, for the staging a seed makes.
     BlindUsageGuard? limits = null,
-    TimeProvider? time = null) : IDisposable
+    TimeProvider? time = null,
+    // Paused across the switch: a cycle must not run over a database that is being replaced.
+    SyncScheduler? syncScheduler = null) : IDisposable
 {
     /// <summary>Default ceiling for a whole package; BMB_BLIND_SEED_MAX_BYTES overrides it.</summary>
     public const long DefaultMaxPackageBytes = 64L * 1024 * 1024 * 1024;
@@ -632,7 +634,7 @@ public sealed partial class BlindSeedService(
                     attach.CommandText = $"ATTACH DATABASE '{package.DatabasePath.Replace("'", "''")}' AS snap";
                     attach.ExecuteNonQuery();
                 }
-                using (var tx = conn.BeginTransaction())
+                using (var tx = conn.BeginWriteTransaction())
                 {
                     foreach (var table in SnapshotTables.Replicated.Concat(BlindPackageBuilder.ExtraTables))
                     {
@@ -701,106 +703,115 @@ public sealed partial class BlindSeedService(
         (string KeyB64, long GrantAt)? paired, CancellationToken ct)
     {
         var livePath = Path.Combine(dataPath, "beememorybank.db");
-        using (await EventWriteGate.Instance.QuiesceAsync(ct))
+        maintenance.Enter("Blind node is taking in a seed");
+        try
         {
+            using var vault = await EnterExclusiveAsync(ct);
             // This flow replays into the new database while everyone else waits; the mark lasts as
             // long as the gate is held, and no longer.
             using var ownerFlow = EventWriteGate.EnterOwnerFlow();
-            maintenance.Enter("Blind node is taking in a seed");
-            await HeavyOperationLock.Instance.WaitAsync();
+            // The media tree this cutover is about to rename aside, move into and later delete is
+            // also what a restic backup reads: block new jobs and wait
+            // for the one running, so no reader holds files in it while the directories move — on
+            // Windows the rename fails under an open handle, on Linux the reader captures a
+            // half-moved tree. Taken with the wipe's own gate, so a wipe and a cutover serialize.
+            using var exclusive = await jobs.TryBeginExclusiveAsync(_cutoverDrainWait)
+                ?? throw new BlindSeedRejectedException(BlindSeedRefusal.DrainTimeout);
+
+            // Every connection to the live database takes part in the switch:
+            // new ones wait, open ones are waited for, and the switch goes ahead only once none is
+            // left, so no reader or writer keeps the moved file open. This flow's own connections
+            // are the exception — they are the switch. A connection still open after the wait makes
+            // the seed fail here, before anything moved; the sender sends it again.
+            using var liveScope = scopeFactory.CreateScope();
+            var live = liveScope.ServiceProvider.GetRequiredService<DbConnectionFactory>();
+            using var quiesced = live.BeginQuiesce();
             try
             {
-                // The media tree this cutover is about to rename aside, move into and later delete is
-                // also what a restic backup reads: block new jobs and wait
-                // for the one running, so no reader holds files in it while the directories move — on
-                // Windows the rename fails under an open handle, on Linux the reader captures a
-                // half-moved tree. Taken with the wipe's own gate, so a wipe and a cutover serialize.
-                using var exclusive = await jobs.TryBeginExclusiveAsync(_cutoverDrainWait)
-                    ?? throw new BlindSeedRejectedException(BlindSeedRefusal.DrainTimeout);
-
-                // Every connection to the live database takes part in the switch:
-                // new ones wait, open ones are waited for, and the switch goes ahead only once none is
-                // left, so no reader or writer keeps the moved file open. This flow's own connections
-                // are the exception — they are the switch. A connection still open after the wait makes
-                // the seed fail here, before anything moved; the sender sends it again.
-                using var liveScope = scopeFactory.CreateScope();
-                var live = liveScope.ServiceProvider.GetRequiredService<DbConnectionFactory>();
-                using var quiesced = live.BeginQuiesce();
-                try
-                {
-                    await live.WaitDrainedAsync(CutoverDrainWait, ct);
-                }
-                catch (TimeoutException)
-                {
-                    throw new BlindSeedRejectedException(BlindSeedRefusal.DrainTimeout);
-                }
-
-                // Plan 5.2: the reseeding node pulled everything up to IncludesUpTo before cutting the
-                // package; what this node received after that is in no package and is replayed below.
-                var finalHead = await liveEvents.GetMaxSequenceAsync();
-                var tail = manifest.IncludesUpTo is { } upTo ? await ReadAllAfterAsync(liveEvents, upTo) : [];
-                RaiseSequence(cutover.StagedDbPath, finalHead);
-                await CarryExposureAsync(cutover.StagedDbPath);
-
-                using (var scope = scopeFactory.CreateScope())
-                using (var conn = (SqliteConnection)scope.ServiceProvider
-                           .GetRequiredService<IDbConnectionFactory>().CreateConnection())
-                {
-                    using var checkpoint = conn.CreateCommand();
-                    checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
-                    checkpoint.ExecuteNonQuery();
-                }
-
-                cutover.WriteMarker(manifest.SeedId, BlindSeedCutover.Switching);
-                // From here until "done", ANY failure puts the old database and media back before the
-                // gate opens again; if even that fails, the marker stays
-                // "switching" and the next start rolls back (and no new seed discards it meanwhile).
-                try
-                {
-                    await SnapshotService.SwapDbFileWithRetryAsync(cutover.SwitchFiles, ClearLivePool, logger);
-                    FolderAccessService.InvalidateAll();
-                    if (paired is { } p)
-                        await ApplyFirstSeedStandingAsync(manifest.ProducerNodeId,
-                            manifest.Whitelist.Single(peer => peer.NodeId == manifest.ProducerNodeId), manifest.Standing,
-                            p.KeyB64, p.GrantAt);
-                    // The replay says whether it failed, never why: what an event's apply threw is logged by the replay itself (the exception object, not its text).
-                    if (!await ReplayAsync(tail))
-                        throw new BlindSeedRejectedException(BlindSeedRefusal.ReplayFailed);
-                    cutover.MarkDone(manifest.SeedId);
-                }
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        await SnapshotService.SwapDbFileWithRetryAsync(cutover.RollBack, ClearLivePool, logger);
-                        FolderAccessService.InvalidateAll();
-                    }
-                    catch (Exception rollbackFailure)
-                    {
-                        logger.LogCritical(rollbackFailure,
-                            "Blind seed {SeedId}: rolling back the switch failed; the next start rolls it back", manifest.SeedId);
-                        throw new BlindSeedRejectedException(BlindSeedRefusal.SwitchNotUndone);
-                    }
-                    if (ex is BlindSeedRejectedException) throw;
-                    logger.LogWarning(ex, "Blind seed {SeedId}: the switch failed; rolled back", manifest.SeedId);
-                    throw new BlindSeedRejectedException(BlindSeedRefusal.SwitchFailed, ex);
-                }
-
-                // Done is durable: tidying up the old copies may fail without undoing anything — the
-                // next start finishes it.
-                try { cutover.FinishDone(); }
-                catch (Exception ex) { logger.LogWarning(ex, "Blind seed {SeedId}: tidying up after the switch failed; the next start finishes it", manifest.SeedId); }
-                logger.LogInformation(
-                    "Blind seed {SeedId} from {Producer} applied (cp {Cp}, includes up to {UpTo}); {Tail} own events replayed",
-                    manifest.SeedId, manifest.ProducerNodeId, manifest.CpSequence, manifest.IncludesUpTo, tail.Count);
+                await live.WaitDrainedAsync(CutoverDrainWait, ct);
             }
-            finally
+            catch (TimeoutException)
             {
-                HeavyOperationLock.Instance.Release();
-                maintenance.Exit();
+                throw new BlindSeedRejectedException(BlindSeedRefusal.DrainTimeout);
             }
+
+            // Plan 5.2: the reseeding node pulled everything up to IncludesUpTo before cutting the
+            // package; what this node received after that is in no package and is replayed below.
+            var finalHead = await liveEvents.GetMaxSequenceAsync();
+            var tail = manifest.IncludesUpTo is { } upTo ? await ReadAllAfterAsync(liveEvents, upTo) : [];
+            RaiseSequence(cutover.StagedDbPath, finalHead);
+            await CarryExposureAsync(cutover.StagedDbPath);
+
+            using (var scope = scopeFactory.CreateScope())
+            using (var conn = (SqliteConnection)scope.ServiceProvider
+                       .GetRequiredService<IDbConnectionFactory>().CreateConnection())
+            {
+                using var checkpoint = conn.CreateCommand();
+                checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+                checkpoint.ExecuteNonQuery();
+            }
+
+            cutover.WriteMarker(manifest.SeedId, BlindSeedCutover.Switching);
+            // From here until "done", ANY failure puts the old database and media back before the
+            // gate opens again; if even that fails, the marker stays
+            // "switching" and the next start rolls back (and no new seed discards it meanwhile).
+            try
+            {
+                await SnapshotService.SwapDbFileWithRetryAsync(cutover.SwitchFiles, ClearLivePool, logger);
+                FolderAccessService.InvalidateAll();
+                if (paired is { } p)
+                    await ApplyFirstSeedStandingAsync(manifest.ProducerNodeId,
+                        manifest.Whitelist.Single(peer => peer.NodeId == manifest.ProducerNodeId), manifest.Standing,
+                        p.KeyB64, p.GrantAt);
+                // The replay says whether it failed, never why: what an event's apply threw is logged by the replay itself (the exception object, not its text).
+                if (!await ReplayAsync(tail))
+                    throw new BlindSeedRejectedException(BlindSeedRefusal.ReplayFailed);
+                cutover.MarkDone(manifest.SeedId);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    await SnapshotService.SwapDbFileWithRetryAsync(cutover.RollBack, ClearLivePool, logger);
+                    FolderAccessService.InvalidateAll();
+                }
+                catch (Exception rollbackFailure)
+                {
+                    logger.LogCritical(rollbackFailure,
+                        "Blind seed {SeedId}: rolling back the switch failed; the next start rolls it back", manifest.SeedId);
+                    throw new BlindSeedRejectedException(BlindSeedRefusal.SwitchNotUndone);
+                }
+                if (ex is BlindSeedRejectedException) throw;
+                logger.LogWarning(ex, "Blind seed {SeedId}: the switch failed; rolled back", manifest.SeedId);
+                throw new BlindSeedRejectedException(BlindSeedRefusal.SwitchFailed, ex);
+            }
+
+            // Done is durable: tidying up the old copies may fail without undoing anything — the
+            // next start finishes it.
+            try { cutover.FinishDone(); }
+            catch (Exception ex) { logger.LogWarning(ex, "Blind seed {SeedId}: tidying up after the switch failed; the next start finishes it", manifest.SeedId); }
+            logger.LogInformation(
+                "Blind seed {SeedId} from {Producer} applied (cp {Cp}, includes up to {UpTo}); {Tail} own events replayed",
+                manifest.SeedId, manifest.ProducerNodeId, manifest.CpSequence, manifest.IncludesUpTo, tail.Count);
+        }
+        finally
+        {
+            maintenance.Exit();
         }
         snapshots.CleanupOrphanMediaFiles();
+    }
+
+    /// <summary>The sync loop, the event writes and the heavy operations held off (ExclusiveVault); a wait that runs out refuses the seed.</summary>
+    private async Task<ExclusiveVaultHold> EnterExclusiveAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await ExclusiveVault.EnterAsync(new ExclusiveVaultOptions { Scheduler = syncScheduler }, ct);
+        }
+        catch (ExclusiveVaultBusyException ex)
+        {
+            throw new BlindSeedRejectedException(BlindSeedRefusal.DrainTimeout, ex);
+        }
     }
 
     /// <summary>

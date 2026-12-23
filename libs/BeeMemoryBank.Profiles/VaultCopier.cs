@@ -39,6 +39,7 @@ public static class VaultCopier
         {
             VaultFolderState.Missing or VaultFolderState.Empty => null,
             VaultFolderState.Vault => "This folder already contains a Bee Memory Bank profile.",
+            VaultFolderState.Unreadable => "The database in this folder is busy or cannot be read. Close the program that uses it and try again.",
             _ => "Choose an empty folder.",
         };
     }

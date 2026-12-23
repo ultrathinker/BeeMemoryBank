@@ -1,7 +1,9 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Storage.PreUnlock;
 using BeeMemoryBank.Storage.Sealed;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Vault.Sealed;
+using BeeMemoryBank.Vault.Upgrade;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
@@ -113,6 +115,8 @@ public sealed class NodeResetService(
                 var mediaDir = Path.Combine(dataPath, "media");
                 if (Directory.Exists(mediaDir))
                     foreach (var f in Directory.GetFiles(mediaDir, "*.enc")) File.Delete(f);
+                if (!PreUpdateCopy.RemoveAll(dataPath))
+                    logger.LogWarning("Reset: a copy of the database taken before an update could not be removed; it holds the old vault.");
 
                 foreach (var hook in hooks)
                 {
@@ -224,7 +228,7 @@ public sealed class NodeResetService(
 
         Exec(conn, "PRAGMA foreign_keys = OFF");
         Exec(conn, "PRAGMA secure_delete = ON");
-        using (var tx = conn.BeginTransaction())
+        using (var tx = conn.BeginWriteTransaction())
         {
             // Enumerate every real content table from the LIVE schema instead of hand-maintaining a
             // list here. A hand list silently rots: it can name a table that does not exist and,

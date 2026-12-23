@@ -125,6 +125,7 @@ public class RemovalSecurityTests
             await OffboardingStand.AnnounceAsync(stand.Shared!);
             await ExchangeRetryingAsync(stand);
             await stand.Service().AdvanceAsync(id);
+            await stand.ConfirmServersAsync(id);
             view = await stand.ViewAsync(id);
         }
         return view;
@@ -309,6 +310,13 @@ public class RemovalSecurityTests
         await stand.SetOwnershipAsync(stand.SharedId, OwnershipKinds.Personal, stand.LeaverPersonId);
         await SetMarkerAsync(stand.Accounts, hold, on: false);
         await stand.Service().AdvanceAsync(id);
+
+        // That device holds the new master key: the key changes once more before the process closes.
+        view = await stand.ViewAsync(id);
+        view.Open.Should().BeTrue();
+        await stand.Service().AdvanceAsync(id);
+        (await stand.ViewAsync(id)).NeedsPassword.Should().BeTrue();
+        await stand.Service().ContinueAsync(id, OffboardingStand.AdminPassword, stand.AdminId);
 
         (await stand.ViewAsync(id)).Open.Should().BeFalse();
         (await OnAsync(stand.Accounts, async sp => (await sp.GetRequiredService<IWhitelistRepository>().GetByNodeIdAsync(stand.SharedId, includeDeleted: true))!.Status))
@@ -592,6 +600,7 @@ public class RemovalSecurityTests
             await OffboardingStand.AnnounceAsync(stand.Shared!);
             await OffboardingStand.SyncAsync(stand.Shared!, stand.Accounts);
             await stand.Service().AdvanceAsync(id);
+            await stand.ConfirmServersAsync(id);
             view = await stand.ViewAsync(id);
             if (view.Open) await Task.Delay(250);
         }

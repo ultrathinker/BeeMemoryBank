@@ -80,7 +80,8 @@ warning, and a server gets a checkbox "start unlocked after a restart", off by d
   design; it keeps relaying sealed traffic meanwhile, but cannot serve log rows older than its last open head.
 - The only file-level backup of a sealed node, the operator's and the product's own pre-update copy alike, is a **quiesced set**:
   the three files copied while nothing can write any of them (a stopped node, or a closed node held shut with the relay writes
-  paused). A copy of the files of a running node is not supported.
+  paused). A copy of the files of a running node is not supported. (Later: the copy before an update is no file copy but a
+  `VACUUM INTO` of the open database with the boot store beside it, taken by `PreUpdateCopy`.)
 - Losing the boot store loses the database file: it must be backed up with the database (every product path does);
   snapshots, peers and blind copies remain ways back.
 - A stolen disk shows no plain page of a sealed node's own files, and a plain copy planted or left beside them is found: by content

@@ -63,6 +63,7 @@
     <Compile Include="..\shared\SealedCorpus.cs" Link="Shared\SealedCorpus.cs" />
     <!-- Real hard links for the migration tests (15.3.7, 15.3.8). -->
     <Compile Include="..\shared\PlatformFacts.cs" Link="Shared\PlatformFacts.cs" />
+    <Compile Include="..\shared\ExpectedMigrations.cs" Link="Shared\ExpectedMigrations.cs" />
   </ItemGroup>
 
   <ItemGroup>

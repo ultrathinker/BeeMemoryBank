@@ -102,7 +102,7 @@ public class EventLogRepository(DbConnectionFactory factory) : BaseRepository(fa
     {
         using var conn = OpenConnection();
         var count = await conn.ExecuteScalarAsync<int>(
-            "SELECT COUNT(1) FROM tbl_event WHERE event_id = @eventId",
+            "SELECT COUNT(1) FROM tbl_event WHERE event_id = @eventId COLLATE NOCASE",
             new { eventId });
         return count > 0;
     }
@@ -128,11 +128,29 @@ public class EventLogRepository(DbConnectionFactory factory) : BaseRepository(fa
     {
         using var conn = OpenConnection();
         // Filter by event_type in SQL so LIMIT counts only matching rows.
-        // No dedicated index on event_type — fine at current log sizes; add one if the log grows large.
+        // Backed by idx_event_type_seq (COALESCE(local_type, event_type), sequence_num DESC).
         var where = string.IsNullOrEmpty(eventType) ? "" : "WHERE COALESCE(local_type, event_type) = @eventType ";
         return (await conn.QueryAsync<SyncEvent>(
             $"SELECT {ActivitySelectCols} FROM tbl_event {where}ORDER BY sequence_num DESC LIMIT @limit OFFSET @offset",
             new { limit, offset, eventType })).ToList();
+    }
+
+    public async Task<List<SyncEvent>> GetActivityPageAsync(
+        long? beforeSequenceNum, int limit, Guid? articleId = null, string? eventType = null)
+    {
+        using var conn = OpenConnection();
+        var conditions = new List<string>();
+        if (beforeSequenceNum.HasValue)
+            conditions.Add("sequence_num < @beforeSequenceNum");
+        if (articleId.HasValue)
+            conditions.Add("COALESCE(local_article_id, article_id) = @articleId");
+        if (!string.IsNullOrEmpty(eventType))
+            conditions.Add("COALESCE(local_type, event_type) = @eventType");
+
+        var where = conditions.Count == 0 ? "" : "WHERE " + string.Join(" AND ", conditions) + " ";
+        return (await conn.QueryAsync<SyncEvent>(
+            $"SELECT {ActivitySelectCols} FROM tbl_event {where}ORDER BY sequence_num DESC LIMIT @limit",
+            new { beforeSequenceNum, limit, articleId, eventType })).ToList();
     }
 
     public async Task<int> GetTotalCountAsync()
@@ -173,16 +191,18 @@ public class EventLogRepository(DbConnectionFactory factory) : BaseRepository(fa
             new { excludeNodeId, afterSequenceNum, limit })).ToList();
     }
 
-    public async Task<bool> IsHardDeletedAsync(string entityId, long lamportTs)
+    public async Task<IReadOnlyList<RowVersion>> GetHardDeleteVersionsAsync(IReadOnlyCollection<string> identifiers, string? entityType = null)
     {
         // Query tbl_hard_delete_audit (NOT tbl_event) so the gate survives compaction —
         // tbl_event hard_delete rows get purged by CompactionService, but the audit
         // table is never compacted.
         using var conn = OpenConnection();
-        var count = await conn.ExecuteScalarAsync<int>(
-            "SELECT COUNT(1) FROM tbl_hard_delete_audit WHERE entity_identifier = @entityId AND lamport_ts >= @lamportTs",
-            new { entityId, lamportTs });
-        return count > 0;
+        var rows = await conn.QueryAsync<(long LamportTs, string? SourceNodeId)>(
+            @"SELECT lamport_ts, source_node_id FROM tbl_hard_delete_audit
+              WHERE entity_identifier IN @identifiers AND (@entityType IS NULL OR entity_type = @entityType)",
+            new { identifiers, entityType });
+        var highest = new Guid("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        return rows.Select(r => new RowVersion(r.LamportTs, Guid.TryParse(r.SourceNodeId, out var node) ? node : highest)).ToList();
     }
 
     public async Task<long?> GetMinSequenceAsync()
@@ -250,9 +270,11 @@ public class EventLogRepository(DbConnectionFactory factory) : BaseRepository(fa
             new { excludeNodeId, afterSequenceNum });
     }
 
-    public async Task<SyncEvent?> GetByIdAsync(string eventId)
+    public async Task<SyncEvent?> GetByIdAsync(Guid eventId)
     {
         using var conn = OpenConnection();
+        // Backed by idx_event_id_nocase (event_id COLLATE NOCASE); rows may be stored in
+        // upper, lower, or mixed case depending on the writer or imported snapshot.
         return await conn.QuerySingleOrDefaultAsync<SyncEvent>(
             $"SELECT {SelectCols} FROM tbl_event WHERE event_id = @eventId COLLATE NOCASE",
             new { eventId });

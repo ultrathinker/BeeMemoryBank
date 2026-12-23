@@ -612,11 +612,13 @@ public sealed class AdminPagesTests : IAsyncLifetime
     [
         new("/Admin", "DismissPasswordNotice", Expect.Message),
         new("/Admin", "DismissRecoveryKeyNotice", Expect.Message),
+        new("/Admin", "DismissPreUpdateCopyNotice", Expect.Message),
         new("/Admin", "PeerAcceptDekRotation", Expect.Message, F(("eventId", Nobody))),
         new("/Admin", "PeerRejectDekRotation", Expect.Message, F(("eventId", Nobody))),
 
         new("/Admin/Devices", "ConfirmRestoredPeer", Expect.Message, F(("nodeId", Nobody))),
         new("/Admin/Devices", "DismissLanNotice", Expect.NoMessage),
+        new("/Admin/Devices", "RetryChange", Expect.Message, F(("eventId", Nobody))),
         new("/Admin/Devices", "PromotePasswordPeers", Expect.Message, F(("nodeIds", Nobody))),
         new("/Admin/Devices", "ConfirmOwnership", Expect.Message, F(("nodeId", Nobody), ("choice", "shared"))),
         new("/Admin/Devices", "ConfirmAllOwnership", Expect.Message),
@@ -645,11 +647,6 @@ public sealed class AdminPagesTests : IAsyncLifetime
         new("/Admin/Device", "RemovePeerChannel", Expect.Message, F(("address", "https://192.168.1.20:5311"))),
         new("/Admin/Device", "Reseed", Expect.Message),
 
-        new("/Admin/SoftwareUpdates", "CheckUpdate", Expect.NoMessage, F(("manifestJson", ""), ("manifestSignatureBase64", ""))),
-        new("/Admin/SoftwareUpdates", "DownloadUpdate", Expect.NoMessage, F(("manifestJson", ""))),
-        new("/Admin/SoftwareUpdates", "ApplyUpdate", Expect.Message),
-        new("/Admin/SoftwareUpdates", "ResetUpdate", Expect.Message),
-
         new("/Admin/BlindNodes", "Add", Expect.Page, F(("code", "not a pair code")), Shown: "id=\"admin-page-error\""),
         new("/Admin/BlindNodes", "Invite", Expect.Page, F(("label", "Anna"), ("sourceName", "Alex"), ("lifetime", "30"), ("address", "https://localhost:1")), Shown: "id=\"invite-error\""),
         new("/Admin/BlindNodes", "ConfirmInvite", Expect.Message, F(("inviteId", Nobody), ("password", "not the password"))),
@@ -668,6 +665,7 @@ public sealed class AdminPagesTests : IAsyncLifetime
 
         new("/Admin/MasterPassword", "ChangeMasterPassword", Expect.Message, F(("oldPassword", "not the password"), ("newPassword", "Another-Pass-9"), ("passwordHint", "the sign-in note"))),
         new("/Admin/MasterPassword", "DismissPasswordNotice", Expect.Message),
+        new("/Admin/SoftwareUpdates", "DismissPreUpdateCopyNotice", Expect.Message),
 
         new("/Admin/StorageProtection", "Erase", Expect.Message, F(("password", "not the password"), ("paths", "no-such-copy.db"))),
         new("/Admin/StorageProtection", "EnableServerAutoUnlock", Expect.Message, F(("password", "not the password"), ("confirmation", "START UNLOCKED"))),
@@ -696,6 +694,7 @@ public sealed class AdminPagesTests : IAsyncLifetime
         new("/Admin/Offboarding", "Decide", Expect.Message, F(("id", Nobody), ("itemId", "device:" + Nobody), ("decision", "keep"), ("reason", "a reason"))),
         new("/Admin/Offboarding", "RemoveSuperadmin", Expect.Message, F(("id", Nobody), ("itemId", "superadmin:999"), ("password", "not the password"))),
         new("/Admin/Offboarding", "AcceptDefaults", Expect.Message, F(("id", Nobody))),
+        new("/Admin/Offboarding", "CheckServer", Expect.Message, F(("id", Nobody), ("nodeId", Nobody), ("fingerprint", "00"))),
         new("/Admin/Offboarding", "RevokeNode", Expect.Message, F(("id", Nobody), ("nodeId", Nobody))),
         new("/Admin/Offboarding", "TakeOver", Expect.Message, F(("id", Nobody), ("password", "not the password"))),
 
@@ -711,10 +710,13 @@ public sealed class AdminPagesTests : IAsyncLifetime
 
     public static IEnumerable<object[]> CaseKeys() => Cases.Select(c => new object[] { c.Page, c.Handler });
 
-    /// <summary>The handlers the old page had: each of them is served by a page of the area, under the same name.</summary>
+    /// <summary>
+    /// The handlers the old page had: each of them is served by a page of the area, under the same name. Its four software-update handlers are not
+    /// here: the node's own update steps they drove were removed.
+    /// </summary>
     private static readonly string[] OldHandlers =
     [
-        "CheckUpdate", "DownloadUpdate", "ApplyUpdate", "ResetUpdate", "ChangeMasterPassword", "SetDevicesOnMyNetwork", "DevicesFirewall", "SetInvisibleMode",
+        "ChangeMasterPassword", "SetDevicesOnMyNetwork", "DevicesFirewall", "SetInvisibleMode",
         "DismissPasswordNotice", "SetPeerSuperadmin", "ConfirmRestoredPeer", "RevokeNode", "ChangeNodeAddress", "SetBlindCallable", "SetAutoAcceptRestore",
         "SetAutoAcceptDekRotation", "CreateSnapshot", "DeleteSnapshot", "UploadSnapshot", "InitiateNetworkRestore", "DownloadSnapshot", "RestoreSnapshot", "DeleteAgent",
         "RebuildGraph", "Compact", "CheckMetadataReadiness", "ActivateMetadata", "ProposeDekRotation", "AcceptDekRotation", "CancelDekRotation",
@@ -739,7 +741,7 @@ public sealed class AdminPagesTests : IAsyncLifetime
         served.Should().NotBeEmpty();
         Cases.Select(c => (c.Page, c.Handler)).Should().BeEquivalentTo(served, "every handler of every page is posted by a test, and no test posts a handler that is not there");
         served.Select(s => s.Handler).Distinct().Should().Contain(OldHandlers, "the handlers of the old page all moved with their block");
-        OldHandlers.Should().HaveCount(35);
+        OldHandlers.Should().HaveCount(31);
     }
 
     [Theory]

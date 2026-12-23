@@ -184,8 +184,10 @@ public class BaselineRestoreTests(BaselineRestoreFixture src)
     public async Task A_blind_node_that_holds_a_delta_back_is_caught_by_the_anchor()
     {
         using var target = new RecoveryTestFactory();
-        // the edit of the first note, which the final anchor covers
-        var withheld = src.Deltas.First(d => d.EventType == EventClasses.Sealed && d.SequenceNum > src.Baseline.Manifest.ProducerLogHead + 2);
+        // The edit of the first note, which the final anchor covers. Not any sealed event will do: a creation that a later
+        // full edit restates is made good by that edit, and the restored state then really is the anchored one.
+        var withheld = src.Deltas.Single(d => d.EventId == src.EditOfSurvivingArticle);
+        withheld.EventType.Should().Be(EventClasses.Sealed);
         var source = new DamagedSource(Source()) { Deltas = all => all.Where(d => d.EventId != withheld.EventId) };
 
         var result = await RestoreAsync(target, source);

@@ -1,5 +1,6 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
+using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Sync.Blind;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -65,13 +66,12 @@ public class SyncScheduler(
     // Blind nodes whose owner's limit stops them (503 + X-BMB-Paused): asked again when they said, never later than an hour, no back-off, one line per episode.
     private readonly PausedPeers _pausedPeers = new();
 
-    // The pause barrier: a flow that is about to delete or replace this node's tables holds the
-    // loop off until it is done. See PauseAsync.
-    private readonly SemaphoreSlim _pauseGate = new(1, 1);
-    private volatile bool _paused;
+    // How many flows hold the loop off now: one that is about to delete, replace or rewrite this node's tables holds it until it is done.
+    // Counted, not exclusive: a flow that has stopped the loop may run one that stops it too. See PauseAsync.
+    private int _pauses;
 
-    /// <summary>True while a wipe or a reseed owns the mesh state and the loop is held off.</summary>
-    public bool IsPaused => _paused;
+    /// <summary>True while at least one flow holds the loop off.</summary>
+    public bool IsPaused => Volatile.Read(ref _pauses) > 0;
 
     /// <summary>The blind-node peers with an open "closed to me" episode (what the loop remembers about doors that said 401/403); a test reads it.</summary>
     internal int ClosedEpisodes => _closed.Count;
@@ -99,11 +99,13 @@ public class SyncScheduler(
     /// on a node the operator just disconnected. Taking
     /// <see cref="_syncLock"/> is the drain — a cycle that is already applying finishes, and this
     /// method returns only when it has.</para>
+    ///
+    /// <para>It waits for that cycle only, never for another holder of a pause: the loop runs again when the last one is disposed. Flows that
+    /// must not run beside each other are kept apart by their own locks (<see cref="ExclusiveVault"/>).</para>
     /// </summary>
     public async Task<IDisposable> PauseAsync(CancellationToken ct = default)
     {
-        await _pauseGate.WaitAsync(ct);
-        _paused = true;
+        Interlocked.Increment(ref _pauses);
         try
         {
             await _syncLock.WaitAsync(ct);
@@ -111,8 +113,7 @@ public class SyncScheduler(
         }
         catch
         {
-            _paused = false;
-            _pauseGate.Release();
+            Interlocked.Decrement(ref _pauses);
             throw;
         }
         return new Paused(this);
@@ -125,17 +126,23 @@ public class SyncScheduler(
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            scheduler._paused = false;
-            scheduler._pauseGate.Release();
+            Interlocked.Decrement(ref scheduler._pauses);
         }
     }
 
+    internal TimeSpan OuterFaultInitialDelay { get; set; } = BackgroundLoopGuard.InitialDelay;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("SyncScheduler started, interval {Interval}", Interval);
+        var outerFailures = 0;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                logger.LogInformation("SyncScheduler started, interval {Interval}", Interval);
 
-        // A sealed node whose database is closed has nothing to repair or sync until it is unlocked (docs/design/step-b-spec.md 5.5).
-        await scopeFactory.WaitUsableAsync(stoppingToken);
+                // A sealed node whose database is closed has nothing to repair or sync until it is unlocked (docs/design/step-b-spec.md 5.5).
+                await scopeFactory.WaitUsableAsync(stoppingToken);
 
         // Before anything is served or pushed from the log: hosts without the API startup (mobile)
         // run the repair here. See StoredEventRepair; a second run elsewhere finds nothing.
@@ -152,16 +159,11 @@ public class SyncScheduler(
 
             // A wipe or a reseed owns the tables right now: skip the whole cycle, the repair scrub
             // below included — it writes event rows like any applier.
-            if (_paused)
+            if (IsPaused)
             {
                 await syncTrigger.WaitAsync(Interval, stoppingToken);
                 continue;
             }
-
-            // Every cycle, invisible or not: a repair scrub still owed is finished as soon as nothing
-            // holds its checkpoint back (see StoredEventRepair.RetryPendingScrubAsync).
-            try { await StoredEventRepair.RetryPendingScrubAsync(scopeFactory, logger); }
-            catch (Exception ex) { logger.LogWarning(ex, "Retrying the stored event repair's scrub failed; retried next cycle"); }
 
             try
             {
@@ -169,6 +171,14 @@ public class SyncScheduler(
                 cycleStart = DateTime.UtcNow;
                 try
                 {
+                    // A pause asked for between the look above and the lock: its holder has already been told that no cycle runs.
+                    if (IsPaused) continue;
+
+                    // Every cycle, invisible or not: a repair scrub still owed is finished as soon as nothing
+                    // holds its checkpoint back (see StoredEventRepair.RetryPendingScrubAsync). Under the lock: a pause waits for it too.
+                    try { await StoredEventRepair.RetryPendingScrubAsync(scopeFactory, logger); }
+                    catch (Exception ex) { logger.LogWarning(ex, "Retrying the stored event repair's scrub failed; retried next cycle"); }
+
                     var result = await SyncAllAsync(stoppingToken);
                     // Guard: a throwing subscriber must not bubble into the outer catch and fire the
                     // error-path event too (double-fire for one cycle).
@@ -196,13 +206,26 @@ public class SyncScheduler(
                 // failed-but-alive loop apart from a loop that stopped firing entirely.
                 // The heartbeat reaches screens and logs of other devices: what kind of failure it was, from the closed set (PeerContactLog.Describe), never
                 // the exception's own text (an address, a path, a remote answer). The exception itself is in this node's log above.
-                SyncCycleCompleted?.Invoke(this, new SyncCycleResult(0, PeerContactLog.Describe(ex)));
+                try { SyncCycleCompleted?.Invoke(this, new SyncCycleResult(0, PeerContactLog.Describe(ex))); }
+                catch (Exception subEx) { logger.LogWarning(subEx, "SyncCycleCompleted subscriber threw"); }
             }
 
+            outerFailures = 0;
             await syncTrigger.WaitAsync(Interval, stoppingToken);
             var gap = RemainingGap(cycleStart, DateTime.UtcNow, MinCycleGap);
             if (gap > TimeSpan.Zero)
                 await Task.Delay(gap, stoppingToken);
+        }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (!await BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(SyncScheduler), ex, ++outerFailures, stoppingToken, OuterFaultInitialDelay))
+                    break;
+            }
         }
     }
 
@@ -503,7 +526,7 @@ public class SyncScheduler(
     public async Task<PeerCheck> CheckPeerNowAsync(Guid nodeId, CancellationToken ct = default)
     {
         var busy = new PeerCheck(false, false, true, 0, null);
-        if (_paused) return busy;
+        if (IsPaused) return busy;
 
         // One check of one peer at a time, decided here, atomically, before anything is awaited: a second request for the same peer (another tab, another
         // person, a script) is answered AT ONCE with "busy" and queues nothing behind the lock of the loop. And one start per CheckMinGap per peer.
@@ -518,6 +541,7 @@ public class SyncScheduler(
             if (!await _syncLock.WaitAsync(TimeSpan.FromSeconds(20), ct)) return busy;
             try
             {
+                if (IsPaused) return busy;
                 using var scope = scopeFactory.CreateScope();
                 var contacts = scope.ServiceProvider.GetService<PeerContactLog>();
                 var active = await scope.ServiceProvider.GetRequiredService<IWhitelistRepository>().GetAllActiveAsync();
@@ -586,6 +610,39 @@ public class SyncScheduler(
         finally
         {
             _checking.TryRemove(nodeId, out _);
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="work"/> over a connection to one peer, dialled as the loop dials it (its channels, its TLS pin), under
+    /// the loop's lock so that it never applies events at the same time as a cycle. False when this node has no way to call the
+    /// peer; a failure of the session itself is thrown.
+    /// </summary>
+    public async Task<bool> WithPeerAsync(Guid nodeId, Func<SyncClient, HttpClient, string, Task> work, CancellationToken ct = default)
+    {
+        await _syncLock.WaitAsync(ct);
+        try
+        {
+            // A pause asked for while this waited: its holder has already been told that nothing runs.
+            if (IsPaused) return false;
+            using var scope = scopeFactory.CreateScope();
+            var node = (await scope.ServiceProvider.GetRequiredService<IWhitelistRepository>().GetAllActiveAsync())
+                .FirstOrDefault(n => n.NodeId == nodeId);
+            if (node is null) return false;
+            var (plan, anchor) = await Channels.PeerSessions.PlanAsync(scope.ServiceProvider, node, logger, ignorePause: true);
+            if (!plan.HasDialable) return false;
+
+            var syncClient = scope.ServiceProvider.GetRequiredService<SyncClient>();
+            var dialer = scope.ServiceProvider.GetService<Channels.PeerDialer>();
+            using var http = httpClientFactory.CreateClient(HttpClientName);
+            using var peerHttp = PeerClient(scope.ServiceProvider, http, anchor);
+            var chosen = await ChooseAsync(dialer, peerHttp.Client, node, Channels.PeerSessions.Usable(plan, peerHttp), ct);
+            await work(syncClient, peerHttp.Client, chosen.Url);
+            return true;
+        }
+        finally
+        {
+            _syncLock.Release();
         }
     }
 

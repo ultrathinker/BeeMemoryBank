@@ -1,5 +1,6 @@
 using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Api.Helpers;
 using BeeMemoryBank.Api.Models;
 using BeeMemoryBank.Api.Services.Recovery;
@@ -87,11 +88,10 @@ public static class KeyEndpoints
             var changedAt = DateTime.UtcNow;
             await nodeRepo.SetMasterPasswordChangedLocallyAtAsync(changedAt);
 
-            // Key slots are node-local: this rewrapped THIS node's slot and nothing else. Every
-            // peer still accepts the old password, including at its own /api/join, which is how a
-            // stranger becomes a full member of the mesh. Tell them, so each can say so to its own
-            // admin — the event deliberately carries no key material, so the new password has to be
-            // typed on each node by a human.
+            // Key slots are node-local for personal nodes, while on an accounts node shared servers
+            // follow automatically when they receive the updated superadmin doors list. Every peer
+            // still gets the notice (which carries no key material) so personal nodes and nodes that
+            // have not yet applied the update can prompt their admin.
             var peers = await whitelistRepo.GetAllActiveAsync();
             if (peers.Count > 0)
             {
@@ -99,14 +99,15 @@ public static class KeyEndpoints
                 eventLogger.SignalSync();
             }
 
+            var accountsHome = ctx.RequestServices.GetService<BeeMemoryBank.Vault.SharedDoors.AccountsHomeService>();
+            var isAccountsHome = accountsHome is not null && await accountsHome.IsThisNodeAccountsHomeAsync();
+            var selfNodeId = (await nodeRepo.GetAsync())?.NodeId ?? Guid.Empty;
+            var message = BeeMemoryBank.Vault.SharedDoors.AccountsHomeService.FormatPasswordChangeMessage(
+                peers, isAccountsHome, selfNodeId, includeEvictionNote: true);
+
             return Results.Ok(new ChangePasswordResponse(
                 PeerCount: peers.Count,
-                Message: peers.Count == 0
-                    ? "Master password changed."
-                    : $"Master password changed on this node only. {peers.Count} other node(s) still " +
-                      "accept the OLD password, including at their own join endpoint — change it on each " +
-                      "of them as well. Note that changing the password does not evict a node that already " +
-                      "holds the master key: that needs revoking the peer and rotating the DEK."));
+                Message: message));
         })
             .SingleFlight("master-password-change", "A master password change");
 

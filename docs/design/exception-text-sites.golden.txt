@@ -23,7 +23,7 @@ desktop/BeeMemoryBank.Desktop/Services/DesktopUpdateController.cs 6
 desktop/BeeMemoryBank.Desktop/Services/DesktopUpdateService.cs 1
 desktop/BeeMemoryBank.Desktop/Services/NativeWebViewCookieClearer.cs 2
 desktop/BeeMemoryBank.Desktop/Services/NodeFrontClient.cs 3
-desktop/BeeMemoryBank.Desktop/Services/NodeLifecycleService.cs 11
+desktop/BeeMemoryBank.Desktop/Services/NodeLifecycleService.cs 12
 desktop/BeeMemoryBank.Desktop/Services/PowerEventsService.cs 2
 desktop/BeeMemoryBank.Desktop/Services/PreventSleepService.cs 3
 desktop/BeeMemoryBank.Desktop/Services/ProfileSwitchService.cs 18
@@ -38,7 +38,7 @@ desktop/BeeMemoryBank.Desktop/Views/SettingsWindow.axaml.cs 3
 desktop/BeeMemoryBank.Node/Front/LanControl.cs 5
 desktop/BeeMemoryBank.Node/Front/LanListener.cs 2
 desktop/BeeMemoryBank.Node/Front/LanNetworkSwitch.cs 5
-desktop/BeeMemoryBank.Node/NodeOrchestrator.cs 3
+desktop/BeeMemoryBank.Node/NodeOrchestrator.cs 2
 desktop/BeeMemoryBank.Node/NodeStatusManager.cs 4
 desktop/BeeMemoryBank.Node/Program.cs 12
 libs/BeeMemoryBank.AppPaths/InstanceGuard.cs 1
@@ -61,6 +61,7 @@ libs/BeeMemoryBank.Embeddings/PendingEmbeddingProcessor.cs 1
 libs/BeeMemoryBank.Hosting/ReadyFileManager.cs 6
 libs/BeeMemoryBank.Mdns/MdnsBrowser.cs 1
 libs/BeeMemoryBank.Rekey/RekeyRunner.cs 2
+libs/BeeMemoryBank.Storage/Sqlite/Fts5IndexVerifier.cs 2
 libs/BeeMemoryBank.Storage/Sqlite/MigrationRunner.cs 3
 libs/BeeMemoryBank.Sync/Blind/BaselineStore.cs 1
 libs/BeeMemoryBank.Sync/FailureText.cs 4
@@ -146,15 +147,14 @@ server/BeeMemoryBank.Api/Endpoints/SearchEndpoints.cs 4
 server/BeeMemoryBank.Api/Endpoints/SessionEndpoints.cs 3
 server/BeeMemoryBank.Api/Endpoints/SnapshotEndpoints.cs 8
 server/BeeMemoryBank.Api/Endpoints/SyncEndpoints.cs 1
-server/BeeMemoryBank.Api/Endpoints/UpdateEndpoints.cs 3
 server/BeeMemoryBank.Api/Endpoints/UserEndpoints.cs 10
 server/BeeMemoryBank.Api/Endpoints/VaultEndpoints.cs 3
-server/BeeMemoryBank.Api/Endpoints/WhitelistEndpoints.cs 5
+server/BeeMemoryBank.Api/Endpoints/WhitelistEndpoints.cs 6
 server/BeeMemoryBank.Api/Helpers/ExceptionStatusMap.cs 13
 server/BeeMemoryBank.Api/McpTools/BeeConceptTools.cs 5
 server/BeeMemoryBank.Api/McpTools/BeeReadTools.cs 5
 server/BeeMemoryBank.Api/McpTools/BeeUploadTools.cs 2
-server/BeeMemoryBank.Api/McpTools/BeeWriteTools.cs 11
+server/BeeMemoryBank.Api/McpTools/BeeWriteTools.cs 6
 server/BeeMemoryBank.Api/Middleware/BlindUsageMiddleware.cs 1
 server/BeeMemoryBank.Api/Services/Blind/BaselineProducer.cs 2
 server/BeeMemoryBank.Api/Services/Blind/BaselineScheduler.cs 2
@@ -165,7 +165,7 @@ server/BeeMemoryBank.Api/Services/Blind/FullNodeBaselineSource.cs 1
 server/BeeMemoryBank.Api/Services/BlindBackup/BlindBackupSettingsStore.cs 1
 server/BeeMemoryBank.Api/Services/BlindConsole/BlindWipeService.cs 1
 server/BeeMemoryBank.Api/Services/BlindPhone/AndroidBackupRestoreSource.cs 1
-server/BeeMemoryBank.Api/Services/ChatToolDispatcher.WriteTools.cs 8
+server/BeeMemoryBank.Api/Services/ChatToolDispatcher.WriteTools.cs 3
 server/BeeMemoryBank.Api/Services/ChatToolDispatcher.cs 2
 server/BeeMemoryBank.Api/Services/DekRotationService.Accept.cs 6
 server/BeeMemoryBank.Api/Services/DekRotationService.AutoAccept.cs 3
@@ -190,6 +190,7 @@ server/BeeMemoryBank.Cli/Commands/UserCommand.cs 1
 server/BeeMemoryBank.Cli/Commands/VaultCommand.cs 7
 server/BeeMemoryBank.Cli/Program.cs 1
 server/BeeMemoryBank.Web/Pages/Admin/Device.cshtml.cs 1
+server/BeeMemoryBank.Web/Pages/Admin/Devices.cshtml.cs 2
 server/BeeMemoryBank.Web/Pages/Login.cshtml.cs 2
 server/BeeMemoryBank.Web/Pages/RecoverAccess.cshtml.cs 2
 server/BeeMemoryBank.Web/Services/ApiClient.BlindNodes.cs 1

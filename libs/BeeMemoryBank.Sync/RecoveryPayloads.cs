@@ -28,10 +28,15 @@ public record RecoveryBoxSetPayload(
 /// recovery_box_retire — superadmin only. Retires other nodes' boxes that the named strong box covers
 /// (same password, same <c>dek_fingerprint</c>). A receiver applies it only while the covering box is
 /// active there; if the covering box has not arrived yet, the retire is deferred, never dropped.
+/// <para><see cref="SameDoor"/> says the sender proved that the covering box was made from the same password as
+/// every target. A release before it retired any box with the same key; such a retire is not applied, because the
+/// target may be the only box its owner's password opens.</para>
 /// </summary>
 public record RecoveryBoxRetirePayload(
     [property: JsonPropertyName("box_ids")]          IReadOnlyList<string> BoxIds,
-    [property: JsonPropertyName("covering_box_id")]  string CoveringBoxId
+    [property: JsonPropertyName("covering_box_id")]  string CoveringBoxId,
+    [property: JsonPropertyName("same_door")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SameDoor = null
 );
 
 /// <summary>

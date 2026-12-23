@@ -18,16 +18,20 @@ internal static class SchemaDump
     // What the migrations AFTER the baseline add (041 and up). The squash tests compare a database with the schema the 39-file chain built, which is the
     // baseline's, so these objects and ledger rows stay out of every dump (PostBaselineTests checks them on their own).
     private const int FirstPostBaselineVersion = MigrationRunner.BaselineVersion + 1;
-    private static readonly HashSet<string> PostBaselineTables = new(StringComparer.Ordinal) { "tbl_blind_invite", "tbl_peer_endpoint", "tbl_peer_channel", "tbl_node_state", "tbl_node_key_history", "tbl_node_key_conflict", "tbl_accounts_home", "tbl_shared_doors_state", "tbl_offboarding", "tbl_offboarding_node", "tbl_removed_person" };
+    private static readonly HashSet<string> PostBaselineTables = new(StringComparer.Ordinal) { "tbl_blind_invite", "tbl_peer_endpoint", "tbl_peer_channel", "tbl_node_state", "tbl_node_key_history", "tbl_node_key_conflict", "tbl_accounts_home", "tbl_shared_doors_state", "tbl_offboarding", "tbl_offboarding_node", "tbl_removed_person", "tbl_search_state", "tbl_folder_acl_path", "tbl_role_folder_acl_path", "tbl_removal_check", "tbl_recovery_box_covered", "tbl_sync_covered_event", "tbl_media_waiting_link" };
 
     // Columns that migrations after the baseline ADD to tables the baseline already had (043, release 2.7.5: the password
     // hint and the node-level recovery-key flags; 045: the version of each concern of a whitelist row; 047: person_id and
-    // whitelist ownership; 050: tbl_user.replicated). They stay out of the
+    // whitelist ownership; 050: tbl_user.replicated; 054: tbl_article.changed_at and history_checked, tbl_article_version.replaced_kind). They stay out of the
     // dump for the same reason the whole table of 041 does: the oracle is the schema the 39-file chain built, and
     // PostBaselineTests checks these columns on their own.
     private static readonly Dictionary<string, HashSet<string>> PostBaselineColumns = new(StringComparer.Ordinal)
     {
-        ["tbl_user"] = new(StringComparer.Ordinal) { "password_hint", "person_id", "replicated", "account_state" },
+        ["tbl_user"] = new(StringComparer.Ordinal)
+        {
+            "password_hint", "person_id", "replicated", "account_state", "access_mode", "password_set_by", "password_set_at"
+        },
+        ["tbl_role"] = new(StringComparer.Ordinal) { "access_mode" },
         ["tbl_node_identity"] = new(StringComparer.Ordinal)
         {
             "recovery_key_required", "recovery_key_acknowledged_at", "recovery_key_notice_dismissed_at"
@@ -44,12 +48,29 @@ internal static class SchemaDump
             "door_version", "door_public_key", "dek_fp", "owner_user_id", "created_by_user_id", "label"
         },
         ["tbl_agent"] = new(StringComparer.Ordinal) { "door_public_key", "dek_fp", "created_by_user_id" },
+        ["tbl_article"] = new(StringComparer.Ordinal) { "changed_at", "history_checked" },
+        ["tbl_article_version"] = new(StringComparer.Ordinal) { "replaced_kind" },
+        ["tbl_recovery_box_pending_retire"] = new(StringComparer.Ordinal) { "same_door" },
+        // 058: when this node got an attachment row.
+        ["tbl_media"] = new(StringComparer.Ordinal) { "received_at" },
     };
 
-    // Triggers that migrations after the baseline add to tables the baseline already had (046: the owner of a user door).
+    // Triggers that migrations after the baseline add to tables the baseline already had (046: the owner of a user door;
+    // 054: when this node saw an article change).
     private static readonly HashSet<string> PostBaselineTriggers = new(StringComparer.Ordinal)
     {
-        "trg_key_slot_owner_user_insert", "trg_key_slot_owner_user_update"
+        "trg_key_slot_owner_user_insert", "trg_key_slot_owner_user_update", "trg_article_changed_ai", "trg_article_changed_au",
+        // 053: the first allow rule makes a person or a role 'listed'.
+        "trg_access_user_allow", "trg_access_role_allow",
+        // 058: an attachment row gets its arrival time.
+        "trg_media_received"
+    };
+
+    // Indexes that migrations after the baseline add to tables the baseline already had (052: the version columns of an
+    // article; 054: the changed time; 055: event log lookup indexes).
+    private static readonly HashSet<string> PostBaselineIndexes = new(StringComparer.Ordinal)
+    {
+        "idx_article_search_version", "idx_article_changed_at", "idx_article_protected_unchecked", "idx_event_article_seq", "idx_event_type_seq", "idx_event_id_nocase"
     };
 
     private static readonly Regex Blanks = new(@"\s+", RegexOptions.Compiled);
@@ -68,6 +89,7 @@ internal static class SchemaDump
             if (!withLedger && (name == "tbl_migration" || tblName == "tbl_migration")) continue;
             if (PostBaselineTables.Contains(name) || PostBaselineTables.Contains(tblName)) continue; // its indexes and triggers carry its name as tbl_name
             if (type == "trigger" && PostBaselineTriggers.Contains(name)) continue;
+            if (type == "index" && PostBaselineIndexes.Contains(name)) continue;
             if (type == "table")
             {
                 sb.Append("TABLE ").Append(name).Append(" | ").AppendLine(sql is not null && sql.StartsWith("CREATE VIRTUAL", StringComparison.OrdinalIgnoreCase) ? Normalize(sql) : "");
@@ -86,6 +108,7 @@ internal static class SchemaDump
                 foreach (var ix in conn.Query<(string Name, long Unique, string Origin, long Partial)>(
                     $"SELECT name, \"unique\", origin, partial FROM pragma_index_list('{name.Replace("'", "''")}')").OrderBy(i => i.Name, StringComparer.Ordinal))
                 {
+                    if (PostBaselineIndexes.Contains(ix.Name)) continue;
                     // An auto-index (UNIQUE or PRIMARY KEY inside CREATE TABLE) carries a name SQLite made up; its columns say what it is.
                     var label = ix.Name.StartsWith("sqlite_autoindex_", StringComparison.Ordinal) ? "<auto>" : ix.Name;
                     var cols = string.Join(",", conn.Query<(long Seq, long Cid, string? Name, long Desc, string Coll, long Key)>(
@@ -109,7 +132,9 @@ internal static class SchemaDump
         conn.Query<string>(
             @"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts\_%' ESCAPE '\'
                 AND name <> 'tbl_migration' AND name <> 'tbl_blind_invite' AND name <> 'tbl_peer_endpoint' AND name <> 'tbl_peer_channel' AND name <> 'tbl_node_state' AND name <> 'tbl_node_key_history' AND name <> 'tbl_node_key_conflict' AND name <> 'tbl_accounts_home' AND name <> 'tbl_shared_doors_state'
-                AND name <> 'tbl_offboarding' AND name <> 'tbl_offboarding_node' AND name <> 'tbl_removed_person'
+                AND name <> 'tbl_offboarding' AND name <> 'tbl_offboarding_node' AND name <> 'tbl_removed_person' AND name <> 'tbl_search_state'
+                AND name <> 'tbl_folder_acl_path' AND name <> 'tbl_role_folder_acl_path' AND name <> 'tbl_removal_check'
+                AND name <> 'tbl_recovery_box_covered' AND name <> 'tbl_sync_covered_event' AND name <> 'tbl_media_waiting_link'
                 AND (sql IS NULL OR sql NOT LIKE 'CREATE VIRTUAL%') ORDER BY name").ToList();
 
     /// <summary>Per table: the row count and a digest of every row (a row is its values, a blob as hex; rows sorted as text).</summary>

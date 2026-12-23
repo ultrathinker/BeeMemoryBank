@@ -1,0 +1,48 @@
+@page
+@model BeeMemoryBank.Web.Pages.Admin.ServerCheckModel
+
+@section About {
+    <p>Before a superadmin's removal changes the master key, every shared server is looked through by an administrator. This is that server's list.</p>
+    <details class="admin-more">
+        <summary>More details</summary>
+        <p>
+            Look through it and undo what should not be here. Then sign in on the accounts node, open <strong>Admin &gt; People being removed</strong>, open the removal there,
+            type this server's fingerprint and press <strong>This server is clean</strong>. The fingerprint has to be read here: what a server says about itself
+            could come from a stolen copy of its identity key.
+        </p>
+    </details>
+}
+
+@if (Model.Report is { } report)
+{
+    <div class="card mt-md" id="fingerprint">
+        <h3 style="margin-top:0;">Identity fingerprint of this server</h3>
+        <p><code style="word-break:break-all;">@report.Fingerprint</code></p>
+    </div>
+    @foreach (var part in report.Sections)
+    {
+        <div class="card mt-md" id="@part.Key">
+            <h3 style="margin-top:0;">@part.Title</h3>
+            @if (part.Items.Count == 0)
+            {
+                <p class="text-muted text-sm">@part.Empty</p>
+            }
+            else
+            {
+                <ul>
+                    @foreach (var item in part.Items)
+                    {
+                        <li style="margin-bottom:8px;">
+                            <strong>@item.Label</strong>
+                            @if (item.Attention)
+                            {
+                                <sl-badge variant="warning" pill>look</sl-badge>
+                            }
+                            <div class="text-muted text-sm">@item.Note</div>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+}

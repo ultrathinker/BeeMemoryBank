@@ -68,24 +68,26 @@ public partial class EventApplier
         }
     }
 
-    private async Task ApplyMediaLinkAsync(SyncEvent evt)
+    private async Task ApplyMediaLinkAsync(SyncEvent evt, bool sentByASuperadmin)
     {
         var p = Deserialize<MediaLinkEventPayload>(evt.Payload);
+        var link = new WaitingLinks.Link(p.MediaId, p.ArticleId, evt.LamportTs, evt.NodeId, sentByASuperadmin);
         var existing = await mediaRepo.GetByIdAsync(p.MediaId, includeDeleted: true);
-        if (existing == null) return;
-        if (existing.ArticleId != null) return;
-        // Symmetric with ArticleService.LinkOrphanMediaAsync: never attach media to a protected
-        // article, even via a peer's media_link event. Media is master-DEK-wrapped, not passphrase-
-        // wrapped, so linking it to a second-layer-protected article would expose it without the
-        // passphrase. A peer that links anyway (bug or malice) must not undermine that guarantee here.
-        var article = await articleRepo.GetByIdAsync(p.ArticleId, includeDeleted: true);
-        if (article is { Protected: true }) return;
-        if (!ConflictResolver.IncomingWins(
-                RowVersion.Of(existing.LamportTs, existing.SourceNodeId),
-                new RowVersion(evt.LamportTs, evt.NodeId)))
-            return;
-        await mediaRepo.LinkOrphansToArticleAsync(new[] { p.MediaId }, p.ArticleId, evt.LamportTs, evt.NodeId);
+        // The link overtook its attachment (a page of a log, a held row, the order of an older node): it is kept and made when
+        // the attachment arrives. Nothing waits for it, so nothing behind it is held back.
+        if (existing == null)
+        {
+            if (await WaitingLinks.NoteUnlessHereAsync(connFactory, link)) return;
+            // Another apply wrote the attachment since it was looked for.
+            existing = await mediaRepo.GetByIdAsync(p.MediaId, includeDeleted: true);
+            if (existing == null) return;
+        }
+        await WaitingLinks.LinkAsync(connFactory, mediaRepo, articleRepo, logger, existing, link);
     }
+
+    /// <summary>Makes the links that came before this attachment did.</summary>
+    private Task MakeWaitingLinksAsync(Guid mediaId) =>
+        WaitingLinks.MakeAsync(connFactory, mediaRepo, articleRepo, logger, mediaId);
 
     private static T Deserialize<T>(string json) =>
         JsonSerializer.Deserialize<T>(json)

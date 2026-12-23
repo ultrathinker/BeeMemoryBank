@@ -23,32 +23,49 @@ public sealed class DreamScheduler(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Let startup (chat.db schema, node init, first unlock) settle first, as the chat backfill does.
-        await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
-
+        var outerFailures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
-            // chat.db and the vault are not opened while a sealed node is closed (docs/design/step-b-spec.md 5.5).
-            await scopeFactory.WaitUsableAsync(stoppingToken);
-
             try
             {
-                await StepAsync(stoppingToken);
-            }
-            catch (VaultSealedException)
-            {
-                logger.LogDebug("A Dream scheduler step stopped: the database was closed");
-            }
-            catch (SessionLockedException)
-            {
-                logger.LogDebug("A Dream scheduler step stopped: the vault was locked");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogError(ex, "Error in a Dream scheduler step");
-            }
+            // Let startup (chat.db schema, node init, first unlock) settle first, as the chat backfill does.
+            await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
 
-            await Task.Delay(_options.Thresholds.SchedulerStep, stoppingToken);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                // chat.db and the vault are not opened while a sealed node is closed (docs/design/step-b-spec.md 5.5).
+                await scopeFactory.WaitUsableAsync(stoppingToken);
+
+                try
+                {
+                    await StepAsync(stoppingToken);
+                }
+                catch (VaultSealedException)
+                {
+                    logger.LogDebug("A Dream scheduler step stopped: the database was closed");
+                }
+                catch (SessionLockedException)
+                {
+                    logger.LogDebug("A Dream scheduler step stopped: the vault was locked");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Error in a Dream scheduler step");
+                }
+
+                outerFailures = 0;
+                await Task.Delay(_options.Thresholds.SchedulerStep, stoppingToken);
+            }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (!await BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(DreamScheduler), ex, ++outerFailures, stoppingToken))
+                    break;
+            }
         }
     }
 

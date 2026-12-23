@@ -12,6 +12,31 @@ public class BlobRepository(DbConnectionFactory factory) : BaseRepository(factor
     // ones; Dapper expands an IN (@hashes) list into one parameter per element. 500 keeps every
     // query far under either limit and the SQL text small enough not to matter.
     private const int InListChunk = 500;
+    private const int CandidateScanChunk = 2000;
+
+    /// <summary>
+    /// Every column (outside <c>tbl_event</c>'s JSON payload) that holds a <c>tbl_blob.hash</c>
+    /// reference. Both phase 1 (pre-lock read snapshot) and phase 2 (re-check inside
+    /// <c>BEGIN IMMEDIATE</c>) read from this same list so a new referencing table — for example a
+    /// future migration storing replaced article versions — cannot be added to one phase and
+    /// forgotten in the other. Keep this list and the schema guard test in
+    /// <c>BlobSweepRaceTests</c> updated together whenever a table begins referencing <c>tbl_blob</c>
+    /// (and update <c>RowResealStep.ReferencedBlobs</c> in <c>BeeMemoryBank.Rekey</c> as well, except
+    /// for <c>tbl_baseline_blob</c> which offline re-key clears).
+    /// </summary>
+    internal static readonly (string Table, string Column)[] ReferencedColumns =
+    [
+        ("tbl_article_body", "ciphertext_hash"),
+        ("tbl_article_version", "ciphertext_hash"),
+        ("tbl_media", "ciphertext_sha256"),
+        ("tbl_baseline_blob", "hash"),
+    ];
+
+    /// <summary>
+    /// Test seam: invoked after the pre-lock reference/candidate scan completes and immediately
+    /// before <see cref="SweepUnreferencedAsync"/> acquires the write lock (<c>BEGIN IMMEDIATE</c>).
+    /// </summary>
+    internal Action? BeforeWriteLock { get; set; }
 
     public async Task<string> StoreAsync(byte[] data, System.Data.IDbTransaction? transaction = null)
     {
@@ -121,13 +146,14 @@ public class BlobRepository(DbConnectionFactory factory) : BaseRepository(factor
 
     public async Task<int> SweepUnreferencedAsync(DateTime createdBefore)
     {
+        var cutoff = createdBefore.ToUniversalTime().ToString("o");
         using var conn = OpenConnection();
-        // BEGIN IMMEDIATE takes the write lock up front, so the reference scan and the delete see
-        // one consistent state: with a deferred transaction, a writer committing a new reference
-        // between the two would surface as SQLITE_BUSY_SNAPSHOT at best. The created_at cutoff
-        // is the other half of the safety argument — a row younger than the grace period may be
-        // referenced by a transaction that has not committed yet (or by an event that a peer has
-        // shipped the blob for but not yet pushed), and is never a candidate.
+
+        // Phase 1 (outside the write lock): take a read snapshot of all live references and page
+        // through old candidate blobs without blocking concurrent writers. tbl_event is an
+        // append-only log keyed by INTEGER PRIMARY KEY AUTOINCREMENT, so capturing highWaterSeq
+        // in the same read transaction lets phase 2 re-check only events added afterwards
+        // (sequence_num > highWaterSeq) instead of re-scanning the entire log under the write lock.
         //
         // References counted: current bodies, version history, live media rows (a media
         // row points at its ciphertext blob by hash, and unlike an event that reference is not
@@ -141,21 +167,116 @@ public class BlobRepository(DbConnectionFactory factory) : BaseRepository(factor
         // (its payload has no ciphertext_sha256), and a blind host's current baseline names the blobs it needs in
         // tbl_baseline_blob. Both keep their blobs, on every host: on a blind host the content-table references are
         // empty after the first adoption, so these two are what holds its blobs.
+        long highWaterSeq;
+        var candidates = new List<string>();
+        await conn.ExecuteAsync("BEGIN DEFERRED;");
+        try
+        {
+            highWaterSeq = await conn.ExecuteScalarAsync<long>(
+                "SELECT COALESCE(MAX(sequence_num), 0) FROM tbl_event");
+
+            var referenced = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (table, column) in ReferencedColumns)
+            {
+                referenced.UnionWith(await conn.QueryAsync<string>(
+                    $"SELECT [{column}] FROM [{table}] WHERE [{column}] IS NOT NULL"));
+            }
+            referenced.UnionWith(await conn.QueryAsync<string>(
+                @"SELECT json_extract(payload, '$.ciphertext_sha256') FROM tbl_event
+                  WHERE sequence_num <= @highWaterSeq
+                    AND json_extract(payload, '$.ciphertext_sha256') IS NOT NULL",
+                new { highWaterSeq }));
+            referenced.UnionWith(await conn.QueryAsync<string>(
+                @"SELECT b.value FROM tbl_event e, json_each(e.payload, '$.b') b
+                  WHERE e.sequence_num <= @highWaterSeq
+                    AND e.event_type = 'sealed' AND json_valid(e.payload) AND b.value IS NOT NULL",
+                new { highWaterSeq }));
+
+            // Page through candidate blobs older than the grace cutoff so very large orphan sets
+            // never pull everything at once or hit bound-parameter limits.
+            string? lastHash = null;
+            while (true)
+            {
+                var page = (await conn.QueryAsync<string>(
+                    lastHash is null
+                        ? "SELECT hash FROM tbl_blob WHERE created_at < @cutoff ORDER BY hash LIMIT @limit"
+                        : "SELECT hash FROM tbl_blob WHERE created_at < @cutoff AND hash > @lastHash ORDER BY hash LIMIT @limit",
+                    new { cutoff, lastHash, limit = CandidateScanChunk })).ToList();
+                if (page.Count == 0) break;
+                foreach (var h in page)
+                {
+                    if (!referenced.Contains(h))
+                        candidates.Add(h);
+                }
+                lastHash = page[^1];
+                if (page.Count < CandidateScanChunk) break;
+            }
+
+            await conn.ExecuteAsync("COMMIT");
+            referenced.Clear();
+        }
+        catch
+        {
+            try { await conn.ExecuteAsync("ROLLBACK"); } catch { /* connection may already be out of the transaction */ }
+            throw;
+        }
+
+        if (candidates.Count == 0)
+            return 0;
+
+        BeforeWriteLock?.Invoke();
+
+        // Phase 2 (under BEGIN IMMEDIATE): re-verify only the candidate blobs against live
+        // references — including any events appended after highWaterSeq (for example by a
+        // concurrent snapshot import that writes old-dated blobs with new references) and any
+        // concurrent created_at refresh from StoreOnAsync. Deletes run in InListChunk batches so
+        // >50,000 orphans never exceed SQLite's bound-parameter ceiling.
         await conn.ExecuteAsync("BEGIN IMMEDIATE");
         try
         {
-            var swept = await conn.ExecuteAsync(
-                @"DELETE FROM tbl_blob
-                  WHERE created_at < @cutoff
-                    AND hash NOT IN (SELECT ciphertext_hash FROM tbl_article_body    WHERE ciphertext_hash IS NOT NULL)
-                    AND hash NOT IN (SELECT ciphertext_hash FROM tbl_article_version WHERE ciphertext_hash IS NOT NULL)
-                    AND hash NOT IN (SELECT ciphertext_sha256 FROM tbl_media          WHERE ciphertext_sha256 IS NOT NULL)
-                    AND hash NOT IN (SELECT json_extract(payload, '$.ciphertext_sha256') FROM tbl_event
-                                     WHERE json_extract(payload, '$.ciphertext_sha256') IS NOT NULL)
-                    AND hash NOT IN (SELECT b.value FROM tbl_event e, json_each(e.payload, '$.b') b
-                                     WHERE e.event_type = 'sealed' AND json_valid(e.payload))
-                    AND hash NOT IN (SELECT hash FROM tbl_baseline_blob)",
-                new { cutoff = createdBefore.ToUniversalTime().ToString("o") });
+            await conn.ExecuteScalarAsync<long?>(SqliteTransactions.ReadSchemaSql);   // see SqliteTransactions
+            var lateRefs = new HashSet<string>(StringComparer.Ordinal);
+            lateRefs.UnionWith(await conn.QueryAsync<string>(
+                @"SELECT json_extract(payload, '$.ciphertext_sha256') FROM tbl_event
+                  WHERE sequence_num > @highWaterSeq
+                    AND json_extract(payload, '$.ciphertext_sha256') IS NOT NULL",
+                new { highWaterSeq }));
+            lateRefs.UnionWith(await conn.QueryAsync<string>(
+                @"SELECT b.value FROM tbl_event e, json_each(e.payload, '$.b') b
+                  WHERE e.sequence_num > @highWaterSeq
+                    AND e.event_type = 'sealed' AND json_valid(e.payload) AND b.value IS NOT NULL",
+                new { highWaterSeq }));
+            // Any table without a dedicated hash index is scanned once into lateRefs; indexed
+            // tables are checked per candidate inside DELETE via NOT EXISTS. Both read from
+            // ReferencedColumns so adding a new blob-referencing table updates phase 1 and phase 2 together.
+            var indexedChecks = new List<string>();
+            foreach (var (table, column) in ReferencedColumns)
+            {
+                if (table == "tbl_media")
+                {
+                    lateRefs.UnionWith(await conn.QueryAsync<string>(
+                        $"SELECT [{column}] FROM [{table}] WHERE [{column}] IS NOT NULL"));
+                }
+                else
+                {
+                    indexedChecks.Add(
+                        $"AND NOT EXISTS (SELECT 1 FROM [{table}] WHERE [{column}] = tbl_blob.hash)");
+                }
+            }
+
+            var remaining = lateRefs.Count == 0
+                ? candidates
+                : candidates.Where(h => !lateRefs.Contains(h)).ToList();
+
+            var deleteSql =
+                "DELETE FROM tbl_blob WHERE hash IN @chunk AND created_at < @cutoff\n"
+                + string.Join("\n", indexedChecks);
+            var swept = 0;
+            foreach (var chunk in remaining.Chunk(InListChunk))
+            {
+                swept += await conn.ExecuteAsync(deleteSql, new { chunk, cutoff });
+            }
+
             await conn.ExecuteAsync("COMMIT");
             return swept;
         }

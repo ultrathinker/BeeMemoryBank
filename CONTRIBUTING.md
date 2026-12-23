@@ -19,14 +19,20 @@ dotnet build BeeMemoryBank.slnx
 
 ### Run Tests
 
-> **Prerequisite:** the ONNX embedding model is gitignored (~113 MB) and must be present for the
+> **Prerequisite:** the ONNX embedding model is gitignored and must be present for the
 > test suite to run — startup constructs the embedding generator. Download it into
 > `libs/BeeMemoryBank.Embeddings/Models/model.onnx` (the CI workflow `build.yml` does this
-> automatically before testing). Without it, a fresh-clone `dotnet test` fails on the embedding path.
+> automatically before testing). Without it, a fresh-clone test run fails on the embedding path.
+
+Run the classes you touched (the tool builds once, compares the tests found with the tests executed, and refuses the
+large `BeeMemoryBank.Integration.Tests` project without a class):
 
 ```bash
-dotnet test
+python tools/test-run/run_tests.py BeeMemoryBank.Core.Tests
+python tools/test-run/run_tests.py BeeMemoryBank.Integration.Tests --class SomeTests
 ```
+
+How the whole suite is run, the settings and the rules for flaky tests: `docs/dev/TESTING.md`.
 
 ### Mobile UI Tests (Maestro)
 
@@ -103,7 +109,7 @@ The project uses these conventions (enforced via `Directory.Build.props` and `.e
 - Models live in `libs/BeeMemoryBank.Core/Models/`
 - API endpoints are minimal APIs (`MapGroup`/`MapGet`/`MapPost`) in `server/BeeMemoryBank.Api/Endpoints/`
 - Request/Response records in `server/BeeMemoryBank.Api/Models/Requests.cs` and `Responses.cs`
-- Migrations are embedded SQL files in `libs/BeeMemoryBank.Storage/Migrations/NNN_name.sql`: `040_baseline.sql` (the whole schema, generated, never edited: see `AGENTS.md`) `041_blind_invite.sql` (the invitations to a blind copy, 2.7) and `042_blind_invite_server.sql` (the kind of an invitation and a server node's pair code, 2.7), so a new migration is `043_name.sql`; the squash tests keep the migrations after the baseline out of their comparisons with the old chain (`SchemaDump`), and `PostBaselineTests` checks them
+- Migrations are embedded SQL files in `libs/BeeMemoryBank.Storage/Migrations/NNN_name.sql`; `040_baseline.sql` is the whole schema (generated, never edited). Numbering, the golden file, the lists to update and the squash tests: `docs/dev/MIGRATIONS.md`
 - UI uses [Shoelace 2](https://shoelace.style/) web components
 - Every script and stylesheet a Razor page names carries `asp-append-version="true"`: the address becomes `file.js?v=<hash of the content>`, so a changed file is a new address and a browser cannot keep the copy of an older version (there is no version number to raise by hand). The Web host sends `Cache-Control: public, max-age=31536000, immutable` for `?v=` addresses and `no-cache` (revalidate, a 304 when unchanged) for any other script or style, such as a file a script loads itself. `StaticAssetCachingTests` fails for a page tag without it
 - All code, comments, and UI text must be in English
@@ -113,7 +119,8 @@ The project uses these conventions (enforced via `Directory.Build.props` and `.e
 1. **Fork** the repository
 2. Create a **feature branch** from `main` (`git checkout -b feature/my-feature`)
 3. Make your changes and add tests where applicable
-4. Ensure all tests pass (`dotnet test`)
+4. Ensure the tests of the areas you touched pass (`tools/test-run`, see `docs/dev/TESTING.md`) and run the quick
+   checks before a PR: `python tools/prepr/prepr_check.py --linux none`
 5. Ensure the solution builds without errors (`dotnet build BeeMemoryBank.slnx`)
 6. Open a **Pull Request** against `main`
 7. Address review feedback

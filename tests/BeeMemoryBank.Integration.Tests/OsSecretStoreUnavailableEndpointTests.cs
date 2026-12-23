@@ -71,7 +71,7 @@ public class OsSecretStoreUnavailableEndpointTests : IAsyncLifetime
         _adminUserId = (await scope.ServiceProvider.GetRequiredService<IUserRepository>().GetByUsernameAsync("admin"))!.Id;
 
         using var admin = Admin();
-        (await admin.PostAsync("/api/keys/auto-unlock/enable", null)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync("/api/keys/auto-unlock/enable", new { password = Password })).EnsureSuccessStatusCode();
     }
 
     public Task DisposeAsync()

@@ -1,6 +1,7 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.Sync;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.FullIos.Services;
@@ -74,13 +75,22 @@ public sealed class SecurityOps(IServiceProvider services)
         return events.Select(e => new EventView(e.EventType, e.CreatedAt)).ToList();
     }
 
-    /// <summary>Removes a device: log the revoke first, then stamp the whitelist row with that version (a stale add must lose).</summary>
-    public async Task RevokePeerAsync(Guid nodeId)
+    /// <summary>
+    /// Removes a device: log the revoke first, then stamp the whitelist row with that version (a stale add must lose). True when
+    /// it was removed on this phone only, because the others would refuse this phone's revoke.
+    /// </summary>
+    public async Task<bool> RevokePeerAsync(Guid nodeId)
     {
         using var scope = services.CreateScope();
         var sp = scope.ServiceProvider;
-        var version = await sp.GetRequiredService<IEventLogger>().LogWhitelistRevokeAsync(nodeId);
-        await sp.GetRequiredService<IWhitelistRepository>().RevokeAsync(nodeId, version);
+        var whitelist = sp.GetRequiredService<IWhitelistRepository>();
+        if (await OwnAdminRights.RefusingPeerAsync(sp.GetRequiredService<IDbConnectionFactory>()) is not null)
+        {
+            await OwnAdminRights.RevokeHereAsync(whitelist, nodeId);
+            return true;
+        }
+        await whitelist.RevokeAsync(nodeId, await sp.GetRequiredService<IEventLogger>().LogWhitelistRevokeAsync(nodeId));
+        return false;
     }
 
     /// <summary>

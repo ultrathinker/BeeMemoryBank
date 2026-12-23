@@ -257,6 +257,7 @@ public class NodeSetupService
                 PasswordHash = UserService.HashPassword(password),
                 PasswordHint = passwordHint == null ? null : PasswordHintPolicy.NormalizeAndValidate(passwordHint, password, name),
                 Role = UserRoles.Superadmin,
+                AccessMode = AccessModes.Listed,
                 KeySlotId = localSlotId,
                 IsActive = true,
                 CreatedAt = now

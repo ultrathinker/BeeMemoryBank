@@ -43,7 +43,7 @@ public class UserServiceTests : TestFixture
     }
 
     private async Task<User> CreateRegularUserAsync(string username = "bob", string password = "BobPass1")
-        => await Users.CreateUserAsync(username, username, password, UserRoles.User);
+        => await Users.CreateUserAsync(username, username, password, UserRoles.User, accessMode: AccessModes.All);
 
     /// <summary>
     /// Creates an agent owned by <paramref name="ownerId"/> with a real wrapped DEK, the same
@@ -685,6 +685,19 @@ public class UserServiceTests : TestFixture
         missingUser.Should().BeGreaterThan(wrongPassword / 10,
             "a missing account must not answer an order of magnitude faster than a wrong password — " +
             "that difference is what makes usernames enumerable from outside");
+    }
+
+    [Fact]
+    public void WarmUpDummyPasswordHash_PreparesHash_SoBurnCostsOneDerivation()
+    {
+        UserService.WarmUpDummyPasswordHash();
+        UserService.IsDummyPasswordHashReady.Should().BeTrue();
+
+        using var count = KeyDerivation.BeginScopedCountForTests();
+        UserService.BurnPasswordVerification("wrongPassword1");
+
+        count.Count.Should().Be(1,
+            "once warmed up, checking a missing user must pay one Argon2id derivation, not two");
     }
 
     private static async Task<double> MeasureAsync(Func<Task<User?>> action)

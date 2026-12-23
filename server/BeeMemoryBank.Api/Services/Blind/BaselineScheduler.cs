@@ -91,34 +91,51 @@ public sealed class BaselineScheduler(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var outerFailures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                // An encrypted node whose database is closed has no baseline to make or to judge: wait until a door opens it (spec 5.5).
-                await VaultGateWait.WaitUsableAsync(gate, stoppingToken);
-                await TickAsync(stoppingToken);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    // An encrypted node whose database is closed has no baseline to make or to judge: wait until a door opens it (spec 5.5).
+                    await VaultGateWait.WaitUsableAsync(gate, stoppingToken);
+                    await TickAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (VaultSealedException)
+                {
+                    logger.LogDebug("Baseline scheduler: the database closed during the tick; waiting for the next unlock");
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning("Baseline scheduler tick failed: {Reason}", ex.Message);
+                }
+
+                outerFailures = 0;
+                // Sleep until the next tick, or until a request wakes the loop.
+                using var sleep = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                var woken = _wake.WaitAsync(sleep.Token);
+                var tick = Task.Delay(TickInterval, _time, sleep.Token);
+                await Task.WhenAny(woken, tick);
+                sleep.Cancel();
+                await Task.WhenAll(woken, tick).ContinueWith(_ => { }, TaskScheduler.Default);
+            }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                return;
-            }
-            catch (VaultSealedException)
-            {
-                logger.LogDebug("Baseline scheduler: the database closed during the tick; waiting for the next unlock");
+                break;
             }
             catch (Exception ex)
             {
-                logger.LogWarning("Baseline scheduler tick failed: {Reason}", ex.Message);
+                if (!await BeeMemoryBank.Core.Services.BackgroundLoopGuard.DelayAfterFaultAsync(logger, nameof(BaselineScheduler), ex, ++outerFailures, stoppingToken))
+                    break;
             }
-
-            // Sleep until the next tick, or until a request wakes the loop.
-            using var sleep = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            var woken = _wake.WaitAsync(sleep.Token);
-            var tick = Task.Delay(TickInterval, _time, sleep.Token);
-            await Task.WhenAny(woken, tick);
-            sleep.Cancel();
-            await Task.WhenAll(woken, tick).ContinueWith(_ => { }, TaskScheduler.Default);
         }
     }
 

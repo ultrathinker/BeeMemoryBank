@@ -70,7 +70,7 @@ public sealed class DekBridgeService(
         try
         {
             using var conn = db.CreateConnection();
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             var doors = await V1DoorsAsync(conn, tx);
             var keeps = await conn.ExecuteScalarAsync<long>(
                 @"SELECT COUNT(*) FROM tbl_key_slot s JOIN tbl_user u ON u.key_slot_id = s.slot_id

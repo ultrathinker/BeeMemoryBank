@@ -57,7 +57,8 @@ public class OsAutoUnlockService(
     SessionService session,
     string dataPath,
     IUserSecretStore? secretStore = null,
-    Microsoft.Extensions.Logging.ILogger<OsAutoUnlockService>? logger = null) : IUnlockedDoorUpgrade
+    Microsoft.Extensions.Logging.ILogger<OsAutoUnlockService>? logger = null,
+    IDbConnectionFactory? vault = null) : IUnlockedDoorUpgrade
 {
     private readonly IUserSecretStore _secretStore = secretStore ?? UserSecretStores.CreateDefault(dataPath);
     private readonly SemaphoreSlim _mutationLock = new(1, 1);
@@ -140,8 +141,13 @@ public class OsAutoUnlockService(
         await _mutationLock.WaitAsync();
         var masterDek = Array.Empty<byte>();
         var secret = Array.Empty<byte>();
+        IDisposable? keyOperation = null;
         try
         {
+            // Not while the vault's key is being replaced: the new door would be sealed to the key that is leaving.
+            if (vault is not null)
+                keyOperation = KeyOperationLock.TryEnter(vault.DatabaseId, "switching on OS auto-unlock")
+                    ?? throw new InvalidOperationException(KeyOperationLock.Busy(vault.DatabaseId, "OS auto-unlock"));
             masterDek = session.GetMasterDek(); // throws if locked
             secret = SecureRandom.GetBytes(32);
 
@@ -186,6 +192,7 @@ public class OsAutoUnlockService(
         {
             Array.Clear(masterDek);
             Array.Clear(secret);
+            keyOperation?.Dispose();
             _mutationLock.Release();
         }
     }

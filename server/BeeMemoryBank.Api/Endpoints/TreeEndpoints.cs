@@ -138,6 +138,9 @@ public static class TreeEndpoints
 
             if (string.IsNullOrWhiteSpace(q))
                 return Results.Ok(Array.Empty<object>());
+            if (q.Length > SearchService.MaxQueryLength)
+                return Results.BadRequest(new ErrorResponse(
+                    $"Search query is too long ({q.Length} characters, max {SearchService.MaxQueryLength})."));
 
             limit = Math.Clamp(limit, 1, 100);
             var folders = await folderRepo.SearchAsync(q);

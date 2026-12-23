@@ -4,6 +4,7 @@ using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync;
+using BeeMemoryBank.Vault.Upgrade;
 
 namespace BeeMemoryBank.Api.Startup;
 
@@ -14,12 +15,17 @@ namespace BeeMemoryBank.Api.Startup;
 /// </summary>
 internal static class ApiStartWork
 {
-    /// <summary>Vault migrations, then the repair of stored events (open step 100).</summary>
+    /// <summary>
+    /// Vault migrations, then the repair of stored events (open step 100). On a full node a newer version first copies the database it is about
+    /// to migrate (<see cref="PreUpdateCopy"/>).
+    /// </summary>
     public static async Task RunMigrationsAsync(IServiceProvider services)
     {
         using (var scope = services.CreateScope())
         {
             var migrator = scope.ServiceProvider.GetRequiredService<MigrationRunner>();
+            if (!services.GetRequiredService<INodeRole>().IsBlind)
+                await services.GetRequiredService<PreUpdateCopy>().RunAsync(scope.ServiceProvider.GetRequiredService<DbConnectionFactory>(), migrator);
             await migrator.RunMigrationsAsync();
         }
         await StoredEventRepair.RunAsync(services.GetRequiredService<IServiceScopeFactory>(), services.GetRequiredService<ILogger<Program>>());
@@ -43,6 +49,14 @@ internal static class ApiStartWork
         using var scope = services.CreateScope();
         var chatInitializer = scope.ServiceProvider.GetRequiredService<ChatDbInitializer>();
         await chatInitializer.InitializeAsync();
+
+        // A restore whose follow-up did not finish (or one run by the command line) is followed through first; only then may rows of an older
+        // version be given the person their account id names.
+        var dataPath = services.GetRequiredService<SnapshotService>().DataPath;
+        var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+        var nodeId = (await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync())?.NodeId;
+        if (await DatabaseReplaced.RunHooksAsync(dataPath, nodeId, scope.ServiceProvider.GetServices<IDatabaseReplacedHook>(), logger))
+            await scope.ServiceProvider.GetRequiredService<ChatOwnership>().BindAsync();
     }
 
     /// <summary>
@@ -100,16 +114,24 @@ internal static class ApiStartWork
                 row.EventId, row.State);
         }
 
+        if (services.GetService<RestoreInitiatorService>() is { } restoreInitiator)
+        {
+            await restoreInitiator.RestorePendingDecisionAsync();
+            await restoreInitiator.FailWaitingOwnRestoresAsync();
+        }
+
         // Standalone restore writes a `<dbpath>.standalone-staging` file as part of its atomic-swap
         // sequence. If the process died between the staging-file commit and the File.Move, the live
         // DB is intact (good) but the staging file is leftover. It contains the snapshot originator's
         // identity, so leaving it on disk is mildly sensitive — clean up.
         var stagingPath = Path.Combine(dataPath, "beememorybank.db.standalone-staging");
-        if (File.Exists(stagingPath))
+        if (BeeMemoryBank.Core.IO.SnapshotStaging.IsThere(stagingPath))
         {
-            try { File.Delete(stagingPath); }
-            catch (Exception ex) { startupLogger.LogWarning(ex, "Failed to delete leftover standalone-staging file"); }
-            startupLogger.LogWarning("Removed leftover standalone restore staging file from a previous interrupted restore.");
+            // With SQLite's files beside it: the copy was migrated in place.
+            if (BeeMemoryBank.Core.IO.SnapshotStaging.TryCleanupFile(stagingPath))
+                startupLogger.LogWarning("Removed leftover standalone restore staging file from a previous interrupted restore.");
+            else
+                startupLogger.LogWarning("Failed to delete leftover standalone-staging file");
         }
 
         // Crash-recovery sweep for DEK rotation: any tbl_dek_rotation_state row stuck in
@@ -131,7 +153,7 @@ internal static class ApiStartWork
         var stuckDek = await dekStateRepo.GetByStateAsync(DekRotationState.Committing);
         foreach (var row in stuckDek)
         {
-            var commit = await eventLogRepo.GetByIdAsync(row.EventId);
+            var commit = Guid.TryParse(row.EventId, out var commitId) ? await eventLogRepo.GetByIdAsync(commitId) : null;
             var isLocallyOriginated = commit != null
                 && commit.NodeId.ToString().Equals(localNodeIdStr, StringComparison.OrdinalIgnoreCase);
             if (!isLocallyOriginated)

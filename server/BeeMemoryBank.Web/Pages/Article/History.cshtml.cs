@@ -25,6 +25,17 @@ public class HistoryModel(ApiClient api) : PageModel
         return Page();
     }
 
+    /// <summary>What the history says about a text an edit from another device took the place of; null for a local edit.</summary>
+    public static (string Text, string Variant)? ReplacedBadge(string? replacedKind) => replacedKind switch
+    {
+        "replaced" => ("Replaced by an edit from another device", "neutral"),
+        "conflict" => ("Conflict: replaced by an edit made in parallel", "warning"),
+        "conflict-not-shown" => ("Conflict: a parallel edit that did not win", "warning"),
+        "unknown" => ("Replaced by an edit from another device (parallel or not, unknown)", "neutral"),
+        "unknown-not-shown" => ("An edit from another device that did not win", "neutral"),
+        _ => null
+    };
+
     public static string GetEventVariant(string eventType) => eventType switch
     {
         "article_created" => "success",

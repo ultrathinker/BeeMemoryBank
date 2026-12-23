@@ -74,7 +74,8 @@ public class McpContinueOwnershipTests : IAsyncLifetime
             username = "s6_restricted",
             displayName = "S6 Restricted",
             password = "s6RestrictedPassword",
-            role = "user"
+            role = "user",
+            accessMode = "all"
         });
         restrictedUser.EnsureSuccessStatusCode();
         var restrictedUserId = (await restrictedUser.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();

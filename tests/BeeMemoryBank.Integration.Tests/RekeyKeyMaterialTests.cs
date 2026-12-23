@@ -52,11 +52,14 @@ public sealed class RekeyKeyMaterialTests : IAsyncLifetime
 
     private async Task BuildVaultAsync(Func<SqliteConnection, Task> alter)
     {
-        using var factory = new BmbWebApplicationFactory();
-        await factory.InitializeNodeAsync("Owner", Password);
-        var session = factory.Services.GetRequiredService<SessionService>();
-        (await session.UnlockAsync(Password)).Should().BeTrue();
-        using var client = factory.CreateClient();
+        var src = Path.Combine(_root, "src-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(src);
+        using (var factory = new BmbWebApplicationFactory(src) { KeepData = true })
+        {
+            await factory.InitializeNodeAsync("Owner", Password);
+            var session = factory.Services.GetRequiredService<SessionService>();
+            (await session.UnlockAsync(Password)).Should().BeTrue();
+            using var client = factory.CreateClient();
         int adminId;
         using (var scope = factory.Services.CreateScope())
         {
@@ -112,41 +115,43 @@ public sealed class RekeyKeyMaterialTests : IAsyncLifetime
         session.IsUnlocked.Should().BeTrue("before the re-key the agent key unlocks the vault by itself");
 
         var dek = session.GetMasterDek();
-        using (var conn = factory.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
-        {
-            // The OS auto-unlock slot, a retired master key with its chain, a recovery box, and what the event log
-            // positions: quarantine and a pull position. One row carries a Lamport timestamp above the whole log.
-            var (osWrapped, osIv) = MasterKeyManager.WrapMasterDek(dek, RandomNumberGenerator.GetBytes(32));
-            await conn.ExecuteAsync(
-                "INSERT INTO tbl_key_slot (slot_type, encrypted_master_dek, iv, created_at) VALUES ('os_auto_unlock', @osWrapped, @osIv, @now)",
-                new { osWrapped, osIv, now = DateTime.UtcNow.ToString("o") });
-            var retiredName = IRetiredMasterDekStore.KeyNamePrefix + Guid.NewGuid();
-            var (rw, riv) = NodeDataKeyEnvelope.Wrap(retiredName, RandomNumberGenerator.GetBytes(32), dek);
-            await conn.ExecuteAsync("INSERT INTO tbl_node_data_key (key_name, wrapped_key, iv, created_at) VALUES (@retiredName, @rw, @riv, @now)",
-                new { retiredName, rw, riv, now = DateTime.UtcNow.ToString("o") });
-            await conn.ExecuteAsync(
-                @"INSERT INTO tbl_dek_rotation_state (event_id, state, rotation_ts, created_at, updated_at, chain_encrypted_new_dek, chain_iv)
-                  VALUES (@id, 'Applied', @now, @now, @now, 'chain', 'iv')", new { id = Guid.NewGuid().ToString(), now = DateTime.UtcNow.ToString("o") });
-            await conn.ExecuteAsync(
-                @"INSERT INTO tbl_recovery_box (box_id, kind, author_node_id, dek_fingerprint, kdf_preset, salt, wrapped, iv, created_at, status)
-                  VALUES (@b, 'strong', @n, @fp, 's512t6', @salt, @w, @iv, @now, 'A')",
-                new
-                {
-                    b = Guid.NewGuid().ToString(), n = _nodeId.ToString(), fp = DekFingerprint.Of(dek), salt = new byte[32],
-                    w = RandomNumberGenerator.GetBytes(49), iv = new byte[12], now = DateTime.UtcNow.ToString("o")
-                });
-            await conn.ExecuteAsync(
-                @"INSERT INTO tbl_sync_quarantine (event_id, event_type, origin_node_id, failure_count, first_failed_at_utc, last_failed_at_utc, last_error)
-                  VALUES (@e, 'article_create', @n, 1, @now, @now, 'planted')", new { e = Guid.NewGuid().ToString(), n = _fullPeer.ToString(), now = DateTime.UtcNow });
-            await conn.ExecuteAsync("INSERT INTO tbl_sync_position (remote_node_id, last_sequence_num, updated_at) VALUES (@n, 5, @now)",
-                new { n = _fullPeer.ToString(), now = DateTime.UtcNow });
-            await conn.ExecuteAsync("UPDATE tbl_article SET lamport_ts = @PlantedLamport", new { PlantedLamport });
-            await alter((SqliteConnection)conn);
-            _oldLastSeq = await conn.ExecuteScalarAsync<long>("SELECT MAX(sequence_num) FROM tbl_event");
-            await conn.ExecuteAsync("PRAGMA wal_checkpoint(TRUNCATE)");
+            await session.PostUnlockCatchUp;
+            using (var conn = factory.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+            {
+                // The OS auto-unlock slot, a retired master key with its chain, a recovery box, and what the event log
+                // positions: quarantine and a pull position. One row carries a Lamport timestamp above the whole log.
+                var (osWrapped, osIv) = MasterKeyManager.WrapMasterDek(dek, RandomNumberGenerator.GetBytes(32));
+                await conn.ExecuteAsync(
+                    "INSERT INTO tbl_key_slot (slot_type, encrypted_master_dek, iv, created_at) VALUES ('os_auto_unlock', @osWrapped, @osIv, @now)",
+                    new { osWrapped, osIv, now = DateTime.UtcNow.ToString("o") });
+                var retiredName = IRetiredMasterDekStore.KeyNamePrefix + Guid.NewGuid();
+                var (rw, riv) = NodeDataKeyEnvelope.Wrap(retiredName, RandomNumberGenerator.GetBytes(32), dek);
+                await conn.ExecuteAsync("INSERT INTO tbl_node_data_key (key_name, wrapped_key, iv, created_at) VALUES (@retiredName, @rw, @riv, @now)",
+                    new { retiredName, rw, riv, now = DateTime.UtcNow.ToString("o") });
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_dek_rotation_state (event_id, state, rotation_ts, created_at, updated_at, chain_encrypted_new_dek, chain_iv)
+                      VALUES (@id, 'Applied', @now, @now, @now, 'chain', 'iv')", new { id = Guid.NewGuid().ToString(), now = DateTime.UtcNow.ToString("o") });
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_recovery_box (box_id, kind, author_node_id, dek_fingerprint, kdf_preset, salt, wrapped, iv, created_at, status)
+                      VALUES (@b, 'strong', @n, @fp, 's512t6', @salt, @w, @iv, @now, 'A')",
+                    new
+                    {
+                        b = Guid.NewGuid().ToString(), n = _nodeId.ToString(), fp = DekFingerprint.Of(dek), salt = new byte[32],
+                        w = RandomNumberGenerator.GetBytes(49), iv = new byte[12], now = DateTime.UtcNow.ToString("o")
+                    });
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_sync_quarantine (event_id, event_type, origin_node_id, failure_count, first_failed_at_utc, last_failed_at_utc, last_error)
+                      VALUES (@e, 'article_create', @n, 1, @now, @now, 'planted')", new { e = Guid.NewGuid().ToString(), n = _fullPeer.ToString(), now = DateTime.UtcNow });
+                await conn.ExecuteAsync("INSERT INTO tbl_sync_position (remote_node_id, last_sequence_num, updated_at) VALUES (@n, 5, @now)",
+                    new { n = _fullPeer.ToString(), now = DateTime.UtcNow });
+                await conn.ExecuteAsync("UPDATE tbl_article SET lamport_ts = @PlantedLamport", new { PlantedLamport });
+                await alter((SqliteConnection)conn);
+                _oldLastSeq = await conn.ExecuteScalarAsync<long>("SELECT MAX(sequence_num) FROM tbl_event");
+                await conn.ExecuteAsync("PRAGMA wal_checkpoint(TRUNCATE)");
+            }
+            CryptographicOperations.ZeroMemory(dek);
         }
-        CryptographicOperations.ZeroMemory(dek);
-        var chat = Path.Combine(factory.DataPath, RekeyRunner.ChatDb);
+        var chat = Path.Combine(src, RekeyRunner.ChatDb);
         if (File.Exists(chat))
         {
             using var c = new SqliteConnection($"Data Source={chat};Pooling=False");
@@ -156,7 +161,7 @@ public sealed class RekeyKeyMaterialTests : IAsyncLifetime
         SqliteConnection.ClearAllPools();
 
         _d = Path.Combine(_root, "vault-" + Guid.NewGuid().ToString("N")[..8]);
-        CopyTree(factory.DataPath, _d);
+        CopyTree(src, _d);
         // The Web-to-Api key a Docker or dev node keeps in D (the test host passes its key in the environment instead).
         await File.WriteAllTextAsync(Path.Combine(_d, ".internal-key"), OldInternalKey);
     }
@@ -421,6 +426,76 @@ public sealed class RekeyKeyMaterialTests : IAsyncLifetime
                 @"INSERT INTO tbl_metadata_activation (activation_id, key_id, generation, activated_at, author_node_id, event_id, lamport_ts, applied_at)
                   VALUES (@a, @keyId, 1, @now, @n, @e, 1, @now)",
                 new { a = Guid.NewGuid().ToString(), keyId, now, n = _nodeId.ToString(), e = Guid.NewGuid().ToString() });
+    }
+
+    /// <summary>
+    /// A vault of release 2.12.0 (schema 51) that this release never started: the verb migrates nothing, so every step has to work with the tables and
+    /// columns it finds there.
+    /// </summary>
+    [Fact]
+    public async Task AVaultOfAnEarlierRelease_WhoseLaterMigrationsHaveNotRun_IsReKeyed_Verified_AndStartsAfterwards()
+    {
+        await DowngradeAsync(Path.Combine(_d, RekeyRunner.MainDb), 51);
+
+        var outcome = await RunAsync();
+
+        outcome.Exit.Should().Be(RekeyExit.Done, outcome.Message);
+        using var node = new NodeAt(_d);
+        (await node.Services.GetRequiredService<SessionService>().UnlockAsync(Password)).Should().BeTrue("the start after the re-key migrates it");
+    }
+
+    /// <summary>
+    /// Takes a database back to the schema of migration <paramref name="version"/>: what the later migrations add to a fresh database (triggers,
+    /// indexes, columns, tables) is dropped from this one, and their ledger rows go.
+    /// </summary>
+    private static async Task DowngradeAsync(string database, int version)
+    {
+        var assembly = typeof(MigrationRunner).Assembly;
+        var migrations = assembly.GetManifestResourceNames()
+            .Where(n => n.StartsWith(LegacyMigrationChain.ResourcePrefix, StringComparison.Ordinal) && n.EndsWith(".sql", StringComparison.Ordinal))
+            .Select(n => (Version: int.Parse(n[LegacyMigrationChain.ResourcePrefix.Length..].Split('_')[0]), Name: n))
+            .OrderBy(m => m.Version).ToList();
+        using var fresh = new SqliteConnection("Data Source=:memory:");
+        fresh.Open();
+        async Task ApplyAsync(IEnumerable<(int Version, string Name)> files)
+        {
+            foreach (var file in files)
+            {
+                using var reader = new StreamReader(assembly.GetManifestResourceStream(file.Name)!);
+                foreach (var statement in MigrationRunner.PrepareStatements(await reader.ReadToEndAsync()))
+                    await fresh.ExecuteAsync(statement);
+            }
+        }
+        static async Task<HashSet<(string Kind, string Table, string Name)>> SchemaAsync(SqliteConnection conn)
+        {
+            var objects = (await conn.QueryAsync<(string Kind, string Table, string Name)>(
+                "SELECT type, tbl_name, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")).ToHashSet();
+            foreach (var table in objects.Where(o => o.Kind == "table").Select(o => o.Name).ToList())
+                foreach (var column in await conn.QueryAsync<string>("SELECT name FROM pragma_table_info(@table)", new { table }))
+                    objects.Add(("column", table, column));
+            return objects;
+        }
+
+        await ApplyAsync(migrations.Where(m => m.Version <= version));
+        var before = await SchemaAsync(fresh);
+        await ApplyAsync(migrations.Where(m => m.Version > version));
+        var added = (await SchemaAsync(fresh)).Except(before).ToList();
+        added.Should().Contain(("column", "tbl_user", "password_set_by"), "the test takes something away");
+
+        using var old = new SqliteConnection($"Data Source={database};Pooling=False");
+        old.Open();
+        var guard = await old.ExecuteScalarAsync<string?>("SELECT sql FROM sqlite_master WHERE name = 'trg_migration_ledger_guard'");
+        var newTables = added.Where(a => a.Kind == "table").Select(a => a.Name).ToHashSet();
+        foreach (var kind in new[] { "trigger", "index" })
+            foreach (var a in added.Where(a => a.Kind == kind))
+                await old.ExecuteAsync($"DROP {kind} IF EXISTS {a.Name}");
+        foreach (var column in added.Where(a => a.Kind == "column" && !newTables.Contains(a.Table)))
+            await old.ExecuteAsync($"ALTER TABLE {column.Table} DROP COLUMN {column.Name}");
+        foreach (var table in newTables)
+            await old.ExecuteAsync($"DROP TABLE {table}");
+        if (guard is not null) await old.ExecuteAsync("DROP TRIGGER trg_migration_ledger_guard");
+        await old.ExecuteAsync("DELETE FROM tbl_migration WHERE version > @version", new { version });
+        if (guard is not null) await old.ExecuteAsync(guard);
     }
 
     [Fact]

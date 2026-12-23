@@ -42,8 +42,12 @@ public class NodeStatusManager
         WriteIndented = true
     };
 
+    public const string FailureFileName = "node.failure.txt";
+    private const int MaxFailureReasonLength = 2000;
+
     private readonly string _statusFilePath;
     private readonly string _runtimeFilePath;
+    private readonly string _failureFilePath;
     private readonly string? _frontUrl;
     private readonly string _version;
     private readonly string _mode;
@@ -56,6 +60,7 @@ public class NodeStatusManager
     {
         _statusFilePath = Path.Combine(dataDirectory, "node.status.json");
         _runtimeFilePath = Path.Combine(dataDirectory, ".runtime.json");
+        _failureFilePath = Path.Combine(dataDirectory, FailureFileName);
         _frontUrl = frontUrl;
         // Default to the version this build actually is (repo VERSION via Directory.Build.props),
         // not a literal that goes stale on the next release.
@@ -134,6 +139,61 @@ public class NodeStatusManager
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[NodeStatusManager] Failed to delete runtime descriptor file: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Writes the reason for a critical node stop so the desktop shell can display it.
+    /// </summary>
+    public void WriteFailure(string reason)
+    {
+        try
+        {
+            var trimmed = reason.Length > MaxFailureReasonLength
+                ? reason[..MaxFailureReasonLength]
+                : reason;
+            File.WriteAllText(_failureFilePath, trimmed);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[NodeStatusManager] Failed to write failure file: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Removes any previous critical-failure reason file.
+    /// </summary>
+    public void DeleteFailure()
+    {
+        try
+        {
+            if (File.Exists(_failureFilePath))
+            {
+                File.Delete(_failureFilePath);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[NodeStatusManager] Failed to delete failure file: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Reads the last critical-failure reason from <paramref name="dataDirectory"/>, or null if absent.
+    /// </summary>
+    public static string? ReadFailure(string dataDirectory)
+    {
+        try
+        {
+            var path = Path.Combine(dataDirectory, FailureFileName);
+            if (!File.Exists(path)) return null;
+            var text = File.ReadAllText(path).Trim();
+            if (text.Length == 0) return null;
+            return text.Length > MaxFailureReasonLength ? text[..MaxFailureReasonLength] : text;
+        }
+        catch
+        {
+            return null;
         }
     }
 }

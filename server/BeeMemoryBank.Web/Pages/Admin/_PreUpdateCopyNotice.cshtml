@@ -1,0 +1,17 @@
+@* The last update went on without a copy of the database. Shown until it is dismissed, on the index and on the Software Updates page. *@
+@model BeeMemoryBank.Web.Services.PreUpdateCopyFailureDto?
+@if (Model is { } noCopy)
+{
+    <sl-alert id="pre-update-copy-notice" variant="warning" open style="margin-bottom:16px;">
+        <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+        <strong>No copy of the database was made before the update to version @noCopy.Version</strong>
+        (@noCopy.AtUtc.ToString("yyyy-MM-dd")): @(noCopy.Reason == "no_space"
+            ? "there was not enough free space on this disk."
+            : "the copy could not be written; the node's log says why.")
+        The update went on, so there is no copy to return to the version before it. Free the space or repair the disk before the next update,
+        and keep your own <a href="@(BeeMemoryBank.Web.Pages.Admin.AdminRoutes.Snapshots)">snapshot</a> or backup of the data folder.
+        <form data-busy="short" method="post" asp-page-handler="DismissPreUpdateCopyNotice" style="margin-top:10px;">
+            <sl-button type="submit" size="small" variant="warning" outline>Got it</sl-button>
+        </form>
+    </sl-alert>
+}

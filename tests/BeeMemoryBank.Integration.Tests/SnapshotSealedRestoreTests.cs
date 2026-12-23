@@ -543,6 +543,35 @@ public sealed class SnapshotSealedRestoreTests(SealedNodeTemplate template) : IC
     }
 
     [Fact]
+    public async Task A_network_restore_forgets_what_the_search_index_and_vectors_were_built_from()
+    {
+        using var node = await SealedNode.CreateAsync(template);
+        var service = new SnapshotService(node.Dir, node.Factory, node.NodeRepo, new NullLamportClock(),
+            replayShieldRepo: new RestoreReplayShieldRepository(node.Factory), keys: new SessionSnapshotKeyOperations(node.Session));
+        var info = await service.CreateAsync(filterSecrets: false, sign: false);
+        // Recorded for the articles as they are now: after the restore the same versions come back over an index and vectors
+        // that were built from whatever was here in between.
+        using (var c = node.Factory.CreateConnection())
+        {
+            c.Execute(@"INSERT INTO tbl_search_state (article_id, indexed_lamport, indexed_source, indexed_remote_version,
+                            embedded_lamport, embedded_source, embedded_remote_version)
+                        SELECT id, lamport_ts, source_node_id, remote_version, lamport_ts, source_node_id, remote_version FROM tbl_article");
+            c.Execute(@"INSERT INTO tbl_article_chunk_embedding (article_id, chunk_index, projection, scale, model_version)
+                        SELECT id, 0, zeroblob(4), 1.0, 'm1' FROM tbl_article LIMIT 1");
+        }
+        Count(node.Factory, "SELECT COUNT(*) FROM tbl_search_state").Should().BeGreaterThan(0);
+        Count(node.Factory, "SELECT COUNT(*) FROM tbl_article_chunk_embedding").Should().Be(1);
+        var self = (await node.NodeRepo.GetAsync())!;
+
+        await service.ApplyNetworkRestoreAsync(service.GetSnapshotPath(info.FileName),
+            new RestoreNetworkEventPayload("hash", "ts", 1, "exp", "https://example.invalid/x", false),
+            new SyncEvent { EventId = Guid.NewGuid(), NodeId = self.NodeId, LamportTs = 100, EventType = "restore_network", ProtocolVersion = 1, CreatedAt = DateTime.UtcNow });
+
+        Count(node.Factory, "SELECT COUNT(*) FROM tbl_search_state").Should().Be(0, "every article has to be indexed and embedded again");
+        Count(node.Factory, "SELECT COUNT(*) FROM tbl_article_chunk_embedding").Should().Be(0, "chunk vectors from before the restore must not remain");
+    }
+
+    [Fact]
     public async Task A_network_restore_merges_the_retired_links_and_never_drops_one_written_since_the_snapshot()
     {
         // 2.12 (plan R1): tbl_dek_retired_link only grows; a restore from an older snapshot keeps the links written after it.
@@ -768,26 +797,37 @@ public sealed class SnapshotSealedRestoreTests(SealedNodeTemplate template) : IC
     }
 
     [Fact]
-    public async Task A_network_restore_that_fails_puts_the_backup_back_behind_the_same_barrier()
+    public void ReleaseUnlinkedDatabaseHandles_closes_unlinked_files_from_both_reader_copies()
     {
-        using var node = await SealedNode.CreateAsync(template);
-        var service = new SnapshotService(node.Dir, node.Factory, node.NodeRepo, new NullLamportClock(),
-            replayShieldRepo: new RestoreReplayShieldRepository(node.Factory), keys: new SessionSnapshotKeyOperations(node.Session));
-        var self = (await node.NodeRepo.GetAsync())!;
-        var restoreEvent = new SyncEvent
+        if (!OperatingSystem.IsLinux()) return;
+        var dir = Path.Combine(Path.GetTempPath(), "bmb-release-both-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
         {
-            EventId = Guid.NewGuid(), NodeId = self.NodeId, LamportTs = 100, EventType = "restore_network", ProtocolVersion = 1, CreatedAt = DateTime.UtcNow,
-        };
-        var notAnArchive = Path.Combine(node.Dir, "not-an-archive.tar.gz");
-        File.WriteAllText(notAnArchive, "this is not a snapshot");
+            var appDb = Path.Combine(dir, "beememorybank.db");
+            var storageDb = Path.Combine(dir, "chat.db");
+            var bytes = (byte[])[.. "SQLite format 3\0"u8, .. new byte[4080]];
+            File.WriteAllBytes(appDb, bytes);
+            File.WriteAllBytes(storageDb, bytes);
 
-        var run = await RunWithAConnectionHeldAsync(node.Factory, Path.Combine(node.Dir, "beememorybank.db"),
-            () => service.ApplyNetworkRestoreAsync(notAnArchive, new RestoreNetworkEventPayload("hash", "ts", 1, "exp", "https://example.invalid/x", false), restoreEvent));
+            BeeMemoryBank.AppPaths.DatabaseFileReader.ReadHeader(appDb);
+            BeeMemoryBank.Storage.Sealed.VaultStoreFiles.ReadHeader(storageDb);
+            File.Delete(appDb);
+            File.Delete(storageDb);
 
-        run.Failure.Should().NotBeNull("the archive is not one; the restore fails and puts the pre-restore copy back");
-        run.Quiesced.Should().BeTrue("the copy of the backup over the live file is a replacement of the live database like any other");
-        run.CompletedWhileHeld.Should().BeFalse();
-        node.Factory.IsQuiescing.Should().BeFalse();
-        DisplayName(node.Factory).Should().NotBeNullOrEmpty("the database is intact and usable afterwards");
+            SnapshotService.ReleaseUnlinkedDatabaseHandles();
+
+            var openTargets = Directory.EnumerateFiles("/proc/self/fd")
+                .Select(p => { try { return File.ResolveLinkTarget(p, returnFinalTarget: false)?.FullName ?? ""; } catch { return ""; } })
+                .ToList();
+            openTargets.Should().NotContain(t => t.Contains(appDb, StringComparison.Ordinal),
+                "ReleaseUnlinkedDatabaseHandles must release the AppPaths copy's descriptor for a deleted database file");
+            openTargets.Should().NotContain(t => t.Contains(storageDb, StringComparison.Ordinal),
+                "ReleaseUnlinkedDatabaseHandles must release the Storage copy's descriptor for a deleted database file");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 }

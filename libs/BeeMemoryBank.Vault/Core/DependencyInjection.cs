@@ -1,5 +1,6 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.Crypto;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -21,6 +22,7 @@ public static class DependencyInjection
         // searches coalesce onto one in-flight task and near-repeat hits are served from the TTL
         // cache. ACL safety comes from the scope fingerprint embedded in each cache key.
         services.AddSingleton<SearchQueryCache>();
+        services.AddSingleton<ISearchResultCacheInvalidator>(sp => sp.GetRequiredService<SearchQueryCache>());
 
         // Null implementations are replaced with real ones when BeeMemoryBank.Sync / Api / Cli is registered
         services.TryAddSingleton<ILamportClock, NullLamportClock>();
@@ -48,6 +50,8 @@ public static class DependencyInjection
         services.AddScoped<BeeImportService>();
         services.AddScoped<RestoreService>();
         services.AddScoped<LegacyPasswordSlotMigrationService>();
+        services.AddHttpClient(RemoteAccountService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => PeerHttp.NoRedirectHandler(RemoteAccountService.NetworkPolicy));
         services.AddScoped<RemoteAccountService>();
         services.AddScoped<RemoteEventApplier>();
         return services;

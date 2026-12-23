@@ -1,0 +1,4 @@
+Test run for /work/Sample.Tests/bin/Debug/net10.0/Sample.Tests.dll (.NETCoreApp,Version=v10.0)
+The active test run was aborted. Reason: Test host process crashed
+Test Run Aborted.
+Results File: /work/TestResults/run.trx

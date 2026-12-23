@@ -13,7 +13,7 @@
             This page shows how the search of this node is doing, and holds the switch for <strong>semantic search</strong>. It has two parts. <strong>Latency and volume</strong>: for each kind of
             search, how many requests were made and how long they took (p50 is the typical one, p95 the slow end), and how many results they returned, counted over a rolling window in memory (it
             starts again when the node restarts). <strong>The encrypted search index</strong>: how many segments it has sealed, how many documents wait in its hot buffer, and whether it was warm-started
-            from disk. Only counts and timings are shown here: no query text, title or article content is ever recorded or shown.
+            from disk. <strong>Rebuild the index</strong> drops it and builds it again from the articles; until that is done, matches from article text can be missing. Only counts and timings are shown here: no query text, title or article content is ever recorded or shown.
         </p>
         <p>
             <strong>Generate embeddings on this node</strong> decides whether this node computes its own semantic embeddings, which meaning-based and hybrid search need. Embeddings never sync between
@@ -119,6 +119,15 @@
                 }
             </p>
         }
+
+        <div class="card" style="padding:12px 16px;margin-top:8px;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <sl-button id="search-index-rebuild-btn" size="small">
+                    <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon> Rebuild the index
+                </sl-button>
+                <span class="text-muted text-sm">Drops the keyword index and reads every article again. Use it if search misses words that are in an article.</span>
+            </div>
+        </div>
     }
     else
     {

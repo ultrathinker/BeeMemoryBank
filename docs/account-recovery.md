@@ -174,6 +174,8 @@ in the events and in the baselines nodes hand to blind copies. It changes nothin
 
 - **Changing or resetting a password needs nothing more.** The metadata keys are wrapped under the master key, not under any password, so a
   reset that re-wraps the master key under the new password leaves them as they were.
+- **Administrators who share a computer** each keep a box their own password opens: a device box is retired only when the same password
+  also opens the computer's strong box.
 - **A restore recovers them from the same material.** Recovery boxes and the links to retired master keys open the master key and the
   chain of older ones; each metadata key row then opens with the master key of its fingerprint. Every package, backup and join carries all
   the metadata key rows in the clear control tables (they open only with the master key), so no extra step and no extra secret is needed

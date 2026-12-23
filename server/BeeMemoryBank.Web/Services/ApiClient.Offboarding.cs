@@ -18,11 +18,20 @@ public partial class ApiClient
         return resp.IsSuccessStatusCode ? await resp.Content.ReadFromJsonAsync<OffboardingDto>(JsonOpts) : null;
     }
 
+    public async Task<ServerCheckDto?> GetServerCheckAsync()
+    {
+        var resp = await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, "/api/offboarding/server-check"));
+        return resp.IsSuccessStatusCode ? await resp.Content.ReadFromJsonAsync<ServerCheckDto>(JsonOpts) : null;
+    }
+
     public Task<(bool Ok, string? Error)> ContinueOffboardingAsync(Guid id, string? password) =>
         PostOffboardingAsync($"/api/offboarding/{id:D}/continue", new { password });
 
     public Task<(bool Ok, string? Error)> ResolveOffboardingReviewAsync(Guid id, IReadOnlyList<OffboardingDecisionDto> decisions, bool acceptDefaults, string? password) =>
         PostOffboardingAsync($"/api/offboarding/{id:D}/review", new { decisions, acceptDefaults, password });
+
+    public Task<(bool Ok, string? Error)> ConfirmOffboardingServerAsync(Guid id, Guid nodeId, string fingerprint) =>
+        PostOffboardingAsync($"/api/offboarding/{id:D}/servers/{nodeId:D}/clean", new { fingerprint });
 
     public Task<(bool Ok, string? Error)> RevokeOffboardingNodeAsync(Guid id, Guid nodeId) =>
         PostOffboardingAsync($"/api/offboarding/{id:D}/nodes/{nodeId:D}/revoke", new { });

@@ -620,7 +620,7 @@ public sealed class UpdateService
                 cmd.ExecuteNonQuery();
 
                 var destPath = Path.Combine(backupDir, "beememorybank.db");
-                File.Copy(dbPath, destPath, overwrite: true);
+                DatabaseFileReader.Copy(dbPath, destPath);   // the database is open in this process: never a plain open and close
                 _logger.LogInformation("UpdateService: cold backup to {Path}", destPath);
                 return destPath;
             }
@@ -711,7 +711,7 @@ public sealed class UpdateService
                 var present = File.Exists(source) && (isMain || new FileInfo(source).Length > 0);
                 // A copy of an earlier attempt of the same version must not leave a sidecar that this set does not have.
                 if (!present) { if (File.Exists(target)) File.Delete(target); continue; }
-                File.Copy(source, target, overwrite: true);
+                DatabaseFileReader.Copy(source, target);   // the boot store is open in this process: never a plain open and close
                 copied.Add(name);
             }
 
@@ -736,6 +736,7 @@ public sealed class UpdateService
                 try { File.Delete(Path.Combine(backupDir, name)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
             try { if (!Directory.EnumerateFileSystemEntries(backupDir).Any()) Directory.Delete(backupDir); } catch (IOException) { }
+            SnapshotService.ReleaseUnlinkedDatabaseHandles();
             throw;
         }
 
@@ -752,7 +753,7 @@ public sealed class UpdateService
 
     private static async Task<byte[]> HashFileAsync(string path, CancellationToken ct)
     {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using var stream = DatabaseFileReader.OpenRead(path, FileOptions.SequentialScan);
         return await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
     }
 

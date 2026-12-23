@@ -15,19 +15,19 @@ public class Article
     public Guid? FolderId { get; set; }
     public byte[]? EmbeddingProjection { get; set; }
     public string? EmbeddingModelVersion { get; set; }
+    /// <summary>The vectors are behind the article. Read from the node's search state; writing it changes nothing.</summary>
     public bool EmbeddingPending { get; set; } = true;
 
-    // Mirrors EmbeddingPending exactly, but drives the independent search-index
-    // background processor (PendingIndexProcessor) instead of embedding generation. Both flags
-    // mean "this article's derived search artifacts are stale" and are set together wherever
-    // content changes -- they just feed two separate background pipelines.
-    public bool IndexPending { get; set; } = true;
     public string Status { get; set; } = "A";
     public long LamportTs { get; set; }
     public Guid? SourceNodeId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public DateTime? DeletedAt { get; set; }
+
+    // When this node last saw the article change, by its own clock and never going backwards. Set by the database,
+    // local to the node: it is what "changed after" is answered with, while UpdatedAt stays the time of the author.
+    public DateTime? ChangedAt { get; set; }
 
     // Second-layer ("protected") encryption. Protected == true means the body holds a
     // passphrase-encrypted BMBENC1 blob (see ProtectedContentCodec); it is DERIVED from the body

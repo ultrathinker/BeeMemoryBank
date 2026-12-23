@@ -3,6 +3,8 @@
 
 # MCP: a blind node has no MCP server and no tools
 api:McpTools
+# the tool bodies MCP and the chat share
+api:Tools
 api:Helpers/McpToolRegistry.cs
 api:Middleware/Mcp*
 # identity of people and agents: a blind node has neither users nor agents (and agent auth would unlock a session)

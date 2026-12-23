@@ -167,6 +167,62 @@
         });
     });
 
+    // Restore: the text of a version becomes the text of the article, by an ordinary save. A protected article takes its
+    // password; an article changed since this page was opened is not written over.
+    (function () {
+        var restoreDialog = document.getElementById('dlg-restore-version');
+        if (!restoreDialog) return;
+        var pass = document.getElementById('restore-pass');
+        var versionPass = document.getElementById('restore-version-pass');   // only for a version from before a password change
+        var error = document.getElementById('restore-error');
+        var confirmButton = document.getElementById('restore-confirm');
+        var chosen = 0;
+
+        function say(text) {
+            error.textContent = text || '';
+            error.style.display = text ? '' : 'none';
+        }
+
+        document.querySelectorAll('.btn-restore-version').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                chosen = parseInt(this.getAttribute('data-version'), 10);
+                document.getElementById('restore-version-number').textContent = chosen;
+                pass.value = '';
+                pass.style.display = pageData.isProtected ? '' : 'none';
+                versionPass.value = '';
+                versionPass.style.display = 'none';
+                say('');
+                restoreDialog.show();
+            });
+        });
+        document.getElementById('restore-cancel').addEventListener('click', function () { restoreDialog.hide(); });
+        confirmButton.addEventListener('click', function () {
+            say('');
+            bmbBusy.run(confirmButton, function () {
+                return bmbBusy.request('/api-proxy/article/' + encodeURIComponent(articleId) + '/versions/' + chosen + '/restore', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ passphrase: pass.value || null, versionPassphrase: versionPass.value || null,
+                        expectedVersion: pageData.version || null })
+                }).then(function (res) {
+                    if (res.response.redirected) throw new Error('Your session has ended. Sign in again.');
+                    window.location.href = '/Article/View?id=' + encodeURIComponent(articleId);
+                });
+            }, {
+                quiet: true,
+                error: function (err) {
+                    if (err.body && err.body.code === 'PassphraseRequired') { pass.style.display = ''; pass.focus(); }
+                    if (err.body && err.body.code === 'VersionPassphraseRequired') {
+                        pass.style.display = '';
+                        versionPass.style.display = '';
+                        versionPass.focus();
+                    }
+                    say(err.status === 409 ? 'The article was changed since this page was opened. Reload the page and try again.' : err.message);
+                }
+            });
+        });
+    })();
+
     function loadCurrentContent(cb, errCb) {
         if (currentContent !== null) { cb(currentContent); return; }
         fetch('/api-proxy/article/' + encodeURIComponent(articleId))

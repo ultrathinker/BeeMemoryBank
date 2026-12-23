@@ -541,7 +541,12 @@ public sealed class ProfileSwitchService : IDisposable
                 return RelocateResult.Refused(ex.Message);
             }
 
-            if (VaultFiles.Inspect(folder) != VaultFolderState.Vault)
+            var found = VaultFiles.Inspect(folder);
+            if (found == VaultFolderState.Unreadable)
+            {
+                return RelocateResult.Refused("The database in this folder is busy or cannot be read. Close the program that uses it and try again.");
+            }
+            if (found != VaultFolderState.Vault)
             {
                 return RelocateResult.Refused(
                     $"No Bee Memory Bank profile was found in this folder (it has no {VaultFiles.DatabaseFileName}).");

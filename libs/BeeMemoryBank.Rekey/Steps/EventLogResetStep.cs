@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Text.Json;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
@@ -28,6 +29,7 @@ public sealed class EventLogResetStep : IRekeyStep
     [
         "tbl_event", "tbl_sync_quarantine", "tbl_sync_position", "tbl_sync_push_position",
         "tbl_restore_event_state", "tbl_restore_replay_shield", "tbl_state_anchor",
+        "tbl_sync_covered_event", "tbl_media_waiting_link",
         // A blind host's baseline record (migration 039): positioned in the old log by its local cut.
         "tbl_baseline", "tbl_baseline_blob",
     ];
@@ -38,14 +40,15 @@ public sealed class EventLogResetStep : IRekeyStep
     {
         var db = ctx.Main;
         var counts = new Dictionary<string, long>();
-        using var tx = db.BeginTransaction();
+        using var tx = db.BeginWriteTransaction();
 
         var lastSeq = await db.ExecuteScalarAsync<long?>("SELECT seq FROM sqlite_sequence WHERE name = 'tbl_event'", transaction: tx)
                       ?? await db.ExecuteScalarAsync<long?>("SELECT MAX(sequence_num) FROM tbl_event", transaction: tx) ?? 0;
         var lamport = await RekeyLamport.MaxAsync(db, tx) + 1;
 
         foreach (var table in ClearedTables)
-            counts[table] = await db.ExecuteAsync($"DELETE FROM {table}", transaction: tx);
+            if (await PeerRevokeStep.TableExistsAsync(db, table, tx))   // not in a vault whose later migrations have not run
+                counts[table] = await db.ExecuteAsync($"DELETE FROM {table}", transaction: tx);
 
         var now = DateTime.UtcNow;
         await db.ExecuteAsync(
@@ -96,7 +99,8 @@ public sealed class EventLogResetStep : IRekeyStep
         var db = ctx.Main;
         var problems = new List<RekeyProblem>();
         foreach (var table in ClearedTables.Where(t => t != "tbl_event"))
-            if (await db.ExecuteScalarAsync<long>($"SELECT COUNT(*) FROM {table}") is var n and > 0)
+            if (await PeerRevokeStep.TableExistsAsync(db, table, null)
+                && await db.ExecuteScalarAsync<long>($"SELECT COUNT(*) FROM {table}") is var n and > 0)
                 problems.Add(new(table, "*", $"{n} row(s) left"));
 
         var events = (await db.QueryAsync<(long Seq, string EventId, string NodeId, long Lamport, string Type, string Payload,

@@ -146,6 +146,7 @@ public class McpAclTests : IAsyncLifetime
             DisplayName = "Restricted User",
             PasswordHash = "hash",
             Role = "user",
+            AccessMode = AccessModes.All,
             IsActive = true,
             CreatedAt = DateTime.UtcNow
         });

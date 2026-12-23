@@ -19,9 +19,28 @@ public class RemoteAccountService(
     INodeIdentityRepository nodeRepo,
     ILamportClock clock,
     SessionService session,
-    HttpClient httpClient,
+    IHttpClientFactory httpClientFactory,
     CallerScopeHolder scopeHolder)
 {
+    /// <summary>
+    /// Named <see cref="IHttpClientFactory"/> client for mirror (remote account) traffic:
+    /// redirects disabled, no system proxy, and connect-time address checks via
+    /// <see cref="PeerSocketConnector"/> with <see cref="NetworkPolicy"/>.
+    /// </summary>
+    public const string HttpClientName = "remote-account";
+
+    /// <summary>
+    /// Explicit connect-time address policy for mirrors: DNS names resolving to a home LAN
+    /// (10/8, 172.16/12, 192.168/16, fc00::/7), Tailscale/CGNAT (100.64/10), or loopback remain
+    /// allowed by design (same <see cref="PeerNetworkRules.IsAllowed"/> rule as sync nodes and
+    /// hubs). Unspecified, link-local, cloud metadata (addresses and names), multicast, broadcast,
+    /// and any IPv4-wrapping IPv6 spelling of them (including <c>64:ff9b:1::/48</c>, <c>::ffff:0:0:0/96</c>,
+    /// and Teredo <c>2001::/32</c>) are refused at connect time. IP literals for private, shared
+    /// (<c>100.64/10</c>), link-local, unspecified/multicast/broadcast, cloud-metadata, and IPv6
+    /// ULA/site-local ranges (except loopback) are also refused by <see cref="ValidateBaseUrl"/>;
+    /// documentation and benchmarking literals are not refused.
+    /// </summary>
+    public static readonly PeerNetwork NetworkPolicy = PeerNetwork.Production;
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -279,10 +298,13 @@ public class RemoteAccountService(
     // Mitigates SSRF + plaintext-traffic risk. The messages (RemoteAccountErrors) say what to type instead,
     // and deliberately do not echo the address back.
     //
-    // Additionally blocks private and link-local IP literals (10/8, 172.16/12,
-    // 192.168/16, 169.254/16, etc.) to prevent the friend node's background
-    // scheduler from being used as a probe / metadata-endpoint attacker once
-    // an account is configured. Loopback stays allowed.
+    // Additionally blocks private, shared (100.64/10), link-local, unspecified/multicast/broadcast,
+    // cloud-metadata, and IPv6 ULA/site-local IP literals as well as cloud-metadata hostnames and
+    // wrapped IPv4-in-IPv6 forms (including 64:ff9b:1::/48, ::ffff:0:0:0/96, and Teredo 2001::/32).
+    // Documentation and benchmarking literals are not refused. Loopback stays allowed (including
+    // plain http://). DNS names resolving to home LAN or Tailscale addresses stay intentionally allowed
+    // at connect time under NetworkPolicy (PeerNetworkRules.IsAllowed); unspecified, link-local,
+    // cloud-metadata, multicast and broadcast targets are always refused at connect time.
     public static void ValidateBaseUrl(string baseUrl)
     {
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri))
@@ -290,23 +312,28 @@ public class RemoteAccountService(
         if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
             throw new InvalidOperationException(RemoteAccountErrors.InvalidAddress);
 
-        var host = uri.Host;
-        var isLoopback = host is "localhost" or "127.0.0.1" or "::1";
+        var host = uri.IdnHost.Trim('[', ']');
+        var isLoopback = host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host is "127.0.0.1" or "::1";
 
         if (uri.Scheme == Uri.UriSchemeHttp && !isLoopback)
             throw new InvalidOperationException(RemoteAccountErrors.UseHttpsName);
 
-        // Block private + link-local IP literals (DNS names are not blocked —
-        // we cannot resolve from a service-layer call without re-introducing
-        // an SSRF surface of its own; relying on TLS + admin-only RemoteAccount
-        // creation as the next line of defence).
+        // Reuse the shared node-wide rule for cloud metadata hostnames and fixed metadata
+        // addresses (including wrapped IPv4-in-IPv6 spellings), and unwrap before checking
+        // private/link-local/shared/unspecified/multicast literals.
+        if (!isLoopback && PeerNetworkRules.HostRefusal(host) is not null)
+            throw new InvalidOperationException(RemoteAccountErrors.PrivateAddress);
         if (!isLoopback && System.Net.IPAddress.TryParse(host, out var ip) && IsBlockedAddress(ip))
             throw new InvalidOperationException(RemoteAccountErrors.PrivateAddress);
     }
 
     private static bool IsBlockedAddress(System.Net.IPAddress ip)
     {
+        ip = PeerNetworkRules.Unwrap(ip);
         if (System.Net.IPAddress.IsLoopback(ip)) return false; // loopback handled separately
+        if (PeerNetworkRules.IsTeredo(ip)) return true;
+        var nat64 = PeerNetworkRules.LocalUseNat64Readings(ip);
+        if (nat64.Length > 0 && nat64.Any(r => r.GetAddressBytes()[0] != 0 && IsBlockedAddress(r))) return true;
         if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
         {
             var b = ip.GetAddressBytes();
@@ -318,7 +345,7 @@ public class RemoteAccountService(
             if (b[0] == 192 && b[1] == 168) return true;
             // 169.254.0.0/16 (link-local, cloud metadata endpoints)
             if (b[0] == 169 && b[1] == 254) return true;
-            // 100.64.0.0/10 (CGNAT)
+            // 100.64.0.0/10 (CGNAT / Tailscale literal; DNS names allowed by NetworkPolicy)
             if (b[0] == 100 && (b[1] & 0xC0) == 64) return true;
             // 0.0.0.0/8 (this network)
             if (b[0] == 0) return true;
@@ -355,6 +382,7 @@ public class RemoteAccountService(
     {
         try
         {
+            using var httpClient = httpClientFactory.CreateClient(HttpClientName);
             return await httpClient.SendAsync(req);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)

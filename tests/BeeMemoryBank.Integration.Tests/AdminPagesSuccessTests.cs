@@ -353,8 +353,8 @@ public sealed class AdminPagesSuccessTests : IAsyncLifetime
         _scripted.Answer("POST", "/api/keys/auto-unlock/disable", "{}");
         var system = OperatingSystem.IsMacOS() ? "macOS" : "Windows";
 
-        var enabled = await PostAsync("/Admin/OsAutoUnlock", "EnableAutoUnlock");
-        var disabled = await PostAsync("/Admin/OsAutoUnlock", "DisableAutoUnlock");
+        var enabled = await PostAsync("/Admin/OsAutoUnlock", "EnableAutoUnlock", ("password", AdminPassword));
+        var disabled = await PostAsync("/Admin/OsAutoUnlock", "DisableAutoUnlock", ("password", AdminPassword));
 
         enabled.Should().Be($"/Admin/OsAutoUnlock?msg=OS auto-unlock enabled. Anyone with access to this {system} account can now open the vault without a password.");
         disabled.Should().Be("/Admin/OsAutoUnlock?msg=OS auto-unlock disabled. The vault will no longer unlock automatically on startup.");
@@ -367,36 +367,41 @@ public sealed class AdminPagesSuccessTests : IAsyncLifetime
     // ---------------------------------------------------------------- the software
 
     [Fact]
-    public async Task TheUpdateSteps_SendWhatThePageHolds_AndTellWhatCameOfThem_WithTheNodeProcessScripted()
+    public async Task TheAdminStartPage_SaysWhenTheLastUpdateWentOnWithoutACopyOfTheDatabase()
     {
-        // /node/update/* belongs to the node process, which a test does not run: its answers are scripted, and the test is about what the page sends and keeps.
-        const string manifest = """{"version":"9.9.9"}""";
-        _scripted.Answer("GET", "/node/update/status", """{"currentStep":"Idle"}""");
-        _scripted.Answer("POST", "/node/update/check", """{"currentStep":"UpdateAvailable","availableVersion":"9.9.9"}""");
-        _scripted.Answer("POST", "/node/update/download", """{"currentStep":"ReadyToApply","availableVersion":"9.9.9"}""");
-        _scripted.Answer("POST", "/node/update/apply", "{}");
-        _scripted.Answer("POST", "/node/update/reset", "{}");
+        (await GetAsync("/Admin")).Should().NotContain("pre-update-copy-notice", "nothing to report on a node whose last copy was made");
 
-        var checkedAt = await PostAsync("/Admin/SoftwareUpdates", "CheckUpdate", ("manifestJson", manifest), ("manifestSignatureBase64", "c2lnbmF0dXJl"));
+        _scripted.Answer("GET", "/api/node/pre-update-copy", """{"failure":{"version":"9.9.9","reason":"no_space","atUtc":"2026-12-01T10:00:00Z"}}""");
+        (await GetAsync("/Admin")).Should().Contain("pre-update-copy-notice").And.Contain("9.9.9").And.Contain("not enough free space")
+            .And.Contain("handler=DismissPreUpdateCopyNotice");
 
-        checkedAt.Should().Be("/Admin/SoftwareUpdates", "a check says nothing; the page shows the state it left");
-        var checkBody = JsonSerializer.Deserialize<JsonElement>(_scripted.BodiesOf("POST", "/node/update/check").Single());
-        checkBody.GetProperty("manifestJson").GetString().Should().Be(manifest);
-        checkBody.GetProperty("manifestSignatureBase64").GetString().Should().Be("c2lnbmF0dXJl");
+        _scripted.Answer("GET", "/api/node/pre-update-copy", """{"failure":{"version":"9.9.9","reason":"copy_failed","atUtc":"2026-12-01T10:00:00Z"}}""");
+        (await GetAsync("/Admin")).Should().Contain("the copy could not be written");
 
-        _scripted.Answer("GET", "/node/update/status", """{"currentStep":"UpdateAvailable","availableVersion":"9.9.9"}""");
-        var available = await GetAsync("/Admin/SoftwareUpdates");
-        available.Should().Contain("btn-download-update", "an update was found").And.Contain("value=\"" + manifest + "\"", "and the page keeps the manifest it was found with, for the download");
+        _scripted.Answer("GET", "/api/node/pre-update-copy", """{"failure":{"version":"9.9.9","reason":"copy_failed","atUtc":"2026-12-01T10:00:00Z","dismissed":true}}""");
+        (await GetAsync("/Admin")).Should().NotContain("pre-update-copy-notice", "a dismissed warning is not shown again");
+    }
 
-        await PostAsync("/Admin/SoftwareUpdates", "DownloadUpdate", ("manifestJson", manifest));
-        JsonSerializer.Deserialize<JsonElement>(_scripted.BodiesOf("POST", "/node/update/download").Single()).GetProperty("manifestJson").GetString().Should().Be(manifest);
+    [Fact]
+    public async Task TheUpdatesPage_TellsWhatTheLastCopyHoldsAndWhereItLies_AndItsWarningIsDismissed()
+    {
+        (await GetAsync("/Admin/SoftwareUpdates")).Should().Contain("pre-update-copy-none").And.Contain("#the-copy-before-an-update-and-going-back")
+            .And.NotContain("pre-update-copy-notice");
 
-        (await PostAsync("/Admin/SoftwareUpdates", "ApplyUpdate")).Should().StartWith("/Admin/SoftwareUpdates?msg=Update triggered.");
-        _scripted.BodiesOf("POST", "/node/update/apply").Should().HaveCount(1);
+        _scripted.Answer("GET", "/api/node/pre-update-copy",
+            """
+            {"failure":{"version":"9.9.9","reason":"no_space","atUtc":"2026-12-01T10:00:00Z"},
+             "last":{"path":"/app/data/pre-update/20261101T100000000Z-schema-051-to-055","takenAtUtc":"2026-11-01T10:00:00Z",
+                     "fromSchema":51,"toSchema":55,"fromVersion":"2.12.0","toVersion":"2.13.0"}}
+            """);
+        var page = await GetAsync("/Admin/SoftwareUpdates");
+        page.Should().Contain("pre-update-copy-notice").And.Contain("pre-update-copy-missed").And.Contain("2026-11-01 10:00")
+            .And.Contain("of version 2.12.0").And.Contain("to version 2.13.0")
+            .And.Contain("/app/data/pre-update/20261101T100000000Z-schema-051-to-055");
 
-        (await PostAsync("/Admin/SoftwareUpdates", "ResetUpdate")).Should().Be("/Admin/SoftwareUpdates?msg=Update state machine has been reset.");
-        _scripted.BodiesOf("POST", "/node/update/reset").Should().HaveCount(1);
-        (await GetAsync("/Admin/SoftwareUpdates")).Should().NotContain("value=\"" + manifest + "\"", "a reset forgets the manifest of the check");
+        _scripted.Answer("POST", "/api/node/pre-update-copy/dismiss", "{}");
+        (await PostAsync("/Admin/SoftwareUpdates", "DismissPreUpdateCopyNotice")).Should().Contain("msg=Warning dismissed");
+        _scripted.BodiesOf("POST", "/api/node/pre-update-copy/dismiss").Should().HaveCount(1);
     }
 
     // ---------------------------------------------------------------- the wipe

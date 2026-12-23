@@ -11,6 +11,7 @@ using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Tests.Shared;
 using Microsoft.Data.Sqlite;
 
 namespace BeeMemoryBank.Integration.Tests;
@@ -240,8 +241,8 @@ public class SnapshotServiceTests : IAsyncLifetime
         manifest.RootElement.TryGetProperty("producerNodeId", out var pnid).Should().BeTrue();
         pnid.GetString().Should().Be(_testNodeId.ToString());
         manifest.RootElement.TryGetProperty("migrationVersion", out var mv).Should().BeTrue();
-        mv.GetInt32().Should().Be(MigrationRunner.BaselineVersion + 11,
-            "the number says which schema the snapshot has: the baseline is migration 40, as the last migration of 2.6.1 was, so a 2.6.1 node and a 2.6.2 node write and read the same number; 041 and 042 (2.7), 043 (2.7.5), 044 (LAN sync), 045 (whitelist versions per concern), 046 (sealed doors, 2.12), 047 (ownership and node_state, 2.12), 049 (node key history, 2.12; 048 is not used) 050 (shared doors, 2.12) and 051 (the removal of a superadmin, 2.12) are the ones after it");
+        mv.GetInt32().Should().Be(ExpectedMigrations.LatestVersion,
+            "the number says which schema the snapshot has: the baseline is migration 40, as the last migration of 2.6.1 was, followed by ExpectedMigrations");
     }
 
     [Fact]

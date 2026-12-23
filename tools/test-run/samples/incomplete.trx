@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="00000000-0000-0000-0000-000000000005" name="testuser@testhost 2026-01-01 00:04:00" runUser="testhost\testuser" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="00000000-0000-0000-0000-000000000101" testId="00000000-0000-0000-0000-000000000201" testName="Sample.Tests.AlphaTests.CaseOne" computerName="testhost" duration="00:00:00.0150000" outcome="Passed" />
+    <UnitTestResult executionId="00000000-0000-0000-0000-000000000103" testId="00000000-0000-0000-0000-000000000203" testName="Sample.Tests.BetaTests.CaseOne" computerName="testhost" duration="00:00:00.0100000" outcome="Passed" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Sample.Tests.AlphaTests.CaseOne" id="00000000-0000-0000-0000-000000000201">
+      <TestMethod className="Sample.Tests.AlphaTests" name="CaseOne" />
+    </UnitTest>
+    <UnitTest name="Sample.Tests.BetaTests.CaseOne" id="00000000-0000-0000-0000-000000000203">
+      <TestMethod className="Sample.Tests.BetaTests" name="CaseOne" />
+    </UnitTest>
+  </TestDefinitions>
+  <ResultSummary outcome="Completed">
+    <Counters total="2" executed="2" passed="2" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" />
+  </ResultSummary>
+</TestRun>

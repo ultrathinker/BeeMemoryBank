@@ -6,5 +6,6 @@ public record RestoreProgressDto(
     int PercentageComplete,
     string? StatusMessage,
     string? ErrorMessage,
-    bool RequiresMasterPassword
+    bool RequiresMasterPassword,
+    IReadOnlyList<string>? Warnings = null
 );

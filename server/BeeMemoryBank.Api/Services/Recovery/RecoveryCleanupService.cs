@@ -10,9 +10,10 @@ namespace BeeMemoryBank.Api.Services.Recovery;
 /// Cleanup at login on a superadmin PC (plan 6.3). In the quiet state the blind nodes should hold one
 /// strong box; device boxes exist only while some device's password differs or no strong box exists.
 /// With the password in memory, this tries it on every active device box (64 MiB each, once per box
-/// and slot — the answer is remembered) and retires the ones that open to the same key as this PC's
-/// strong box: same password, same key, nothing lost. A box that does not open means that device uses
-/// another password; it stays, and the admin is told (<see cref="RecoveryStatusService"/>).
+/// and slot — the answer is remembered) and, when the same password also opens this PC's strong box,
+/// retires the ones that open to its key: same password, same key, nothing lost. A box that does not
+/// open means that device uses another password; it stays, and the admin is told
+/// (<see cref="RecoveryStatusService"/>).
 /// </summary>
 public class RecoveryCleanupService(
     IServiceScopeFactory scopes,
@@ -41,38 +42,29 @@ public class RecoveryCleanupService(
         if (covering == null) return [];
 
         var retire = new List<string>();
-        foreach (var box in (await queries.ActiveBoxesAsync()).Where(b => b.Kind == RecoveryBoxKdf.KindDevice))
+        try
         {
-            var check = await queries.CheckedAsync(box.BoxId, slotId);
-            if (check == null)
+            foreach (var box in (await queries.ActiveBoxesAsync()).Where(b => b.Kind == RecoveryBoxKdf.KindDevice))
             {
-                byte[]? opened;
-                try
-                {
-                    opened = RecoveryBoxCrypto.TryUnwrap(password, box.KdfPreset, box.Salt, box.Wrapped, box.Iv);
-                }
-                catch (KdfBusyException)
-                {
-                    return []; // try again at the next login
-                }
-                string? openedFp = null;
-                if (opened != null)
-                {
-                    openedFp = DekFingerprint.Of(opened);
-                    Array.Clear(opened);
-                }
-                await queries.RememberCheckAsync(box.BoxId, slotId, opened != null, openedFp);
-                check = (opened != null, openedFp);
+                var check = await queries.TryPasswordAsync(box, slotId, password);
+                if (check.Opens && check.Fingerprint == covering.DekFingerprint)
+                    retire.Add(box.BoxId);
             }
 
-            if (check.Value.Opens && check.Value.Fingerprint == covering.DekFingerprint)
-                retire.Add(box.BoxId);
+            // Another administrator of this PC may have built the strong box, with another password: the boxes this password opens
+            // are retired only when it opens the covering box too, or it would be left with nothing.
+            if (retire.Count > 0 && !(await queries.TryPasswordAsync(covering, slotId, password)).Opens)
+                return [];
+        }
+        catch (KdfBusyException)
+        {
+            return []; // try again at the next login
         }
 
         if (retire.Count == 0) return [];
 
         await scope.ServiceProvider.GetRequiredService<RecoveryEventPublisher>().PublishAsync(
-            EventTypes.RecoveryBoxRetire, new RecoveryBoxRetirePayload(retire, covering.BoxId));
+            EventTypes.RecoveryBoxRetire, new RecoveryBoxRetirePayload(retire, covering.BoxId, SameDoor: true));
         logger.LogInformation("Retired {Count} device recovery box(es) covered by strong box {Covering}", retire.Count, covering.BoxId);
         return retire;
     }

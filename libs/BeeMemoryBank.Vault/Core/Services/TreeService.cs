@@ -124,6 +124,7 @@ public class TreeService(IArticleRepository articleRepo, IFolderRepository folde
         // byte-for-byte — switching to an explicit comparer would reorder entries for non-ASCII paths.
         var ordered = filtered.OrderBy(p => p).ToList();
         var total = ordered.Count;
+        var totalArticles = ordered.Sum(p => articlesByPath.TryGetValue(p, out var arts) ? arts.Count : 0);
 
         var appliedOffset = Math.Max(0, offset);
         int? appliedLimit = limit.HasValue ? Math.Max(1, limit.Value) : null;
@@ -163,6 +164,7 @@ public class TreeService(IArticleRepository articleRepo, IFolderRepository folde
             Limit = appliedLimit,
             Offset = appliedOffset,
             Total = total,
+            TotalArticles = totalArticles,
             Truncated = truncated
         };
     }

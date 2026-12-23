@@ -24,8 +24,9 @@ public interface IRoleRepository
     /// transaction spanning two repositories that each open their own connection — a half-applied
     /// rename would leave users pointing at a role that no longer exists, which resolves
     /// fail-closed and locks all of them out. Deleting and recreating is the supported path.
+    /// False, with nothing written, when there is no such role or it would be opened while it has an allow rule.
     /// </summary>
-    Task UpdateAsync(string name, string displayName, string? description, string basePolicy);
+    Task<bool> UpdateAsync(string name, string displayName, string? description, string basePolicy);
 
     /// <summary>Deletes the role row (cascading its ACL rows). Returns false if no such role.
     /// Callers must go through <c>RoleService</c>, which refuses system roles and roles that

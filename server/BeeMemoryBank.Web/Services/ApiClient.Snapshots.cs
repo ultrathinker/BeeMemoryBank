@@ -21,54 +21,17 @@ public partial class ApiClient
         catch { return null; }
     }
 
-    public async Task<JsonElement?> CheckForUpdatesAsync(string manifestJson, string manifestSignatureBase64)
+    /// <summary>What the node says about the copy of the database it takes before an update; null when it could not be asked.</summary>
+    public async Task<PreUpdateCopyStateDto?> GetPreUpdateCopyAsync()
     {
-        try
-        {
-            var resp = await http.PostAsJsonAsync("/node/update/check", new { manifestJson, manifestSignatureBase64 }, JsonOpts);
-            if (resp.IsSuccessStatusCode)
-                return await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOpts);
-            return null;
-        }
-        catch { return null; }
+        try { return await http.GetFromJsonAsync<PreUpdateCopyStateDto>("/api/node/pre-update-copy", JsonOpts); }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException) { return null; }
     }
 
-    public async Task<JsonElement?> DownloadUpdateAsync(string manifestJson)
+    public async Task<bool> DismissPreUpdateCopyNoticeAsync()
     {
-        try
-        {
-            var resp = await http.PostAsJsonAsync("/node/update/download", new { manifestJson }, JsonOpts);
-            if (resp.IsSuccessStatusCode)
-                return await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOpts);
-            return null;
-        }
-        catch { return null; }
-    }
-
-    public async Task<bool> ApplyUpdateAsync()
-    {
-        try
-        {
-            var resp = await http.PostAsync("/node/update/apply", null);
-            return resp.IsSuccessStatusCode;
-        }
-        catch { return false; }
-    }
-
-    public async Task<JsonElement?> GetUpdateStatusAsync()
-    {
-        try { return await http.GetFromJsonAsync<JsonElement>("/node/update/status", JsonOpts); }
-        catch { return null; }
-    }
-
-    public async Task<bool> ResetUpdateAsync()
-    {
-        try
-        {
-            var resp = await http.PostAsync("/node/update/reset", null);
-            return resp.IsSuccessStatusCode;
-        }
-        catch { return false; }
+        var resp = await http.PostAsync("/api/node/pre-update-copy/dismiss", content: null);
+        return resp.IsSuccessStatusCode;
     }
 
     public async Task<List<SnapshotDto>?> GetSnapshotsAsync() =>
@@ -81,14 +44,14 @@ public partial class ApiClient
         return await resp.Content.ReadFromJsonAsync<SnapshotDto>(JsonOpts);
     }
 
-    public async Task<SnapshotUploadDto?> UploadSnapshotAsync(IFormFile file)
+    public async Task<SnapshotUploadDto?> UploadSnapshotAsync(Stream stream, string fileName, CancellationToken ct = default)
     {
         using var content = new MultipartFormDataContent();
-        using var streamContent = new StreamContent(file.OpenReadStream());
-        content.Add(streamContent, "file", file.FileName);
-        var resp = await http.PostAsync("/api/snapshots/upload", content);
+        using var streamContent = new StreamContent(stream);
+        content.Add(streamContent, "file", fileName);
+        var resp = await http.PostAsync("/api/snapshots/upload", content, ct);
         if (!resp.IsSuccessStatusCode) return null;
-        return await resp.Content.ReadFromJsonAsync<SnapshotUploadDto>(JsonOpts);
+        return await resp.Content.ReadFromJsonAsync<SnapshotUploadDto>(JsonOpts, ct);
     }
 
     /// <summary>
@@ -129,16 +92,24 @@ public partial class ApiClient
 
     public async Task<RestoreProgressDto?> GetRestoreProgressAsync()
     {
-        var resp = await http.GetAsync("/api/snapshots/restore/progress");
-        if (!resp.IsSuccessStatusCode) return null;
-        return await resp.Content.ReadFromJsonAsync<RestoreProgressDto>(JsonOpts);
+        // The sign-in page asks this: a node that does not listen yet, or does not answer, has no progress to tell.
+        try
+        {
+            var resp = await http.GetAsync("/api/snapshots/restore/progress");
+            if (!resp.IsSuccessStatusCode) return null;
+            return await resp.Content.ReadFromJsonAsync<RestoreProgressDto>(JsonOpts);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return null;
+        }
     }
 
-    public async Task<bool> ContinueRestoreWithoutBackupAsync(Guid eventId, string masterPassword)
+    public async Task<(bool Ok, bool WrongPassword)> ContinueRestoreWithoutBackupAsync(Guid eventId, string masterPassword)
     {
         var resp = await http.PostAsJsonAsync("/api/snapshots/restore/continue-without-backup",
             new { EventId = eventId, MasterPassword = masterPassword }, JsonOpts);
-        return resp.IsSuccessStatusCode;
+        return (resp.IsSuccessStatusCode, resp.StatusCode == System.Net.HttpStatusCode.Unauthorized);
     }
 
     public async Task<bool> CancelRestoreAsync(string eventId)
@@ -166,7 +137,7 @@ public partial class ApiClient
     }
 
     /// <param name="mode">What the restore does to this node's identity: see <see cref="RestoreModes"/>.</param>
-    public async Task<(bool ok, string? error, string? backupFileName)> RestoreSnapshotAsync(
+    public async Task<(bool ok, string? error, string? backupFileName, IReadOnlyList<string> warnings)> RestoreSnapshotAsync(
         string fileName, string masterPassword, bool createBackupFirst = true, string mode = RestoreModes.Standalone)
     {
         var resp = await http.PostAsync("/api/snapshots/restore",
@@ -175,7 +146,10 @@ public partial class ApiClient
         {
             var body = await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOpts);
             var backup = body.TryGetProperty("backupFileName", out var bp) ? bp.GetString() : null;
-            return (true, null, backup);
+            var warnings = body.TryGetProperty("warnings", out var w) && w.ValueKind == JsonValueKind.Array
+                ? w.EnumerateArray().Select(item => item.GetString() ?? "").Where(item => item.Length > 0).ToList()
+                : [];
+            return (true, null, backup, warnings);
         }
         var errBody = await resp.Content.ReadAsStringAsync();
         string error;
@@ -185,16 +159,24 @@ public partial class ApiClient
             error = doc.RootElement.GetProperty("error").GetString() ?? "Restore failed";
         }
         catch { error = "Restore failed"; }
-        return (false, error, null);
+        return (false, error, null, []);
     }
 
     // ─── DEK Rotation ─────────────────────────────────────────────────────────
 
     public async Task<DekRotationProgressDto?> GetDekRotationProgressAsync()
     {
-        var resp = await http.GetAsync("/api/dek-rotation/progress");
-        if (!resp.IsSuccessStatusCode) return null;
-        return await resp.Content.ReadFromJsonAsync<DekRotationProgressDto>(JsonOpts);
+        // The sign-in page asks this: a node that does not listen yet, or does not answer, has no progress to tell.
+        try
+        {
+            var resp = await http.GetAsync("/api/dek-rotation/progress");
+            if (!resp.IsSuccessStatusCode) return null;
+            return await resp.Content.ReadFromJsonAsync<DekRotationProgressDto>(JsonOpts);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return null;
+        }
     }
 
     public async Task<(bool Ok, string? CommitEventId, string? Error)> ProposeDekRotationAsync(string masterPassword)
@@ -407,3 +389,10 @@ public partial class ApiClient
         catch { return null; }
     }
 }
+
+/// <summary>The answer of <c>/api/node/pre-update-copy</c>: a copy that was not made, and the newest one that was.</summary>
+public sealed record PreUpdateCopyStateDto(PreUpdateCopyFailureDto? Failure, PreUpdateCopyInfoDto? Last);
+
+public sealed record PreUpdateCopyFailureDto(string Version, string Reason, DateTime AtUtc, bool Dismissed);
+
+public sealed record PreUpdateCopyInfoDto(string Path, DateTime TakenAtUtc, int FromSchema, int ToSchema, string FromVersion, string ToVersion);

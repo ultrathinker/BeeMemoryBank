@@ -16,7 +16,10 @@ public interface IRoleAclRepository
     /// calling this for a deny row is a no-op.</summary>
     Task SetReadOnlyAsync(string roleName, Guid folderId, AclEffect effect, bool isReadOnly);
 
-    /// <summary>Removes both the allow and the deny row for this (role, folder) pair.</summary>
+    /// <summary>
+    /// Removes both the allow and the deny row for this (role, folder) pair. For a folder that is there, also what rules of earlier folders
+    /// at its path left behind (they apply to it); for a deleted folder, only its own.
+    /// </summary>
     Task RemoveByRoleAndFolderAsync(string roleName, Guid folderId);
 
     /// <summary>Distinct roles carrying a rule for this folder. Used by cache invalidation to
@@ -33,4 +36,10 @@ public interface IRoleAclRepository
     /// Feeds the folder-marks overview; see <see cref="FolderAclMarkRow"/>.
     /// </summary>
     Task<List<FolderAclMarkRow>> ListMarkRowsAsync();
+
+    /// <summary>
+    /// The explicit choice of what holders of a role may see (<see cref="AccessModes"/>). <see cref="AccessModes.All"/> removes every allow
+    /// rule of the role, the read-only ones too (deny rules stay); <see cref="AccessModes.Listed"/> changes no rule.
+    /// </summary>
+    Task SetAccessModeAsync(string roleName, string accessMode);
 }

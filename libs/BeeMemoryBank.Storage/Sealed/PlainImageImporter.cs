@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using BeeMemoryBank.Storage.Sqlite;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 
@@ -128,14 +129,22 @@ public static class PlainImageImporter
         if (rc != raw.SQLITE_OK) throw new InvalidDataException($"The image could not be loaded (SQLite result {rc}).");
         try
         {
-            using var vacuum = connection.CreateCommand();
-            vacuum.CommandText = "VACUUM INTO " + SqlCipherScheme.VacuumIntoTarget(target, pageKey);
-            vacuum.ExecuteNonQuery();
-        }
-        catch (SqliteException ex) when (ex.SqliteErrorCode is 26 or 11) // not a database / malformed
-        {
-            TryDelete(target);
-            throw new InvalidDataException("The image is not a SQLite database.");
+            try
+            {
+                using var vacuum = connection.CreateCommand();
+                vacuum.CommandText = "VACUUM INTO " + SqlCipherScheme.VacuumIntoTarget(target, pageKey);
+                vacuum.ExecuteNonQuery();
+            }
+            catch (SqliteException ex) when (ex.SqliteErrorCode is 26 or 11) // not a database / malformed
+            {
+                throw new InvalidDataException("The image is not a SQLite database.");
+            }
+
+            // tbl_article and tbl_folder use TEXT PRIMARY KEY, so VACUUM INTO may renumber
+            // implicit rowids that external-content FTS5 tables join against.
+            // Keep verification outside the "not a SQLite database" catch above.
+            using var targetConn = SealedSqlite.OpenKeyed(target, pageKey, readOnly: false);
+            Fts5IndexVerifier.VerifyAndRebuild(targetConn);
         }
         catch
         {

@@ -70,10 +70,10 @@ PROJECTS
 # fallback is applied.  Names not here use their stable POSIX cksum bucket.
 fixed_class_shard() {
     case "$1" in
-        RestoreScenarioTests|RestoreWizardPageTests|SealMigrationApiTests|EndpointAuthGuardrailTests|BlindResticDefaultPasswordTests|BlindPhoneReplicaClientTests|MetadataKeyRotationTests|SnapshotSealedCreateTests) echo 0 ;;
-        AndroidBackupRestoreScenarioTests|RekeyKeyMaterialTests|RecoveryBoxLifecycleTests|ApiIntegrationTests|BaselineRestoreTests|BlindPhoneFormat2Tests|SealedProcessTests|JoinPeerTlsEndpointTests|McpSessionGuardMiddlewareTests) echo 1 ;;
-        RecoverAccessEndpointTests|SealedApiGateTests|SealRollbackTests|SessionCookieSecureFlagTests|BlindPairingSeedTests|BlindBackupEndpointsTests|BlindPhonePullClientTests|BlindConsolePasswordTests|SealedRelayTests) echo 2 ;;
-        BlindStartupTests|RecoveryWarningsPageTests|RecoverAccessPageTests|SealPreflightApiTests|RekeyReportEndpointTests|JoinByCodeThroughTheDoorTests|BlindPhoneReplicaVerificationTests|BlindConsoleAuthTests|BaselineRestoreSourcesTests|ServerAutoUnlockEndpointsTests) echo 3 ;;
+        RestoreScenarioTests|AndroidBackupRestoreScenarioTests|BaselineRestoreSourcesTests|BaselineRestoreTests|BlindPhoneReplicaClientTests|BlindResticDefaultPasswordTests|DreamEngineTests|EndpointAuthGuardrailTests|MetadataKeyRotationTests|PasswordHintEndpointTests|RekeyKeyMaterialTests|RestoreSealedTargetTests|RestoreWizardEncryptedEndTests|RestoreWizardPageTests|RestoreWizardRuleTests|SealIntentHostTests|SealIntentRestoreTests|SealMigrationApiTests|SnapshotSealedCreateTests) echo 0 ;;
+        McpSessionGuardMiddlewareTests|RecoveryBoxLifecycleTests|SealedProcessTests) echo 1 ;;
+        BlindBackupEndpointsTests|BlindConsolePasswordTests|BlindPairingSeedTests|BlindPhoneFormat2Tests|BlindPhonePullClientTests|JoinPeerTlsEndpointTests|ProviderFailoverTests|RecoverAccessEndpointTests|SealRollbackTests|SealedApiGateTests|SealedRelayTests|SessionCookieSecureFlagTests|SyncContactStatusTests) echo 2 ;;
+        AnonymousInternetCallerTests|ApiIntegrationTests|BlindConsoleAuthTests|BlindInviteTests|BlindPhoneReplicaVerificationTests|BlindStartupTests|JoinByCodeThroughTheDoorTests|ProviderRegistryTests|RecoverAccessPageTests|RecoveryWarningsPageTests|RekeyReportEndpointTests|SealPreflightApiTests|ServerAutoUnlockEndpointsTests) echo 3 ;;
         *) return 1 ;;
     esac
 }

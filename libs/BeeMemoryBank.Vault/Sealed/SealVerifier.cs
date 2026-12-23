@@ -1,6 +1,6 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Boot;
@@ -19,8 +19,16 @@ namespace BeeMemoryBank.Vault.Sealed;
 /// <param name="DatabaseKey">The database key the targets are sealed under.</param>
 /// <param name="Generation">Its generation (1 at the migration).</param>
 /// <param name="CandidateDeks">The master DEKs of the session, current first; the verifier copies what it needs and never clears them.</param>
+/// <param name="VaultRebuiltFtsIndexes">FTS5 indexes rebuilt on the target vault copy by <c>SealMigrationService.SealTo</c> in this run.
+/// When <c>null</c> (not supplied), verification fails closed and treats no index as rebuilt: every shadow table is strictly
+/// compared and <c>Search</c> compares source and target directly. (Resume after a crash never invokes <c>SealVerifier</c>:
+/// <c>SealJournal.Building</c> discards targets and <c>SealJournal.Verified</c> completes the swap without re-verifying.)</param>
+/// <param name="ChatRebuiltFtsIndexes">FTS5 indexes rebuilt on the target chat copy by <c>SealMigrationService.SealTo</c> in this run,
+/// tracked separately from the vault copy. When <c>null</c>, every shadow table of the chat database is strictly compared.</param>
 public sealed record SealVerifyInput(string VaultSource, string VaultTarget, string? ChatSource, string? ChatTarget, string BootTarget,
-    byte[] DatabaseKey, int Generation, IReadOnlyList<byte[]> CandidateDeks);
+    byte[] DatabaseKey, int Generation, IReadOnlyList<byte[]> CandidateDeks,
+    IReadOnlySet<string>? VaultRebuiltFtsIndexes = null,
+    IReadOnlySet<string>? ChatRebuiltFtsIndexes = null);
 
 /// <summary>
 /// Verification of the migration targets before the journal says <c>verified</c> (docs/design/step-b-spec.md 10.5, MUST): the targets are read
@@ -45,9 +53,11 @@ public static class SealVerifier
         {
             var vaultKeys = new InMemoryVaultKeySource(vaultKey, chatKey);
 
-            await VerifyFileAsync(input.VaultSource, input.VaultTarget, vaultKey, "vault");
+            var vaultRebuilt = input.VaultRebuiltFtsIndexes;
+            var chatRebuilt = input.ChatRebuiltFtsIndexes;
+            await VerifyFileAsync(input.VaultSource, input.VaultTarget, vaultKey, "vault", vaultRebuilt);
             if (input.ChatSource is not null && input.ChatTarget is not null)
-                await VerifyFileAsync(input.ChatSource, input.ChatTarget, chatKey, "chat");
+                await VerifyFileAsync(input.ChatSource, input.ChatTarget, chatKey, "chat", chatRebuilt);
 
             // The vault's own checks: log position, migration ledger, sentinel, bodies, tree, search.
             using (var source = OpenPlain(input.VaultSource))
@@ -58,7 +68,7 @@ public static class SealVerifier
                 Sentinel(target, tdek);
                 var sample = Tree(source, target);
                 await Bodies(input.VaultTarget, vaultKeys, target, tdek);
-                Search(source, target, sample.Titles);
+                Search(source, target, sample.Articles, articleFtsRebuilt: vaultRebuilt?.Contains("fts_article") == true);
                 RawScan(input.VaultTarget, sample);
             }
             if (input.ChatTarget is not null) RawScan(input.ChatTarget, new Sample([], []));
@@ -78,7 +88,7 @@ public static class SealVerifier
         public IReadOnlyList<byte[]> Candidates { get; } = candidates;
     }
 
-    private sealed record Sample(IReadOnlyList<string> Titles, IReadOnlyList<string> Paths);
+    private sealed record Sample(IReadOnlyList<(string Id, string Title)> Articles, IReadOnlyList<string> Paths);
 
     private static SqliteConnection OpenPlain(string path)
     {
@@ -89,7 +99,8 @@ public static class SealVerifier
 
     // ---- 1. integrity -----------------------------------------------------------------------------------------------------------------
 
-    private static async Task VerifyFileAsync(string sourcePath, string targetPath, byte[] key, string label)
+    internal static async Task VerifyFileAsync(string sourcePath, string targetPath, byte[] key, string label,
+        IReadOnlySet<string>? rebuiltFtsIndexes = null)
     {
         try
         {
@@ -105,8 +116,13 @@ public static class SealVerifier
             var targetTables = Tables(target);
             if (!sourceTables.SequenceEqual(targetTables, StringComparer.Ordinal))
                 throw new SealMigrationException(SealFailures.VerifyCounts, $"The encrypted copy of the {label} database does not have the tables of the original.");
+            // Skip shadow-table row counts ONLY for FTS5 indexes that SealTo actually rebuilt on
+            // the target (segment consolidation changes shadow row counts). Shadow tables of every
+            // index that was not rebuilt are still strictly compared against the source.
+            var skippedShadowTables = RebuiltShadowTables(rebuiltFtsIndexes);
             foreach (var table in sourceTables)
             {
+                if (skippedShadowTables.Contains(table)) continue;
                 var (inSource, inTarget) = (RowCount(source, table, label), RowCount(target, table, label));
                 if (inSource != inTarget)
                     throw new SealMigrationException(SealFailures.VerifyCounts,
@@ -125,6 +141,16 @@ public static class SealVerifier
 
     private static List<string> Tables(SqliteConnection c) =>
         c.Query<string>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").ToList();
+
+    private static HashSet<string> RebuiltShadowTables(IReadOnlySet<string>? rebuiltFtsIndexes)
+    {
+        var shadow = new HashSet<string>(StringComparer.Ordinal);
+        if (rebuiltFtsIndexes is null || rebuiltFtsIndexes.Count == 0) return shadow;
+        foreach (var vt in rebuiltFtsIndexes)
+            foreach (var suffix in new[] { "_config", "_content", "_data", "_docsize", "_idx" })
+                shadow.Add(vt + suffix);
+        return shadow;
+    }
 
     /// <summary>
     /// The rows of a table. A table that cannot be counted (a search index whose module is not loaded, a damaged one) fails the verification: it used to count -1 on
@@ -211,26 +237,376 @@ public static class SealVerifier
         if (Folders(source) != Folders(target) || Titles(source) != Titles(target))
             throw new SealMigrationException(SealFailures.VerifyTree, "The folders or titles of the encrypted copy differ from the original.");
 
-        var titles = source.Query<string?>("SELECT title FROM tbl_article WHERE title IS NOT NULL ORDER BY RANDOM() LIMIT @n", new { n = SampleCount })
-            .Where(t => !string.IsNullOrEmpty(t)).Select(t => t!).ToList();
+        var articles = source.Query<(string Id, string? Title)>(
+                "SELECT id, title FROM tbl_article WHERE title IS NOT NULL AND title <> '' ORDER BY RANDOM() LIMIT @n",
+                new { n = SampleCount })
+            .Select(a => (a.Id, a.Title!)).ToList();
         var paths = source.Query<string?>("SELECT path FROM tbl_folder WHERE path IS NOT NULL ORDER BY RANDOM() LIMIT @n", new { n = SampleCount })
             .Where(t => !string.IsNullOrEmpty(t)).Select(t => t!).ToList();
-        return new Sample(titles, paths);
+        return new Sample(articles, paths);
     }
 
-    internal static void Search(SqliteConnection source, SqliteConnection target, IReadOnlyList<string> titles)
+    private static readonly char[] WordSeparators = [' ', '-', '_', '.', ',', ':', ';', '/', '\\'];
+
+    private static string? FirstSearchWord(string title) =>
+        title.Split(WordSeparators, StringSplitOptions.RemoveEmptyEntries)
+            .FirstOrDefault(w => w.Length >= 3 && w.All(char.IsLetterOrDigit));
+
+    private const string RefFtsTable = "fts_article_ref";
+
+    private static readonly Regex UsingFts5Regex = new(@"\bUSING\s+fts5\s*\(", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string QuoteIdent(string ident) => "\"" + ident.Replace("\"", "\"\"") + "\"";
+
+    private static bool TryBuildReferenceFtsPlan(string? schemaSql, string refTableName, out string createSql, out List<string> columns)
     {
-        foreach (var title in titles.Take(5))
+        createSql = string.Empty;
+        columns = [];
+        if (string.IsNullOrWhiteSpace(schemaSql)) return false;
+
+        var match = UsingFts5Regex.Match(schemaSql);
+        if (!match.Success) return false;
+
+        var openIdx = match.Index + match.Length - 1;
+        var closeIdx = FindMatchingCloseParen(schemaSql, openIdx);
+        if (closeIdx < 0) return false;
+
+        var inner = schemaSql[(openIdx + 1)..closeIdx];
+        var parts = SplitTopLevelComma(inner);
+        var keptParts = new List<string>(parts.Count + 1);
+        foreach (var rawPart in parts)
         {
-            var word = title.Split([' ', '-', '_', '.', ',', ':', ';', '/', '\\'], StringSplitOptions.RemoveEmptyEntries)
-                .FirstOrDefault(w => w.Length >= 3 && w.All(char.IsLetterOrDigit));
-            if (word is null) continue;
+            var part = rawPart.Trim();
+            if (part.Length == 0) continue;
+
+            var eqIdx = FindTopLevelEquals(part);
+            if (eqIdx >= 0)
+            {
+                var key = part[..eqIdx].Trim().ToLowerInvariant();
+                if (key == "content") continue;
+                if (key == "content_rowid")
+                {
+                    var val = UnquoteSimple(part[(eqIdx + 1)..].Trim()).ToLowerInvariant();
+                    if (val is not ("rowid" or "_rowid_" or "oid"))
+                        return false;
+                    continue;
+                }
+                keptParts.Add(part);
+            }
+            else
+            {
+                if (!TryReadLeadingIdentifier(part, out var colName))
+                    return false;
+                columns.Add(colName);
+                keptParts.Add(part);
+            }
+        }
+
+        if (columns.Count == 0) return false;
+        keptParts.Add("content=''");
+        createSql = $"CREATE VIRTUAL TABLE {QuoteIdent(refTableName)} USING fts5({string.Join(", ", keptParts)})";
+        return true;
+    }
+
+    private static int FindMatchingCloseParen(string sql, int openIdx)
+    {
+        var depth = 0;
+        for (var i = openIdx; i < sql.Length; i++)
+        {
+            var ch = sql[i];
+            if (ch is '\'' or '"' or '`')
+            {
+                i = SkipQuoted(sql, i, ch);
+                if (i < 0) return -1;
+            }
+            else if (ch == '[')
+            {
+                i = sql.IndexOf(']', i + 1);
+                if (i < 0) return -1;
+            }
+            else if (ch == '(') depth++;
+            else if (ch == ')')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int SkipQuoted(string sql, int start, char quote)
+    {
+        for (var i = start + 1; i < sql.Length; i++)
+        {
+            if (sql[i] == quote)
+            {
+                if (i + 1 < sql.Length && sql[i + 1] == quote) { i++; continue; }
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static List<string> SplitTopLevelComma(string text)
+    {
+        var result = new List<string>();
+        var start = 0;
+        var depth = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch is '\'' or '"' or '`')
+            {
+                var end = SkipQuoted(text, i, ch);
+                if (end < 0) break;
+                i = end;
+            }
+            else if (ch == '[')
+            {
+                var end = text.IndexOf(']', i + 1);
+                if (end < 0) break;
+                i = end;
+            }
+            else if (ch == '(') depth++;
+            else if (ch == ')' && depth > 0) depth--;
+            else if (ch == ',' && depth == 0)
+            {
+                result.Add(text[start..i]);
+                start = i + 1;
+            }
+        }
+        result.Add(text[start..]);
+        return result;
+    }
+
+    private static int FindTopLevelEquals(string text)
+    {
+        var depth = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch is '\'' or '"' or '`')
+            {
+                var end = SkipQuoted(text, i, ch);
+                if (end < 0) return -1;
+                i = end;
+            }
+            else if (ch == '[')
+            {
+                var end = text.IndexOf(']', i + 1);
+                if (end < 0) return -1;
+                i = end;
+            }
+            else if (ch == '(') depth++;
+            else if (ch == ')' && depth > 0) depth--;
+            else if (ch == '=' && depth == 0) return i;
+        }
+        return -1;
+    }
+
+    private static string UnquoteSimple(string value)
+    {
+        if (value.Length >= 2 &&
+            ((value[0] == '\'' && value[^1] == '\'') ||
+             (value[0] == '"' && value[^1] == '"') ||
+             (value[0] == '`' && value[^1] == '`') ||
+             (value[0] == '[' && value[^1] == ']')))
+            return value[1..^1];
+        return value;
+    }
+
+    private static bool TryReadLeadingIdentifier(string text, out string name)
+    {
+        name = string.Empty;
+        var span = text.AsSpan().TrimStart();
+        if (span.IsEmpty) return false;
+        var first = span[0];
+        if (first is '"' or '`' or '\'')
+        {
+            var sb = new StringBuilder();
+            for (var i = 1; i < span.Length; i++)
+            {
+                if (span[i] == first)
+                {
+                    if (i + 1 < span.Length && span[i + 1] == first) { sb.Append(first); i++; continue; }
+                    name = sb.ToString();
+                    return name.Length > 0;
+                }
+                sb.Append(span[i]);
+            }
+            return false;
+        }
+        if (first == '[')
+        {
+            var end = span.IndexOf(']');
+            if (end <= 1) return false;
+            name = span[1..end].ToString();
+            return true;
+        }
+        var len = 0;
+        while (len < span.Length && (char.IsLetterOrDigit(span[len]) || span[len] == '_')) len++;
+        if (len == 0) return false;
+        name = span[..len].ToString();
+        return true;
+    }
+
+    private static SqliteConnection BuildInMemoryReferenceIndex(SqliteConnection target)
+    {
+        string? schemaSql;
+        try
+        {
+            schemaSql = target.ExecuteScalar<string?>(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'fts_article'");
+        }
+        catch (SqliteException ex)
+        {
+            throw new SealMigrationException(SealFailures.VerifyTree,
+                $"The search index definition could not be read from the encrypted copy (SQLite result {ex.SqliteErrorCode}).");
+        }
+
+        if (!TryBuildReferenceFtsPlan(schemaSql, RefFtsTable, out var createSql, out var columns))
+            throw new SealMigrationException(SealFailures.VerifyTree,
+                "The reference search index could not be built from the encrypted copy's schema.");
+
+        var refConn = new SqliteConnection("Data Source=:memory:;Pooling=false");
+        try
+        {
+            refConn.Open();
+            refConn.Execute("PRAGMA temp_store = MEMORY;");
+            refConn.Execute(createSql);
+
+            var selectCols = string.Join(", ", columns.Select(QuoteIdent));
+            var paramNames = string.Join(", ", Enumerable.Range(0, columns.Count).Select(i => $"@c{i}"));
+            var selectSql = $"SELECT rowid, {selectCols} FROM tbl_article";
+            var insertSql = $"INSERT INTO {QuoteIdent(RefFtsTable)}(rowid, {selectCols}) VALUES (@rowid, {paramNames})";
+
+            using var refTx = refConn.BeginWriteTransaction();
+            using var insertCmd = refConn.CreateCommand();
+            insertCmd.Transaction = refTx;
+            insertCmd.CommandText = insertSql;
+            var rowIdParam = insertCmd.CreateParameter();
+            rowIdParam.ParameterName = "@rowid";
+            insertCmd.Parameters.Add(rowIdParam);
+            var colParams = new SqliteParameter[columns.Count];
+            for (var i = 0; i < columns.Count; i++)
+            {
+                var p = insertCmd.CreateParameter();
+                p.ParameterName = $"@c{i}";
+                insertCmd.Parameters.Add(p);
+                colParams[i] = p;
+            }
+
+            using var readCmd = target.CreateCommand();
+            readCmd.CommandText = selectSql;
+            using var reader = readCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                rowIdParam.Value = reader.GetInt64(0);
+                for (var i = 0; i < columns.Count; i++)
+                    colParams[i].Value = reader.IsDBNull(i + 1) ? DBNull.Value : reader.GetValue(i + 1);
+                insertCmd.ExecuteNonQuery();
+            }
+            refTx.Commit();
+            return refConn;
+        }
+        catch (SqliteException ex)
+        {
+            refConn.Dispose();
+            throw new SealMigrationException(SealFailures.VerifyTree,
+                $"The reference search index could not be built in memory (SQLite result {ex.SqliteErrorCode}).");
+        }
+        catch
+        {
+            refConn.Dispose();
+            throw;
+        }
+    }
+
+    internal static void Search(SqliteConnection source, SqliteConnection target, IReadOnlyList<string> titles) =>
+        Search(source, target, titles.Select(t => (string.Empty, t)).ToList(), articleFtsRebuilt: false);
+
+    internal static void Search(SqliteConnection source, SqliteConnection target,
+        IReadOnlyList<(string Id, string Title)> articles, bool articleFtsRebuilt)
+    {
+        if (!articleFtsRebuilt)
+        {
+            foreach (var (_, title) in articles.Take(5))
+            {
+                var word = FirstSearchWord(title);
+                if (word is null) continue;
+                var query = "\"" + word + "\"";
+                // Two readers side by side, row by row (buffered: false): a common word matches every note of a big vault, and a list per side would hold them all.
+                // Join against tbl_article so a drifted rowid in fts_article fails verification even if the FTS shadow table alone holds the same rowids.
+                IEnumerable<string> MatchIds(SqliteConnection c) =>
+                    c.Query<string>(
+                        "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH @q ORDER BY a.id",
+                        new { q = query }, buffered: false);
+
+                if (!SameOrdered(MatchIds(source), MatchIds(target), StringComparer.Ordinal))
+                    throw new SealMigrationException(SealFailures.VerifyTree, "A search in the encrypted copy finds other articles than in the original, or could not be run on one of them.");
+            }
+            return;
+        }
+
+        // When SealTo rebuilt fts_article, the source index is known to have drifted and cannot
+        // be trusted as the oracle. Collect the searchable queries from the sampled articles,
+        // then build a contentless in-memory FTS5 reference index using the exact same schema
+        // definition as target's fts_article and populated from target's tbl_article. Plaintext
+        // titles never touch disk, and tokenization is performed solely by FTS5 itself.
+        var sampled = new List<(string Id, string Word)>(5);
+        foreach (var (articleId, title) in articles.Take(5))
+        {
+            var word = FirstSearchWord(title);
+            if (word is not null)
+                sampled.Add((articleId, word));
+        }
+        if (sampled.Count == 0) return;
+
+        using var refConn = BuildInMemoryReferenceIndex(target);
+        foreach (var (articleId, word) in sampled)
+        {
             var query = "\"" + word + "\"";
-            // Two readers side by side, row by row (buffered: false): a common word matches every note of a big vault, and a list per side would hold them all.
-            IEnumerable<long> Ids(SqliteConnection c) =>
-                c.Query<long>("SELECT rowid FROM fts_article WHERE fts_article MATCH @q ORDER BY rowid", new { q = query }, buffered: false);
-            if (!SameOrderedIds(Ids(source), Ids(target)))
-                throw new SealMigrationException(SealFailures.VerifyTree, "A search in the encrypted copy finds other articles than in the original, or could not be run on one of them.");
+            long? targetRowId = null;
+            if (!string.IsNullOrEmpty(articleId))
+            {
+                targetRowId = target.ExecuteScalar<long?>(
+                    "SELECT rowid FROM tbl_article WHERE id = @id", new { id = articleId });
+                if (targetRowId is null)
+                    throw new SealMigrationException(SealFailures.VerifyTree, "A sampled article is missing from the encrypted copy.");
+            }
+
+            var expectedHasSelf = targetRowId is null;
+            var actualHasSelf = targetRowId is null;
+            IEnumerable<long> ExpectedRowIds()
+            {
+                foreach (var rowId in refConn.Query<long>(
+                    $"SELECT rowid FROM {QuoteIdent(RefFtsTable)} WHERE {QuoteIdent(RefFtsTable)} MATCH @q ORDER BY rowid",
+                    new { q = query }, buffered: false))
+                {
+                    if (targetRowId.HasValue && rowId == targetRowId.Value)
+                        expectedHasSelf = true;
+                    yield return rowId;
+                }
+            }
+
+            IEnumerable<long> ActualRowIds()
+            {
+                foreach (var rowId in target.Query<long>(
+                    "SELECT rowid FROM fts_article WHERE fts_article MATCH @q ORDER BY rowid",
+                    new { q = query }, buffered: false))
+                {
+                    if (targetRowId.HasValue && rowId == targetRowId.Value)
+                        actualHasSelf = true;
+                    yield return rowId;
+                }
+            }
+
+            // If the in-memory FTS5 reference index itself does not return the sampled article for a
+            // candidate word from its own title, FTS5 does not treat that text as a token for the
+            // article: skip the self-match requirement while still requiring both indexes to agree.
+            if (!SameOrderedIds(ExpectedRowIds(), ActualRowIds()) || (expectedHasSelf && !actualHasSelf))
+                throw new SealMigrationException(SealFailures.VerifyTree,
+                    "A search in the encrypted copy does not match the reference search index built from its articles.");
         }
     }
 
@@ -239,7 +615,10 @@ public static class SealVerifier
     /// grow with the number of matches). A reader that fails is NOT the same as the other one (fail closed): the word is a quoted run of letters and digits, so a
     /// query that cannot run means the index is missing or damaged, and two copies whose indexes nobody could read are not two copies that agree.
     /// </summary>
-    internal static bool SameOrderedIds(IEnumerable<long> source, IEnumerable<long> target)
+    internal static bool SameOrderedIds(IEnumerable<long> source, IEnumerable<long> target) =>
+        SameOrdered(source, target, EqualityComparer<long>.Default);
+
+    internal static bool SameOrdered<T>(IEnumerable<T> source, IEnumerable<T> target, IEqualityComparer<T> comparer)
     {
         using var a = source.GetEnumerator();
         using var b = target.GetEnumerator();
@@ -252,11 +631,11 @@ public static class SealVerifier
             if (failedA || failedB) return false;
             if (hasA != hasB) return false;
             if (!hasA) return true;
-            if (a.Current != b.Current) return false;
+            if (!comparer.Equals(a.Current, b.Current)) return false;
         }
     }
 
-    private static bool Step(IEnumerator<long> reader, ref bool failed)
+    private static bool Step<T>(IEnumerator<T> reader, ref bool failed)
     {
         try { return reader.MoveNext(); }
         catch (SqliteException) { failed = true; return false; }
@@ -271,7 +650,7 @@ public static class SealVerifier
         if (fs.Read(head) == head.Length && head.SequenceEqual(SqliteMagic))
             throw new SealMigrationException(SealFailures.VerifyScan, "The encrypted copy starts like a plain SQLite file.");
 
-        var needles = sample.Titles.Concat(sample.Paths).Select(Encoding.UTF8.GetBytes).Where(b => b.Length >= MinNeedleBytes).Distinct(new BytesComparer()).ToList();
+        var needles = sample.Articles.Select(a => a.Title).Concat(sample.Paths).Select(Encoding.UTF8.GetBytes).Where(b => b.Length >= MinNeedleBytes).Distinct(new BytesComparer()).ToList();
         if (needles.Count == 0) return;
         fs.Position = 0;
         var overlap = needles.Max(n => n.Length) - 1;

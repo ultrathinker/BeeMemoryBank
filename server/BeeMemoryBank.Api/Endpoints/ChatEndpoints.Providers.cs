@@ -98,7 +98,8 @@ public static partial class ChatEndpoints
         // The approval names the host the person was shown ("Notes and chat content will be sent to <host>. Approve?"); if the provider
         // points somewhere else by the time it arrives, nothing is approved.
         group.MapPost("/providers/{id:guid}/approve", async (Guid id, ApproveProviderRequest req, ChatProviderRepository providers,
-            ChatSettingsRepository repo, ModelClientRegistry clients, SessionService session, IAuditLogRepository audit, HttpContext ctx) =>
+            ChatSettingsRepository repo, ModelClientRegistry clients, SessionService session, IAuditLogRepository audit, IUserRepository users,
+            HttpContext ctx) =>
         {
             if (!session.IsUnlocked)
                 return Results.Json(new ErrorResponse("Vault is locked"), statusCode: 409);
@@ -118,7 +119,8 @@ public static partial class ChatEndpoints
                     $"The provider's address changed: it now sends to {host}. Reload the page and confirm that host."), statusCode: 409);
 
             var userId = CallerIdentity.Extract(ctx).UserId;
-            await providers.ApproveAsync(provider, userId);
+            var person = userId is { } uid ? (await users.GetByIdAsync(uid))?.PersonId : null;
+            await providers.ApproveAsync(provider, userId, person);
             await audit.LogAsync("chat_provider", id.ToString(), "chat_provider_approved", "web",
                 $"Model provider '{provider.Name}' approved by user {userId?.ToString() ?? "unknown"}: notes and chat content may be sent to {host}");
             return Results.Ok((await ListProviderResponsesAsync(providers, repo, clients)).First(p => p.Id == id));

@@ -61,13 +61,16 @@ public class CompactionService(
         var minSeq = await eventLogRepo.GetMinSequenceAsync();
         var totalEvents = await eventLogRepo.GetTotalCountAsync();
 
-        // How far peers have read OUR event log (tbl_sync_push_position — filled when peers
-        // POST /api/sync/report-position). LEFT JOIN on whitelist so never-synced peers are visible.
-        var allPeers = await syncPushPositionRepo.GetAllActivePeersWithPushPositionsAsync();
+        // How far peers have read OUR event log. A peer's own report (POST /api/sync/report-position) is the answer: the delivery
+        // watermark also moves when a page is merely served, so it can be far ahead of what the peer has taken. A peer that never
+        // reported never pulled from this node and is only pushed to, so what it took is what it was sent.
+        // LEFT JOIN on whitelist so never-synced peers are visible.
+        var allPeers = (await syncPushPositionRepo.GetAllActivePeersWithPushPositionsAsync())
+            .Select(p => (p.NodeId, Read: p.ReportedSeq ?? p.LastPushedSeq, p.PushedAt)).ToList();
 
         List<string> warnings = [];
         var peerPositions = allPeers.Select(p => new PeerPosition(
-            p.NodeId, p.LastPushedSeq ?? -1, p.PushedAt ?? DateTime.MinValue)).ToList();
+            p.NodeId, p.Read ?? -1, p.PushedAt ?? DateTime.MinValue)).ToList();
 
         if (headSeq == 0 || minSeq == null || totalEvents == 0)
         {
@@ -92,8 +95,8 @@ public class CompactionService(
                 EventsToDelete: 0, EventsRemaining: totalEvents);
         }
 
-        var syncedPeers = allPeers.Where(p => p.LastPushedSeq != null).ToList();
-        var neverSyncedPeers = allPeers.Where(p => p.LastPushedSeq == null).ToList();
+        var syncedPeers = allPeers.Where(p => p.Read != null).ToList();
+        var neverSyncedPeers = allPeers.Where(p => p.Read == null).ToList();
 
         // Peer-safety check: every synced peer must be WITHIN the last TargetKeepCount events
         // of head — otherwise compaction would cut them off. Count = events with seq > peer_pos.
@@ -104,7 +107,7 @@ public class CompactionService(
 
         foreach (var peer in syncedPeers)
         {
-            var peerBehindCount = await eventLogRepo.CountEventsAfterSequenceAsync(peer.LastPushedSeq!.Value);
+            var peerBehindCount = await eventLogRepo.CountEventsAfterSequenceAsync(peer.Read!.Value);
             if (peerBehindCount >= TargetKeepCount)
             {
                 atRiskPeers.Add(peer.NodeId);
@@ -157,6 +160,21 @@ public class CompactionService(
             Reason: $"Keep the {TargetKeepCount} most recent operations, delete the rest.",
             Warnings: warnings, PeerPositions: peerPositions,
             EventsToDelete: eventsToDelete, EventsRemaining: TargetKeepCount);
+    }
+
+    /// <summary>
+    /// The compaction that runs by itself (after a key rotation): a log with nothing to remove is left alone and says nothing.
+    /// Anything that stands in the way of a compaction that is due (a peer that would be cut off) is thrown as usual.
+    /// </summary>
+    public async Task ExecuteIfDueAsync(string reason)
+    {
+        var preview = await PreviewAsync();
+        if (!preview.CanCompact && preview.AtRiskPeers is not { Count: > 0 })
+        {
+            logger.LogDebug("Compaction not needed: {Reason}", preview.Reason);
+            return;
+        }
+        await ExecuteAsync(reason: reason);
     }
 
     public async Task<CompactionResult> ExecuteAsync(
@@ -256,9 +274,11 @@ public class CompactionService(
         int deleted;
         using (var conn = connFactory.CreateConnection())
         {
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             try
             {
+                // Their effect stays in the database: a peer that still holds one of these must not have it applied again.
+                await CoveredEvents.RecordAsync(conn, tx, cp);
                 deleted = await conn.ExecuteAsync(
                     @"DELETE FROM tbl_event
                       WHERE sequence_num <= @cp

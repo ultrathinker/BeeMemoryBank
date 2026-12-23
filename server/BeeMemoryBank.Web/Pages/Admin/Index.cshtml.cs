@@ -23,10 +23,13 @@ public class IndexModel(ApiClient api) : AdminPageModel(api)
             LoadRecoveryKeyStatusAsync(),
             LoadPeerPendingRotationsAsync(),
             Api.GetRestoredPeersAsync().ContinueWith(t => RestoredPeers = t.Result),
-            Api.GetOffboardingsAsync().ContinueWith(t => OpenRemovals = (t.Result ?? []).Where(r => r.Open).ToList()));
+            Api.GetOffboardingsAsync().ContinueWith(t => OpenRemovals = (t.Result ?? []).Where(r => r.Open).ToList()),
+            LoadPreUpdateCopyAsync());
     }
 
     public Task<IActionResult> OnPostDismissPasswordNoticeAsync() => DismissPasswordNoticeAsync();
+
+    public Task<IActionResult> OnPostDismissPreUpdateCopyNoticeAsync() => DismissPreUpdateCopyNoticeAsync();
 
     public Task<IActionResult> OnPostDismissRecoveryKeyNoticeAsync() => DismissRecoveryKeyNoticeAsync();
 

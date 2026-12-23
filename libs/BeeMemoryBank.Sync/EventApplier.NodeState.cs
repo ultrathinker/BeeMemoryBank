@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Text.Json;
 using BeeMemoryBank.Core.Models;
 using Dapper;
@@ -34,7 +35,7 @@ public partial class EventApplier
         var eventId = evt.EventId.ToString("D");
 
         using var conn = connFactory.CreateConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         var stored = await conn.QueryFirstOrDefaultAsync<(long LamportTs, string? EventId)?>(
             "SELECT lamport_ts, event_id FROM tbl_node_state WHERE node_id = @Id COLLATE NOCASE",
             new { Id = Id(subject) }, tx);

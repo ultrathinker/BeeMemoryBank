@@ -313,12 +313,6 @@ public class EventApplierTransactionalityTests : IAsyncLifetime
     /// event succeeds and produces the correct final content, rather than tying LWW against a
     /// half-applied row and stranding the real body in tbl_conflict_version.
     ///
-    /// <para>
-    /// Note this path DOES re-run the pre-update conflict-version snapshot on retry (it's taken
-    /// before the transactional part, since IConflictVersionRepository has no transaction overload —
-    /// see the comment in ApplyArticleUpdateCoreAsync) — that's an accepted, harmless duplicate of
-    /// the SAME old content, not data loss, and is asserted on explicitly below rather than ignored.
-    /// </para>
     /// </summary>
     [Fact]
     public async Task ArticleUpdate_RetryAfterTransientFailure_SelfHeals()
@@ -347,12 +341,10 @@ public class EventApplierTransactionalityTests : IAsyncLifetime
             await CiphertextOfAsync(updatePayload),
             "the healed retry must store the UPDATED body ('Body B'), not the stale pre-update one");
 
-        // A LWW-winning update always snapshots the row it overwrites (see ApplyArticleUpdateCoreAsync).
-        // Retrying the identical event re-reads the same still-unchanged pre-update row and takes that
-        // snapshot again — a harmless duplicate of the SAME old content, never data loss, which is
-        // exactly why it's safe for that step to live outside the transaction.
+        // The copy of the replaced text is written in the same transaction as the article, so the failed attempt left
+        // none and the healed one exactly one.
         (await conn.ExecuteScalarAsync<int>("SELECT count(*) FROM tbl_conflict_version WHERE article_id = @id", new { id = article.Id }))
-            .Should().BeGreaterThanOrEqualTo(1, "the pre-update content must have been preserved as a conflict version");
+            .Should().Be(1, "the pre-update content must have been preserved as a conflict version");
     }
 
     // ───────────────────── M9: ArticleWriteLock ─────────────────────

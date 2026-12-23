@@ -80,10 +80,11 @@ public static class UserEndpoints
                 if (PasswordHintPolicy.Validate(req.PasswordHint, req.Password, req.Username) is { } hintProblem)
                     return Results.BadRequest(new ErrorResponse(hintProblem));
 
-                var user = await userService.CreateUserAsync(req.Username, req.DisplayName, req.Password, req.Role, req.ChatAccess, req.PasswordHint);
+                var user = await userService.CreateUserAsync(req.Username, req.DisplayName, req.Password, req.Role, req.ChatAccess, req.PasswordHint, req.AccessMode,
+                    CallerIdentity.Extract(ctx).UserId);
                 var actor = ctx.Request.Headers["X-User-Id"].FirstOrDefault() ?? "system";
                 await auditRepo.LogAsync("user", user.Id.ToString(), "user_created", "web",
-                    $"User '{user.Username}' (role={user.Role}) created by user {actor}");
+                    $"User '{user.Username}' (role={user.Role}, access={user.AccessMode}) created by user {actor}");
                 return Results.Ok(new UserListItemResponse(user.Id, user.Username, user.DisplayName, user.Role, user.CreatedAt, user.LastLoginAt, user.ChatAccess));
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -124,7 +125,8 @@ public static class UserEndpoints
                     });
                 }
 
-                var appliedPw = await userService.UpdateUserAsync(id, req.DisplayName, req.Role, req.Password, req.ChatAccess, req.PasswordHint);
+                var appliedPw = await userService.UpdateUserAsync(id, req.DisplayName, req.Role, req.Password, req.ChatAccess, req.PasswordHint,
+                    CallerIdentity.Extract(ctx).UserId);
                 // Report what actually happened, not what was asked: a password is only applied
                 // when it provisions a key slot for a promotion, and is ignored otherwise; the role is the canonical one the account now has, and a
                 // change of role is named as such (the review of a removal reads "role changed from X to superadmin").
@@ -287,7 +289,7 @@ public static class UserEndpoints
                     return Results.BadRequest(new ErrorResponse(hintProblem));
 
                 using var stop = BeeMemoryBank.Api.Helpers.RequestCancellation.Linked(ctx);
-                await userService.AdminChangePasswordAsync(id, req.NewPassword, stop.Token, req.PasswordHint);
+                await userService.AdminChangePasswordAsync(id, req.NewPassword, stop.Token, req.PasswordHint, CallerIdentity.Extract(ctx).UserId);
                 // Admin password reset bypasses old-password verification — high-impact
                 // and silent to the target user. Logged so target/reviewer can spot it.
                 var actor = ctx.Request.Headers["X-User-Id"].FirstOrDefault() ?? "system";

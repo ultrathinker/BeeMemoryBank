@@ -19,7 +19,8 @@ namespace BeeMemoryBank.Mobile.Platforms.Android;
 public sealed class KeystoreNodeAuthSigner(
     SessionService session,
     IIngestKeyStore ingest,
-    ILogger<KeystoreNodeAuthSigner> logger) : INodeAuthSigner
+    ILogger<KeystoreNodeAuthSigner> logger,
+    INodeIdentityRepository? nodeRepo = null) : INodeAuthSigner
 {
     public byte[] SignChallenge(NodeIdentity identity, byte[] challengePayload)
     {
@@ -47,12 +48,11 @@ public sealed class KeystoreNodeAuthSigner(
         }
 
         if (session.IsUnlocked)
-            return NodeIdentityVault.SignWithIdentityOrGetDek(
-                identity.Ed25519PrivateKey,
-                identity.Ed25519PrivateKeyIV,
-                identity.Ed25519PrivateKeyV,
-                identity.NodeId,
+            return NodeIdentityVault.SignWithIdentityOrGetDekRetry(
+                identity,
+                nodeRepo is null ? null : () => nodeRepo.GetAsync().GetAwaiter().GetResult(),
                 session.GetMasterDek,
+                getExternalSeed: null,
                 challengePayload);
 
         throw new InvalidOperationException(

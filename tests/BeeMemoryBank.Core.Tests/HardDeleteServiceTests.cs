@@ -88,7 +88,9 @@ public class HardDeleteServiceTests : TestFixture
         await ArticleService.CreateAsync("Art 4", "/Personal", new List<string>(), "Content 4");
 
         // Act
-        var result = await _hardDeleteService.DeleteFolderAsync("/Work", 1, null, CancellationToken.None);
+        var work = (await FolderRepo.GetByPathAsync("/Work"))!.Id;
+        var preview = (await _hardDeleteService.PreviewFolderAsync(work, CancellationToken.None))!;
+        var result = await _hardDeleteService.DeleteFolderAsync(work, preview.Status, preview.Token, 1, null, CancellationToken.None);
 
         // Assert
         result.DeletedArticles.Should().Be(3);

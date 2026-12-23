@@ -80,9 +80,8 @@ public sealed class MetadataEventPublisher(
             ActorType = "system",
             ActorName = identity.DisplayName,
         };
-        evt.Signature = NodeIdentityVault.SignWithIdentityOrGetDek(
-            identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-            identity.NodeId, session.GetMasterDek, EventSignature.BuildPayload(evt));
+        evt.Signature = await NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+            identity, nodeRepo, session.GetMasterDek, EventSignature.BuildPayload(evt));
         await applier.ApplyOwnMetadataEventAsync(evt);
         await eventLogRepo.AppendAsync(evt);
         syncTrigger.Signal();

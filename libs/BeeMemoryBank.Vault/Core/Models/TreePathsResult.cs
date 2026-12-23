@@ -39,6 +39,9 @@ public class TreePathsResult
     /// </summary>
     public int Total { get; set; }
 
+    /// <summary>Total number of articles across all matching entries before pagination.</summary>
+    public int TotalArticles { get; set; }
+
     /// <summary>True when more entries remain beyond the returned page (i.e. another page follows).</summary>
     public bool Truncated { get; set; }
 }

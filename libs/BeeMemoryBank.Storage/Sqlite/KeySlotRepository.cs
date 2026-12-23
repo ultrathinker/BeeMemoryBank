@@ -77,7 +77,7 @@ public class KeySlotRepository(DbConnectionFactory factory) : BaseRepository(fac
         }
 
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         await conn.ExecuteAsync(sql, new { slotId }, tx);
         DekBridge.EndIfUnused(conn, tx);
         tx.Commit();
@@ -122,7 +122,7 @@ public class KeySlotRepository(DbConnectionFactory factory) : BaseRepository(fac
             return changed;
         }
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         var replaced = await conn.ExecuteAsync(sql, args, tx) == 1;
         if (replaced) DekBridge.EndIfUnused(conn, tx);
         tx.Commit();

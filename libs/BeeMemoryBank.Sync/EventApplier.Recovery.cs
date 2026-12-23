@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
@@ -84,7 +85,7 @@ public partial class EventApplier
         // that is not active here, and a crash leaves nothing for a later purge.
         using var conn = connFactory.CreateConnection();
         await conn.ExecuteAsync("PRAGMA secure_delete = ON");
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         // A box id is written once. A redelivery is a no-op, and nothing — not even the author — can bring a retired
         // or superseded box back by sending its event again. Its event is not logged again either: an active box's
@@ -206,6 +207,14 @@ public partial class EventApplier
         if (p.BoxIds is not { Count: > 0 and <= MaxRetireTargets })
             throw new InvalidDataException($"recovery_box_retire {evt.EventId}: needs 1..{MaxRetireTargets} box ids.");
 
+        // A retire that does not say one password opens both boxes may take away the only box somebody's password opens (two
+        // administrators of one PC). Releases that do not say it are not obeyed: the box stays.
+        if (p.SameDoor != true)
+        {
+            logger.LogInformation("recovery_box_retire {EventId} not applied: it does not prove the same password opens the covering box", evt.EventId);
+            return;
+        }
+
         var targets = new List<Guid>();
         foreach (var id in p.BoxIds)
         {
@@ -219,13 +228,13 @@ public partial class EventApplier
         // here, otherwise wait" then lives in exactly one place. Queued, applied and scrubbed in one transaction.
         using var conn = connFactory.CreateConnection();
         await conn.ExecuteAsync("PRAGMA secure_delete = ON");
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         foreach (var target in targets.Distinct())
         {
             await conn.ExecuteAsync(
                 @"INSERT OR IGNORE INTO tbl_recovery_box_pending_retire
-                    (event_id, box_id, covering_box_id, lamport_ts, source_node_id, received_at)
-                  VALUES (@EventId, @BoxId, @Covering, @Lamport, @Source, @Now)",
+                    (event_id, box_id, covering_box_id, lamport_ts, source_node_id, received_at, same_door)
+                  VALUES (@EventId, @BoxId, @Covering, @Lamport, @Source, @Now, 1)",
                 new
                 {
                     EventId = Id(evt.EventId), BoxId = Id(target), Covering = Id(covering),
@@ -247,8 +256,8 @@ public partial class EventApplier
     private async Task<List<string>> ApplyPendingRetiresAsync(IDbConnection conn, IDbTransaction tx)
     {
         var retired = new List<string>();
-        var ready = (await conn.QueryAsync<(string EventId, string BoxId, string CoveringBoxId, string TargetFingerprint, string CoveringFingerprint)>(
-            @"SELECT p.event_id, p.box_id, p.covering_box_id, t.dek_fingerprint, c.dek_fingerprint
+        var ready = (await conn.QueryAsync<(string EventId, string BoxId, string CoveringBoxId, string TargetFingerprint, string CoveringFingerprint, long SameDoor)>(
+            @"SELECT p.event_id, p.box_id, p.covering_box_id, t.dek_fingerprint, c.dek_fingerprint, p.same_door
               FROM tbl_recovery_box_pending_retire p
               JOIN tbl_recovery_box c ON c.box_id = p.covering_box_id COLLATE NOCASE
                                      AND c.kind = 'strong' AND c.status = 'A'
@@ -257,13 +266,20 @@ public partial class EventApplier
 
         foreach (var r in ready)
         {
-            if (string.Equals(r.TargetFingerprint, r.CoveringFingerprint, StringComparison.Ordinal))
+            // Queued by an earlier release, without the proof of one password: dropped below, never obeyed.
+            if (r.SameDoor == 0)
+                logger.LogInformation("recovery_box_retire {EventId} queued without the proof of one password; box {BoxId} stays", r.EventId, r.BoxId);
+            else if (string.Equals(r.TargetFingerprint, r.CoveringFingerprint, StringComparison.Ordinal))
             {
                 if (await conn.ExecuteAsync(
                         @"UPDATE tbl_recovery_box SET status = 'R', retired_by_box_id = @Covering
                           WHERE box_id = @BoxId COLLATE NOCASE AND status = 'A'",
                         new { Covering = r.CoveringBoxId, r.BoxId }, tx) > 0)
+                {
                     retired.Add(r.BoxId);
+                    await conn.ExecuteAsync(
+                        "INSERT OR IGNORE INTO tbl_recovery_box_covered (box_id) VALUES (@BoxId)", new { BoxId = r.BoxId.ToLowerInvariant() }, tx);
+                }
             }
             else
             {
@@ -355,7 +371,7 @@ public partial class EventApplier
         var incoming = new RowVersion(evt.LamportTs, evt.NodeId);
 
         using var conn = connFactory.CreateConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         // Plain LWW per name: after a rotation any full node re-seals under the new DEK, and the newer
         // seal replaces the older one everywhere regardless of arrival order.

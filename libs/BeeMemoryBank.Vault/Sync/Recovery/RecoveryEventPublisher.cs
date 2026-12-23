@@ -59,10 +59,12 @@ public class RecoveryEventPublisher(
             ActorType = "system",
             ActorName = identity.DisplayName,
         };
-        evt.Signature = NodeIdentityVault.SignWithIdentityOrGetDek(
-            identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
-            identity.NodeId, () => dek != null ? (byte[])dek.Clone() : session.GetMasterDek(),
-            EventSignature.BuildPayload(evt));
+        evt.Signature = dek != null
+            ? NodeIdentityVault.SignWithIdentityOrGetDek(
+                identity.Ed25519PrivateKey, identity.Ed25519PrivateKeyIV, identity.Ed25519PrivateKeyV,
+                identity.NodeId, () => (byte[])dek.Clone(), EventSignature.BuildPayload(evt))
+            : await NodeIdentityVault.SignWithIdentityOrGetDekRetryAsync(
+                identity, nodeRepo, session.GetMasterDek, EventSignature.BuildPayload(evt));
 
         // Rows first, log second — the order ApplyAsync uses for a peer's event. A crash in between
         // leaves a local row nobody was told about, which the next publication supersedes; the other

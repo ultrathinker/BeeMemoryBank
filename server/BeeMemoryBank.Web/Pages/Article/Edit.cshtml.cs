@@ -16,6 +16,18 @@ public class EditModel(ApiClient api) : PageModel
     public new string Content { get; set; } = "";
     public string ConceptTagsRaw { get; set; } = "";
     public DateTime? LastModified { get; private set; }
+    // The version of the article the form was filled from: the save is refused when the article has moved on.
+    public string? Version { get; private set; }
+    // The folder the form was filled with. The save sends the folder only when the person changed it.
+    public string OriginalTreePath { get; private set; } = "/";
+    // What the server holds, when it differs from the form (after a save that did not go through): the draft and the
+    // "unsaved changes" question are judged against it.
+    public string SavedTitle { get; private set; } = "";
+    public string SavedContent { get; private set; } = "";
+    // Set when the article or its text or tags could not be read: the page then shows only this, and no form.
+    public string? LoadError { get; private set; }
+    // Set when somebody else changed the article while this person was editing it.
+    public ArticleConflictDto? Conflict { get; private set; }
     public bool IsNew => ArticleId == null;
     public bool IsProtected { get; private set; }
     // Protected AND not unlockable from the recent-unlock cache → show the passphrase gate.
@@ -39,52 +51,58 @@ public class EditModel(ApiClient api) : PageModel
     {
         if (id.HasValue)
         {
+            ArticleId = id;
             var article = await api.GetArticleAsync(id.Value);
-            if (article != null)
+            if (article == null)
+                return Unreadable("The article could not be loaded. It may have been removed, or you may no longer have access to it.");
+
+            TreePath = OriginalTreePath = article.TreePath;
+            Title = SavedTitle = article.Title;
+            LastModified = article.UpdatedAt;
+            Version = article.Version;
+            IsProtected = article.Protected;
+
+            // Read-only ACL: forward to View page with a one-time flash.
+            var perms = await api.GetFolderPermissionsAsync(article.TreePath);
+            if (perms != null && perms.IsReadOnly)
             {
-                ArticleId = article.Id;
-                TreePath = article.TreePath;
-                Title = article.Title;
-                LastModified = article.UpdatedAt;
-                IsProtected = article.Protected;
-
-                // edit-content returns plaintext for a non-protected article OR for a protected one
-                // that was unlocked recently by this user (server-side cache → no re-prompt).
-                var ec = await api.GetEditContentAsync(id.Value);
-                if (ec is { Unlocked: true })
-                {
-                    Content = ec.Content ?? "";
-                    UnlockExpiresInSeconds = article.Protected ? ec.UnlockExpiresInSeconds : null;
-                    UnlockDurationSeconds = article.Protected ? ec.UnlockDurationSeconds : null;
-                }
-                else if (!article.Protected)
-                {
-                    // Non-protected but the helper failed for some reason — fall back to the normal path.
-                    var c = await api.GetArticleContentAsync(id.Value);
-                    Content = c?.Content ?? "";
-                }
-                // Protected + not unlocked → leave Content empty and show the passphrase gate.
-                IsLocked = article.Protected && (ec is null || !ec.Unlocked);
-
-                // Read-only ACL: forward to View page with a one-time flash.
-                var perms = await api.GetFolderPermissionsAsync(article.TreePath);
-                if (perms != null && perms.IsReadOnly)
-                {
-                    TempData["FlashMessage"] = "This article is in a read-only folder for your user.";
-                    return Redirect($"/Article/View?id={id.Value}");
-                }
+                TempData["FlashMessage"] = "This article is in a read-only folder for your user.";
+                return Redirect($"/Article/View?id={id.Value}");
             }
+
+            // edit-content returns plaintext for a non-protected article OR for a protected one
+            // that was unlocked recently by this user (server-side cache → no re-prompt).
+            var ec = await api.GetEditContentAsync(id.Value);
+            if (ec is { Unlocked: true })
+            {
+                Content = ec.Content ?? "";
+                UnlockExpiresInSeconds = article.Protected ? ec.UnlockExpiresInSeconds : null;
+                UnlockDurationSeconds = article.Protected ? ec.UnlockDurationSeconds : null;
+            }
+            else if (!article.Protected)
+            {
+                // Non-protected but the helper failed for some reason — fall back to the normal path. A text that
+                // cannot be read gives no form: an empty editor, saved, would replace the article with nothing.
+                var c = await api.GetArticleContentAsync(id.Value);
+                if (c == null) return Unreadable("The text of the article could not be loaded, so it cannot be edited now. Try again.");
+                Content = c.Content;
+            }
+            // Protected + not unlocked → leave Content empty and show the passphrase gate.
+            IsLocked = article.Protected && (ec is null || !ec.Unlocked);
+            SavedContent = Content;
+
             if (article is { Protected: false })
             {
                 var media = await api.ListMediaAsync(id.Value) ?? [];
                 Attachments = media.Where(m => m.Kind == "attachment").ToList();
             }
             var ct = await api.GetArticleConceptTagsAsync(id.Value);
-            ConceptTagsRaw = ct != null ? string.Join(", ", ct) : "";
+            if (ct == null) return Unreadable("The tags of the article could not be loaded, so it cannot be edited now. Try again.");
+            ConceptTagsRaw = string.Join(", ", ct);
         }
         else
         {
-            TreePath = treePath ?? "/";
+            TreePath = OriginalTreePath = treePath ?? "/";
             // Block creating a new article inside a read-only folder.
             var perms = await api.GetFolderPermissionsAsync(TreePath);
             if (perms != null && perms.IsReadOnly)
@@ -96,14 +114,23 @@ public class EditModel(ApiClient api) : PageModel
         return Page();
     }
 
+    private IActionResult Unreadable(string why)
+    {
+        LoadError = why;
+        return Page();
+    }
+
     public async Task<IActionResult> OnPostAsync(
         Guid? id, string? treePath, string title, string? content, string? conceptTags,
-        string? passphrase = null, string? hint = null, string? pendingAttachments = null)
+        string? passphrase = null, string? hint = null, string? pendingAttachments = null,
+        string? version = null, string? originalTreePath = null)
     {
         var body = content ?? "";
 
         ArticleId = id;
         TreePath = treePath ?? "/";
+        OriginalTreePath = originalTreePath ?? TreePath;
+        Version = version;
         Title = title ?? "";
         Content = body;
         ConceptTagsRaw = conceptTags ?? "";
@@ -114,14 +141,31 @@ public class EditModel(ApiClient api) : PageModel
 
         if (id.HasValue)
         {
-            var (updated, status, error) = await api.UpdateArticleWithErrorAsync(
-                id.Value, title, treePath, body);
+            // A form sends every line ending as CR LF: a text that differs from the stored one in that alone was not
+            // edited, and is not sent.
+            var stored = await api.GetEditContentAsync(id.Value);
+            var text = stored is { Unlocked: true, Content: not null } && SameLines(stored.Content, body) ? null : body;
+            var (updated, status, error, conflict) = await api.SaveArticleAsync(
+                id.Value, title, TreePath == OriginalTreePath ? null : TreePath, text, ctList, version);
             if (updated != null)
+                return Redirect($"/Article/View?id={id.Value}&saved=1");
+
+            if (conflict != null)
             {
-                await api.SetArticleConceptTagsAsync(id.Value, ctList);
-                return Redirect($"/Article/View?id={id.Value}");
+                // Nothing was written. The form keeps what was typed; saving it now is a choice made with both in view.
+                Conflict = conflict;
+                Version = conflict.CurrentVersion;
+                if (TreePath == OriginalTreePath) TreePath = conflict.CurrentTreePath;
+                OriginalTreePath = conflict.CurrentTreePath;
+                SavedTitle = conflict.CurrentTitle;
+                SavedContent = conflict.CurrentContent ?? "";
+                return Page();
             }
+
             ErrorMessage = FriendlyError(status, error, "save");
+            var saved = await api.GetArticleAsync(id.Value);
+            SavedTitle = saved?.Title ?? "";
+            SavedContent = saved is { Protected: false } ? (await api.GetArticleContentAsync(id.Value))?.Content ?? "" : "";
             return Page();
         }
         else
@@ -132,16 +176,17 @@ public class EditModel(ApiClient api) : PageModel
                 title, treePath ?? "/", body,
                 string.IsNullOrWhiteSpace(passphrase) ? null : passphrase,
                 string.IsNullOrWhiteSpace(hint) ? null : hint,
-                pending.Count > 0 ? pending.Select(p => p.Id).ToList() : null);
+                pending.Count > 0 ? pending.Select(p => p.Id).ToList() : null,
+                ctList);
             if (article != null)
-            {
-                await api.SetArticleConceptTagsAsync(article.Id, ctList);
-                return Redirect($"/Article/View?id={article.Id}");
-            }
+                return Redirect($"/Article/View?id={article.Id}&saved=1");
             ErrorMessage = FriendlyError(status, error, "create");
             return Page();
         }
     }
+
+    private static bool SameLines(string first, string second) =>
+        first.ReplaceLineEndings("\n") == second.ReplaceLineEndings("\n");
 
     private static List<PendingAttachment> ParsePending(string? json)
     {

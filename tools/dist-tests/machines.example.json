@@ -1,0 +1,55 @@
+{
+  "_comment": "Example only. Copy OUTSIDE the repository and fill in your machines; the real file holds addresses and users.",
+  "repo": "/path/to/your/clone",
+  "out_root": "/path/to/dist-test-runs",
+  "pause_dir": "/path/to/a/folder/for/PAUSE-files",
+  "workdir": "~/dist-tests",
+  "about": ["Who: <you or your agent>", "What: distributed test runs (tools/dist-tests)", "Not needed after: <date or event>"],
+  "poll_secs": 5,
+  "dead_after_secs": 120,
+  "machines": [
+    {
+      "name": "MAC1",
+      "host": "mac1.lan",
+      "user": "me",
+      "os": "macos",
+      "python": "/usr/bin/python3",
+      "dotnet": "~/.dotnet",
+      "node_dir": "~/.local/node/bin",
+      "slots": 10,
+      "known_env_failures": [
+        {"match": "SomeTests\\.Needs_a_thing_this_machine_lacks", "reason": "why it fails only here"}
+      ]
+    },
+    {
+      "name": "LINUX1",
+      "host": "192.0.2.10",
+      "user": "me",
+      "os": "linux",
+      "dotnet": "~/.dotnet",
+      "slots": 3,
+      "nice": 10,
+      "min_free_gb": 2
+    },
+    {
+      "name": "LAPTOP",
+      "hosts": ["192.0.2.21", "192.0.2.22"],
+      "hostname": "My-Laptop",
+      "scan_subnet": "192.0.2.",
+      "user": "me",
+      "os": "macos",
+      "python": "/usr/bin/python3",
+      "dotnet": "~/.dotnet",
+      "slots": 3,
+      "_comment": "address floats and it sleeps: found by hostname, its shards are re-queued when it stops answering"
+    },
+    {
+      "name": "THISPC",
+      "local": true,
+      "os": "windows",
+      "python": "python",
+      "workdir": "D:/dist-tests",
+      "slots": 3
+    }
+  ]
+}

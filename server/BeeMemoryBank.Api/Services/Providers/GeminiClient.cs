@@ -18,8 +18,8 @@ namespace BeeMemoryBank.Api.Services.Providers;
 /// <item><b>Mapping.</b> The leading system messages become <c>systemInstruction</c>; a later system message stays where it is, as text of
 /// its user turn. Roles <c>user</c> / <c>model</c>, turns of one role merged; text, <c>inlineData</c> images from data URLs,
 /// <c>functionCall</c> and <c>functionResponse</c> parts. Gemini may give a call no id: the client makes one (<see cref="SyntheticIdPrefix"/>),
-/// which stays with the call in the chat's transcript and is never sent to Gemini; a result is matched to its call's name. A call left
-/// without a result gets a "not run" result, because Gemini wants as many responses as calls.</item>
+/// which stays with the call in the chat's transcript and is never sent to Gemini; a result is matched to its call's name (that every call
+/// has its result is seen to by <see cref="ChatConversationNormalizer"/> for every provider).</item>
 /// <item><b>Tools.</b> <c>tools: [{functionDeclarations}]</c> with each tool's JSON schema cut down to the subset Gemini accepts
 /// (<see cref="GeminiSchema"/>).</item>
 /// <item><b>Thought signatures.</b> Gemini 3 models sign their parts (<c>thoughtSignature</c>, notably on a <c>functionCall</c>) and refuse
@@ -341,8 +341,8 @@ public sealed partial class GeminiClient : IModelProtocolClient
     {
         var system = new JsonArray();
         var turns = new List<(string Role, JsonArray Parts)>();
+        // The calls of the last model turn that still wait for their answer: a response names the function, not only the call.
         var open = new List<(string Id, string Name)>();
-        var waiting = new List<string>();
         var leading = true;
         var lastUser = -1;
         for (var i = 0; i < messages.Count; i++)
@@ -362,15 +362,6 @@ public sealed partial class GeminiClient : IModelProtocolClient
             return new JsonObject { ["functionResponse"] = r };
         }
 
-        void CloseOpen()
-        {
-            foreach (var (id, name) in open)
-                Add("user", Response(id, name, new JsonObject { ["error"] = "This tool call was not run." }));
-            open.Clear();
-            foreach (var note in waiting) Add("user", TextPart(note));
-            waiting.Clear();
-        }
-
         for (var i = 0; i < messages.Count; i++)
         {
             var m = messages[i];
@@ -379,7 +370,6 @@ public sealed partial class GeminiClient : IModelProtocolClient
                 case "system":
                     if (string.IsNullOrWhiteSpace(m.Content)) break;
                     if (leading) system.Add(TextPart(m.Content));
-                    else if (open.Count > 0) waiting.Add(m.Content);
                     else Add("user", TextPart(m.Content));
                     break;
 
@@ -393,17 +383,13 @@ public sealed partial class GeminiClient : IModelProtocolClient
                         open.RemoveAt(at);
                         Add("user", Response(id, name, ToolResponse(m.Content)));
                     }
-                    else if (open.Count > 0)
-                        waiting.Add("[Result of an earlier tool call]\n" + m.Content);
-                    else
-                        Add("user", TextPart("[Result of an earlier tool call]\n" + m.Content));
                     break;
                 }
 
                 case "assistant":
                 {
                     leading = false;
-                    CloseOpen();
+                    open.Clear();
                     foreach (var part in ModelParts(call, m, currentRound: i > lastUser && signsCalls))
                         Add("model", part);
                     foreach (var tc in m.ToolCalls ?? [])
@@ -414,7 +400,6 @@ public sealed partial class GeminiClient : IModelProtocolClient
                 default:
                 {
                     leading = false;
-                    CloseOpen();
                     if (!string.IsNullOrWhiteSpace(m.Content)) Add("user", TextPart(m.Content));
                     foreach (var url in m.ImageDataUrls ?? [])
                         if (ProviderWire.TryParseDataUrl(url, out var mimeType, out var data))
@@ -423,7 +408,6 @@ public sealed partial class GeminiClient : IModelProtocolClient
                 }
             }
         }
-        CloseOpen();
 
         if (turns.Count == 0)
             throw new ArgumentException("At least one message besides the system prompt is required.", nameof(messages));
@@ -485,7 +469,8 @@ public sealed partial class GeminiClient : IModelProtocolClient
         string? FinishReason, string? BlockReason, bool Reasoned, ProviderTurnState? State)
     {
         public ToolCompletionResult ToResult() =>
-            new(Text, ToolCalls.Count == 0 ? null : ToolCalls, Model, PromptTokens, CompletionTokens, State);
+            new(Text, ToolCalls.Count == 0 ? null : ToolCalls, Model, PromptTokens, CompletionTokens, State,
+                GeminiClient.FinishReason(this.FinishReason));
     }
 
     /// <summary>The parts of one answer, whole or chunk by chunk: text fragments joined into the part they belong to (a fragment that
@@ -520,7 +505,7 @@ public sealed partial class GeminiClient : IModelProtocolClient
                 || candidates.GetArrayLength() == 0)
                 return fragments;
             var candidate = candidates[0];
-            FinishReason = ProviderWire.Str(candidate, "finishReason") ?? FinishReason;
+            FinishReason = ProviderWire.Str(candidate, "finishReason") is { Length: > 0 } fr ? fr : FinishReason;
             if (!candidate.TryGetProperty("content", out var content) || !content.TryGetProperty("parts", out var parts)
                 || parts.ValueKind != JsonValueKind.Array)
                 return fragments;

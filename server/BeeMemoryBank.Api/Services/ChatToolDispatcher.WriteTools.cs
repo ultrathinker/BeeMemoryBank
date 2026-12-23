@@ -1,5 +1,7 @@
 ﻿using System.Text.Json;
 using BeeMemoryBank.Api.Helpers;
+using BeeMemoryBank.Api.Tools;
+using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 
 namespace BeeMemoryBank.Api.Services;
@@ -8,187 +10,136 @@ public sealed partial class ChatToolDispatcher
 {
     // ── WRITE tools (confirm-gated; never run inline by the tool loop) ──
     //
-    // Each mirrors the corresponding BeeWriteTools method: same scope-checked ArticleService calls,
-    // same ACL-error handling (ReadOnlyAccessException → "read-only folder", UnauthorizedAccessException
-    // → "restricted folder"), same two-step confirm for delete. ACL is enforced BY REUSE — the Core
-    // repos throw these on write; we surface them as graceful tool results, never exceptions. A
-    // locked vault is rejected up-front in InvokeAsync for EVERY write — including a metadata-only
-    // bee_update_article and bee_delete_article, which still log a DEK-signed event — so nothing
-    // here has to re-check it.
+    // The bodies are ArticleWriteTool, shared with MCP: the same scope-checked ArticleService calls and the same refusals, worded here
+    // for the chat. A locked vault is rejected up-front in InvokeAsync for EVERY write — including a metadata-only bee_update_article
+    // and bee_delete_article, which still log a DEK-signed event — so nothing here has to re-check it.
 
-    // Mirrors BeeWriteTools.SaveArticle / ArticleEndpoints POST /api/articles.
+    private ArticleWriteTool Writes => new(articleService);
+
     private async Task<string> SaveArticleAsync(JsonElement args)
     {
-        var title = args.TryGetProperty("title", out var t) ? t.GetString() : null;
-        var treePath = args.TryGetProperty("treePath", out var tp) ? tp.GetString() : null;
-        var content = args.TryGetProperty("content", out var c) ? c.GetString() : null;
+        var title = Text(args, "title");
+        var treePath = Text(args, "treePath");
+        var content = Text(args, "content");
         if (string.IsNullOrWhiteSpace(title)) return ErrorJson("title is required");
         if (string.IsNullOrWhiteSpace(treePath)) return ErrorJson("treePath is required");
         if (content == null) return ErrorJson("content is required");
         var tags = args.TryGetProperty("tags", out var tagsEl) ? ReadTags(tagsEl) : [];
 
-        try
-        {
-            // CreateAsync encrypts the body under a per-article DEK (wrapped under the master DEK),
-            // creates folders as needed, and logs the create event (synced like a human edit).
-            //
-            // Tags go straight into CreateAsync, which writes the article, its body, its tags and
-            // the CREATE event inside ONE transaction — so the event carries the DB-canonical tag
-            // set and there is no moment where the article exists untagged.
-            //
-            // This briefly used the two-step shape (create with no tags, then SetForArticleAsync)
-            // to match BeeWriteTools.SaveArticle and ArticleEndpoints POST /api/articles, whose
-            // CREATE event carries an empty tag set with a separate tag-set event after. That
-            // traded a real failure mode for cosmetic event parity: if the second step throws, the
-            // article is already committed untagged while the caller is told the save failed, and
-            // a retry then duplicates or collides. MCP and REST should move TO this atomic form —
-            // the divergence is theirs to fix, not a reason to copy it here.
-            var article = await articleService.CreateAsync(title!, treePath!, tags, content);
-            return OkJson($"Created article '{article.Title}' in {article.TreePath}.", article.Id);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            WriteAclDenial.TryClassify(ex, out var kind, out var path);
-            return kind == WriteAclDenialKind.ReadOnly
-                ? ErrorJson($"Access denied: folder '{path}' is read-only for your user.")
-                : ErrorJson("Access denied: target folder is restricted.");
-        }
-        catch (ArgumentException ex) { return ErrorJson(ex.Message); }
-        catch (InvalidOperationException ex) { return ErrorJson(ex.Message); }
+        var written = await Writes.CreateAsync(title, treePath, tags, content);
+        return written.Ok
+            ? OkJson($"Created article '{written.Article!.Title}' in {written.Article.TreePath}.", written.Article.Id)
+            : written.Problem == WriteProblem.Restricted
+                ? ErrorJson("Access denied: target folder is restricted.")
+                : Refusal(Guid.Empty, written);
     }
 
-    // Mirrors BeeWriteTools.UpdateArticle / ArticleEndpoints PUT /api/articles/{id}. Only provided
-    // fields are touched (ArticleService.UpdateAsync keeps omitted fields). Content is optional.
-    private async Task<string> UpdateArticleAsync(JsonElement args)
+    private async Task<string> UpdateArticleAsync(JsonElement args, HttpContext ctx)
     {
-        if (!args.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var id))
+        if (!Guid.TryParse(Text(args, "id"), out var id))
             return ErrorJson("id (GUID) is required");
 
-        string? title = args.TryGetProperty("title", out var t2) ? t2.GetString() : null;
-        string? treePath = args.TryGetProperty("treePath", out var tp2) ? tp2.GetString() : null;
-        string? content = args.TryGetProperty("content", out var c2) ? c2.GetString() : null;
-        // tags: absent → null (keep current); present (even []) → replace (matches BeeWriteTools).
+        var title = Text(args, "title");
+        var treePath = Text(args, "treePath");
+        var content = Text(args, "content");
+        // tags: absent → null (keep current); present (even []) → replace (matches MCP).
         List<string>? tags = args.TryGetProperty("tags", out var tagsEl) ? ReadTags(tagsEl) : null;
-        var hasContent = content != null;
+        if (!TryReadExpectedVersion(args, out var expectedVersion))
+            return ErrorJson(VersionConflictMessage.NotAVersion);
 
-        var article = await articleService.GetMetadataAsync(id);
-        if (article == null) return ErrorJson($"article {id} not found");
-        // Protected (second-layer) bodies are opaque to agents — a human must edit them in the UI.
-        if (article.Protected && hasContent)
-            return ErrorJson("This article is password-protected (second-layer encryption); the AI cannot change its body. A human must edit it in the web/mobile UI.");
+        // The chat reads a long article in parts. A new body shorter than one that does not fit in one answer is most likely written
+        // from the first part alone, and would cut the rest off. Use the exact same answer-size check as bee_get_article.
+        if (content != null
+            && await Reads.GetAsync(id, true, CallerIdentity.Extract(ctx)) is { Content: { } body } currentView
+            && content.Length < body.Length
+            && !ChatToolAnswers.FitsInOneAnswer(ArticleReadTool.ToJson(currentView, true, "", files: null, ChatToolLimits.Json)))
+            return ErrorJson("This article is longer than the chat can read at once and the new body is shorter, so rewriting it could cut " +
+                             "off text that was not read. Nothing was written. Use bee_replace_in_article or bee_append_to_article.");
 
-        try
-        {
-            // Tags go into UpdateAsync itself — one transaction, one event carrying the final tag
-            // set. See the comment in SaveArticleAsync for why the two-step shape was reverted.
-            await articleService.UpdateAsync(id, title, treePath, tags, content);
-            return OkJson($"Updated article {id} ({article.Title}).", id);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            WriteAclDenial.TryClassify(ex, out var kind, out var path);
-            return kind == WriteAclDenialKind.ReadOnly
-                ? ErrorJson($"Access denied: folder '{path}' is read-only for your user.")
-                : ErrorJson("Access denied: article is in a restricted folder.");
-        }
-        catch (KeyNotFoundException) { return ErrorJson($"article {id} not found"); }
-        catch (ArgumentException ex) { return ErrorJson(ex.Message); }
-        catch (InvalidOperationException ex) { return ErrorJson(ex.Message); }
+        var written = await Writes.UpdateAsync(id, title, treePath, tags, content, expectedVersion);
+        return written.Ok ? OkJson($"Updated article {id} ({written.Article!.Title}).", id) : Refusal(id, written);
     }
 
-    // Mirrors BeeWriteTools.AppendToArticle.
+    // Absent or null asks for no check. Anything else that is given has to be a version: a number or an empty text must
+    // refuse the write, as over MCP, not switch the check off.
+    private static bool TryReadExpectedVersion(JsonElement args, out string? version)
+    {
+        version = null;
+        if (!args.TryGetProperty("expectedVersion", out var v) || v.ValueKind == JsonValueKind.Null) return true;
+        if (v.ValueKind != JsonValueKind.String) return false;
+        version = v.GetString();
+        return ArticleVersionToken.TryParse(version, out _, out _);
+    }
+
     private async Task<string> AppendToArticleAsync(JsonElement args)
     {
-        if (!args.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var id))
+        if (!Guid.TryParse(Text(args, "id"), out var id))
             return ErrorJson("id (GUID) is required");
-        var text = args.TryGetProperty("text", out var tx) ? tx.GetString() : null;
+        var text = Text(args, "text");
         if (string.IsNullOrEmpty(text)) return ErrorJson("text is required");
+        if (!TryReadExpectedVersion(args, out var expectedVersion))
+            return ErrorJson(VersionConflictMessage.NotAVersion);
 
-        var article = await articleService.GetMetadataAsync(id);
-        if (article == null) return ErrorJson($"article {id} not found");
-        if (article.Protected)
-            return ErrorJson("This article is password-protected (second-layer encryption); the AI cannot change its body.");
-
-        try
-        {
-            // Same per-article lock as the MCP tool — chat writes race agent writes just as easily.
-            var newLength = await articleService.AppendAsync(id, text);
-            return OkJson($"Appended to article {id} ({article.Title}). New size: {newLength} chars.", id);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            WriteAclDenial.TryClassify(ex, out var kind, out var path);
-            return kind == WriteAclDenialKind.ReadOnly
-                ? ErrorJson($"Access denied: folder '{path}' is read-only for your user.")
-                : ErrorJson("Access denied: article is in a restricted folder.");
-        }
-        catch (KeyNotFoundException) { return ErrorJson($"article {id} not found"); }
-        catch (InvalidOperationException ex) { return ErrorJson(ex.Message); }
+        var written = await Writes.AppendAsync(id, text, expectedVersion);
+        return written.Ok
+            ? OkJson($"Appended to article {id} ({written.Article!.Title}). New size: {written.Number} chars.", id)
+            : Refusal(id, written);
     }
 
-    // Mirrors BeeWriteTools.ReplaceInArticle (case-sensitive substring replace; N=0 is a no-op).
+    // Case-sensitive substring replace; no match is a no-op.
     private async Task<string> ReplaceInArticleAsync(JsonElement args)
     {
-        if (!args.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var id))
+        if (!Guid.TryParse(Text(args, "id"), out var id))
             return ErrorJson("id (GUID) is required");
-        var search = args.TryGetProperty("search", out var se) ? se.GetString() : null;
-        var replace = args.TryGetProperty("replace", out var re) ? re.GetString() : null;
+        var search = Text(args, "search");
+        var replace = Text(args, "replace");
         if (string.IsNullOrEmpty(search)) return ErrorJson("search is required");
         if (replace == null) return ErrorJson("replace is required");
         if (search == replace) return ErrorJson("search and replace are identical");
+        var expectedCount = Number(args, "expectedCount");
+        if (expectedCount < 0) return ErrorJson("expectedCount cannot be negative");
+        if (!TryReadExpectedVersion(args, out var expectedVersion))
+            return ErrorJson(VersionConflictMessage.NotAVersion);
 
-        var article = await articleService.GetMetadataAsync(id);
-        if (article == null) return ErrorJson($"article {id} not found");
-        if (article.Protected)
-            return ErrorJson("This article is password-protected (second-layer encryption); the AI cannot change its body.");
+        var written = await Writes.ReplaceAsync(id, search, replace, expectedVersion, expectedCount);
+        if (written.Problem == WriteProblem.CountMismatch)
+            return ErrorJson($"expected {expectedCount} occurrence(s) of \"{Truncate(search, 50)}\" in article {id}, found {written.Number}. Nothing was changed.");
+        if (!written.Ok) return Refusal(id, written);
 
-        try
-        {
-            var count = await articleService.ReplaceInAsync(id, search, replace);
-            if (count == 0)
-                return JsonSerializer.Serialize(new { ok = true, occurrences = 0, message = $"Replaced 0 occurrences of \"{Truncate(search, 50)}\" in article {id} ({article.Title}).", id }, JsonOpts);
-            return JsonSerializer.Serialize(new { ok = true, occurrences = count, message = $"Replaced {count} occurrence(s) of \"{Truncate(search, 50)}\" → \"{Truncate(replace, 50)}\" in article {id} ({article.Title}).", id }, JsonOpts);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            WriteAclDenial.TryClassify(ex, out var kind, out var path);
-            return kind == WriteAclDenialKind.ReadOnly
-                ? ErrorJson($"Access denied: folder '{path}' is read-only for your user.")
-                : ErrorJson("Access denied: article is in a restricted folder.");
-        }
-        catch (KeyNotFoundException) { return ErrorJson($"article {id} not found"); }
-        catch (InvalidOperationException ex) { return ErrorJson(ex.Message); }
+        var title = written.Article!.Title;
+        var message = written.Number == 0
+            ? $"Replaced 0 occurrences of \"{Truncate(search, 50)}\" in article {id} ({title})."
+            : $"Replaced {written.Number} occurrence(s) of \"{Truncate(search, 50)}\" → \"{Truncate(replace, 50)}\" in article {id} ({title}).";
+        return JsonSerializer.Serialize(new { ok = true, occurrences = written.Number, message, id }, JsonOpts);
     }
 
-    // Mirrors BeeWriteTools.DeleteArticle. Keeps the two-step `confirm` flag semantics: the method
-    // itself warns when confirm is false and only soft-deletes when true. In the chat flow the
-    // confirm endpoint forces confirm=true at execution (the human's Allow click IS the confirmation),
-    // so the two-step check stays intact as defense-in-depth without double-prompting the user.
+    // Keeps the two-step `confirm` flag semantics: the method itself warns when confirm is false and only soft-deletes when true. In the
+    // chat flow the confirm endpoint forces confirm=true at execution (the human's Allow click IS the confirmation), so the two-step
+    // check stays intact as defense-in-depth without double-prompting the user.
     private async Task<string> DeleteArticleAsync(JsonElement args)
     {
-        if (!args.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var id))
+        if (!Guid.TryParse(Text(args, "id"), out var id))
             return ErrorJson("id (GUID) is required");
         var confirm = args.TryGetProperty("confirm", out var cf) && cf.ValueKind == JsonValueKind.True;
         if (!confirm)
             return ErrorJson($"Warning: this will soft-delete article {id}. Set confirm=true to proceed. (In chat the user is asked to approve first.)");
 
-        var article = await articleService.GetMetadataAsync(id);
-        if (article == null) return ErrorJson($"article {id} not found");
-
-        try
-        {
-            await articleService.DeleteAsync(id);
-            return OkJson($"Deleted article {id} ({article.Title}). It is hidden from search/lists and can be restored from the web UI.", id);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            WriteAclDenial.TryClassify(ex, out var kind, out var path);
-            return kind == WriteAclDenialKind.ReadOnly
-                ? ErrorJson($"Access denied: folder '{path}' is read-only for your user.")
-                : ErrorJson("Access denied: article is in a restricted folder.");
-        }
-        catch (KeyNotFoundException) { return ErrorJson($"article {id} not found"); }
+        var written = await Writes.DeleteAsync(id);
+        return written.Ok
+            ? OkJson($"Deleted article {id} ({written.Article!.Title}). It is hidden from search/lists and can be restored from the web UI.", id)
+            : Refusal(id, written);
     }
+
+    // How a write that did not happen is told to the chat model.
+    private static string Refusal(Guid id, WriteResult written) => ErrorJson(written.Problem switch
+    {
+        WriteProblem.NotFound => $"article {id} not found",
+        WriteProblem.Protected => "This article is password-protected (second-layer encryption); the AI cannot change its body. A human must edit it in the web/mobile UI.",
+        WriteProblem.ReadOnly => $"Access denied: folder '{written.Path}' is read-only for your user.",
+        WriteProblem.Restricted => "Access denied: article is in a restricted folder.",
+        WriteProblem.NotAVersion => VersionConflictMessage.NotAVersion,
+        _ => written.Message ?? "The change was refused.",
+    });
 
     // Inserts a chat attachment image into an article: uploads the blob into the article media store
     // (MediaService — same path as POST /api/media) and appends/creates the markdown reference.

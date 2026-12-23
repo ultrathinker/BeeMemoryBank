@@ -264,7 +264,7 @@ public sealed partial class BaselineStore(
         var id = m.BaselineId.ToString();
         using var conn = factory.CreateConnection();
         if (conn.State != System.Data.ConnectionState.Open) conn.Open();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         if (previous is not null)
         {
             await conn.ExecuteAsync("DELETE FROM tbl_baseline_blob WHERE baseline_id = @BaselineId", new { previous.BaselineId }, tx);

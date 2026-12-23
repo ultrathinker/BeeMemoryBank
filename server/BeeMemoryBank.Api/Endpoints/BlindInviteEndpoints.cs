@@ -40,7 +40,7 @@ public static class BlindInviteEndpoints
             {
                 return Results.Json(new ErrorResponse(ex.Message), statusCode: ex.Status);
             }
-        });
+        }).RequireNetworkStanding();
 
         group.MapGet("/", async (BlindInviteService invites) => Results.Ok(await invites.ListAsync()));
 
@@ -62,7 +62,8 @@ public static class BlindInviteEndpoints
                 return Results.Json(new { error = ex.Message, problems = ex.Problems, details = ex.Details }, statusCode: 409);
             }
         })
-            .SingleFlight("blind-invite-confirm", "Confirming an invited blind copy");
+            .SingleFlight("blind-invite-confirm", "Confirming an invited blind copy")
+            .RequireNetworkStanding();
 
         group.MapPost("/{inviteId}/refuse", async (string inviteId, BlindInviteService invites, HttpContext ctx) =>
         {

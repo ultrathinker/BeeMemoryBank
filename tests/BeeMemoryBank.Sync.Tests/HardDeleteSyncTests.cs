@@ -113,7 +113,7 @@ public class HardDeleteSyncTests : IAsyncLifetime
         (await _nodeB.ArticleRepo.GetByIdAsync(a3.Id)).Should().NotBeNull();
 
         // 2. Hard delete folder /Work on NodeA (should cascade over a1 and a2, spare a3)
-        await _nodeA.HardDeleteService.DeleteFolderAsync("/Work", 1, null, CancellationToken.None);
+        await PurgeFolderAsync(_nodeA, "/Work");
 
         (await _nodeA.ArticleRepo.GetByIdAsync(a1.Id)).Should().BeNull();
         (await _nodeA.ArticleRepo.GetByIdAsync(a2.Id)).Should().BeNull();
@@ -142,12 +142,12 @@ public class HardDeleteSyncTests : IAsyncLifetime
         // deleter). That is not an arbitrary choice: LamportClock.Update(remoteTs) sets
         // local = max(local, remoteTs) + 1 on every applied event, so a node that has already
         // received-and-applied an article's create event is always at least one tick ahead of that
-        // article's creator. IsHardDeletedAsync's gate ("lamport_ts >= evt.LamportTs") depends on
+        // article's creator. The hard-delete gate (a write must beat the purge's version) depends on
         // the purge's timestamp being >= the resurrecting event's timestamp, and only this ordering
         // guarantees that deterministically -- creator-deletes/receiver-edits (the mirror image)
         // can fail the gate on lamport-ordering grounds alone, with or without this fix, because two
         // nodes that never synced with each other have no real-time ordering to agree on. That is a
-        // pre-existing property of the gate design (see EventLogRepository.IsHardDeletedAsync), not
+        // pre-existing property of the gate design (see EventApplier.IsPurgedAsync), not
         // something this test is trying to prove; what THIS test isolates is the actual bug: before
         // the fix, a folder purge never wrote a row keyed by the article's own GUID at all, so the
         // gate had literally nothing to compare against, regardless of timestamps.
@@ -159,7 +159,7 @@ public class HardDeleteSyncTests : IAsyncLifetime
         (await _nodeB.ArticleRepo.GetByIdAsync(article.Id)).Should().NotBeNull();
 
         // 2. NodeB hard-deletes the whole /Clients/Example folder, purging the article.
-        await _nodeB.HardDeleteService.DeleteFolderAsync("/Clients/Example", 1, null, CancellationToken.None);
+        await PurgeFolderAsync(_nodeB, "/Clients/Example");
         (await _nodeB.ArticleRepo.GetByIdAsync(article.Id)).Should().BeNull();
 
         // 3. NodeA, unaware of the purge, updates the article and queues the resulting event.
@@ -173,8 +173,8 @@ public class HardDeleteSyncTests : IAsyncLifetime
         // 5. Before the fix in HardDeleteService.PurgeFolderSubtreeAsync: a folder purge only ever
         // wrote ONE audit row, keyed by the folder's PATH ("/Clients/Example") -- never by this
         // article's own GUID, which is what EventEntityId.Derive uses as an ordinary article
-        // event's entity id (see EventEntityId.cs). IsHardDeletedAsync's
-        // "entity_identifier = @entityId" lookup could therefore never match, NodeA's update sailed
+        // event's entity id (see EventEntityId.cs). The gate's lookup
+        // by entity identifier could therefore never match, NodeA's update sailed
         // through the gate in EventApplier.ApplyAsync, and ApplyArticleUpdateCoreAsync -- finding
         // no existing row for the article -- fell back to ApplyArticleCreateCoreAsync, which
         // recreated the article AND re-vivified the folder via its own EnsureExistsAsync call.
@@ -187,6 +187,13 @@ public class HardDeleteSyncTests : IAsyncLifetime
         var folderCount = await conn.ExecuteScalarAsync<int>(
             "SELECT COUNT(*) FROM tbl_folder WHERE path = @path", new { path = "/Clients/Example" });
         folderCount.Should().Be(0, "the purged folder must not be re-vivified by the same resurrection attempt");
+    }
+
+    private static async Task PurgeFolderAsync(SyncTestFixture node, string path)
+    {
+        var folder = (await node.FolderRepo.GetByPathAsync(path))!;
+        var preview = (await node.HardDeleteService.PreviewFolderAsync(folder.Id, CancellationToken.None))!;
+        await node.HardDeleteService.DeleteFolderAsync(folder.Id, preview.Status, preview.Token, 1, null, CancellationToken.None);
     }
 
     private class ConcreteFixture : SyncTestFixture { }

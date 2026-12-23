@@ -77,12 +77,15 @@ public class LanListenerTests : IAsyncLifetime
 
         foreach (var (method, path) in LanSurfaces.Sync)
         {
-            using var req = new HttpRequestMessage(new HttpMethod(method), path);
+            // A route that names one thing is served for an id and for nothing else.
+            using var req = new HttpRequestMessage(new HttpMethod(method), path.Replace("{eventId}", Guid.NewGuid().ToString()));
             if (method == "POST") req.Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
             if (!LanSurfaces.IsHandshake(method, path)) req.Headers.Authorization = new("Bearer", "t");
             var resp = await client.SendAsync(req);
             (await resp.Content.ReadAsStringAsync()).Should().Be(ApiBody, $"{method} {path} is a peer route");
         }
+
+        (await client.GetAsync("/api/sync/events/everything")).StatusCode.Should().Be(HttpStatusCode.NotFound);
 
         // What it never serves: the web UI, MCP, the join door, invitations, blind and restore routes, the operator's sync routes.
         foreach (var path in new[] { "/", "/Login", "/mcp", "/api/join", "/api/join/abort", "/api/sync/snapshot/for-join", "/api/sync/invite/redeem",

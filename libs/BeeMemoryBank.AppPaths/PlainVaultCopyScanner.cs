@@ -122,6 +122,10 @@ public static class PlainVaultCopyScanner
                     continue;
                 }
 
+                // The node's own copy from before an update does not stand in the way of encrypting it; the final scan of the migration
+                // (mode Sealed) does find a plain one, and erases it with the other plain files.
+                if (mode == PlainScanMode.Preflight && PreUpdateCopyLayout.IsCopiedDatabase(relative)) continue;
+
                 var finding = ScanFile((FileInfo)entry, relative, limits);
                 if (finding is null) continue;
                 if (IsProvenHeldEmptyLock(finding, entry.FullName)) continue;
@@ -248,7 +252,8 @@ public static class PlainVaultCopyScanner
 
         try
         {
-            using var fs = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
+            // A live database of a sealed node is read here too, in a process that has connections to it: never a plain open and close.
+            using var fs = DatabaseFileReader.OpenRead(info.FullName, FileOptions.SequentialScan);
             var head = new byte[HeadSize];
             var n = fs.ReadAtLeast(head, HeadSize, throwOnEndOfStream: false);
             var span = head.AsSpan(0, n);

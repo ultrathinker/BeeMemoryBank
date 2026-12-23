@@ -58,10 +58,13 @@ public static class SnapshotTables
     /// instead of replacing them, because an older snapshot does not undo what happened since. <c>tbl_dek_retired_link</c>: a link a later
     /// rotation wrote is what lets this node read data and restores sealed under the keys it retired. Later packages add their own (the
     /// removed people, the node key history). Every entry is also in <see cref="Replicated"/>.
+    /// <para><c>tbl_metadata_key</c>: the newest generation is what a node writes under, and events of a node that has not applied the restore yet
+    /// are sealed under it; a snapshot from before a rotation does not take it away.</para>
     /// </summary>
     public static readonly string[] Monotonic =
     [
         "tbl_dek_retired_link",
+        "tbl_metadata_key",
         "tbl_node_key_history",
         // A restore of a snapshot from before a removal must not bring the removed person back (plan R1).
         "tbl_removed_person",
@@ -115,7 +118,7 @@ public static class SnapshotTables
     [
         "tbl_node_identity", "tbl_session", "tbl_agent", "tbl_agent_access",
         "tbl_sync_position", "tbl_sync_push_position", "tbl_compaction_log", "tbl_event",
-        "tbl_key_slot", "tbl_user", "tbl_folder_acl_entry", "tbl_audit_log",
+        "tbl_key_slot", "tbl_user", "tbl_folder_acl_entry", "tbl_folder_acl_path", "tbl_audit_log",
         "tbl_hard_delete_audit"
     ];
 }

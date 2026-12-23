@@ -238,20 +238,17 @@ public class FtsQueryWiringTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SearchAsync_Prefix_Substring_Still_Matches_No_Behavior_Change()
+    public async Task SearchAsync_Short_Prefix_Substring_No_Longer_OverMatches()
     {
-        // Complement to the boundary test above: a query that is a *prefix* of a longer token
-        // (e.g. "art" of "article") matches under BOTH the old substring scan and the new FTS
-        // prefix path — so the token-boundary change does not affect prefix substrings, only
-        // mid-word non-prefix ones. This documents the precise boundary the report draws.
-        var id = await InsertArticleAsync("Article about something");
+        // Stems shorter than 5 characters fall back to exact token matching so short words do not
+        // pull in unrelated longer words ("art" must not match "Article").
+        var articleId = await InsertArticleAsync("Article about something");
+        var exactId = await InsertArticleAsync("Modern art gallery");
 
-        var oldHits = await _articleRepo.SearchByExactSubstringAsync("art");
-        var newHits = await _articleRepo.SearchAsync("art");
+        var hits = (await _articleRepo.SearchAsync("art")).Select(a => a.Id).ToList();
 
-        oldHits.Should().ContainSingle(a => a.Id == id);
-        newHits.Should().ContainSingle(a => a.Id == id,
-            "'art' is a prefix of 'article', so the prefix query \"art\"* matches it just as the substring scan did");
+        hits.Should().Contain(exactId);
+        hits.Should().NotContain(articleId);
     }
 
     // =======================================================================
@@ -426,5 +423,131 @@ public class FtsQueryWiringTests : IAsyncLifetime
         results.FindIndex(a => a.Id == pinned).Should().BeLessThan(
             results.FindIndex(a => a.Id == normal),
             "underscore-prefixed titles keep sorting first, ahead of bm25 relevance");
+    }
+
+    [Fact]
+    public async Task SearchAsync_ShortStem_DoesNotMatchUnrelatedWordsOrFolderNames()
+    {
+        var stringTheory = await InsertArticleAsync("String theory");
+        var strategy = await InsertArticleAsync("Strategy 2027");
+        var streetFood = await InsertArticleAsync("Street food");
+        var forestGuide = await InsertArticleAsync("Forest guide");
+        var formsArchive = await InsertArticleAsync("Budget sheet", "/Forms/Archive");
+        var commentNote = await InsertArticleAsync("Comment policy");
+        var companyNote = await InsertArticleAsync("Company handbook");
+
+        var stringHits = (await _articleRepo.SearchAsync("string")).Select(a => a.Id).ToList();
+        stringHits.Should().Contain(stringTheory);
+        stringHits.Should().NotContain(strategy);
+        stringHits.Should().NotContain(streetFood);
+
+        var forestHits = (await _articleRepo.SearchAsync("forest")).Select(a => a.Id).ToList();
+        forestHits.Should().Contain(forestGuide);
+        forestHits.Should().NotContain(formsArchive);
+
+        var commentHits = (await _articleRepo.SearchAsync("comment")).Select(a => a.Id).ToList();
+        commentHits.Should().Contain(commentNote);
+        commentHits.Should().NotContain(companyNote);
+    }
+
+    [Fact]
+    public async Task SearchAsync_ExactTitleMatch_RanksAheadOfStemMatch()
+    {
+        var exactEn = await InsertArticleAsync("Creating docs");
+        var stemEn = await InsertArticleAsync("Creation guide");
+        var exactRu = await InsertArticleAsync("\u0421\u0435\u0440\u0432\u0435\u0440\u0430 \u0438 \u0441\u0435\u0442\u0438");
+        var stemRu = await InsertArticleAsync("\u0421\u0435\u0440\u0432\u0435\u0440 \u2014 \u0433\u043b\u0430\u0432\u043d\u044b\u0439 \u0443\u0437\u0435\u043b");
+
+        var enHits = (await _articleRepo.SearchAsync("creating")).Select(a => a.Id).ToList();
+        enHits.Should().Contain([exactEn, stemEn]);
+        enHits.IndexOf(exactEn).Should().BeLessThan(enHits.IndexOf(stemEn));
+
+        var ruHits = (await _articleRepo.SearchAsync("\u0441\u0435\u0440\u0432\u0435\u0440\u0430")).Select(a => a.Id).ToList();
+        ruHits.Should().Contain([exactRu, stemRu]);
+        ruHits.IndexOf(exactRu).Should().BeLessThan(ruHits.IndexOf(stemRu));
+    }
+
+    [Fact]
+    public async Task SearchAsync_FolderPathMatch_RanksBelowTitleMatch()
+    {
+        // Use a long title so BM25 alone would rank the short folder path higher; tier ranking keeps title ahead of path.
+        var longTitle = "Runbook " + string.Join(' ', Enumerable.Range(0, 300).Select(i => $"filler{i}"));
+        var titleHit = await InsertArticleAsync(longTitle, "/Other");
+        var pathHit = await InsertArticleAsync("Weekly notes", "/Runbook/Archive");
+
+        var hits = (await _articleRepo.SearchAsync("runbook")).Select(a => a.Id).ToList();
+        hits.Should().Contain([titleHit, pathHit]);
+        hits.IndexOf(titleHit).Should().BeLessThan(hits.IndexOf(pathHit));
+    }
+
+    [Fact]
+    public async Task SearchAsync_ShortWords_RussianAndOtherLanguages_StillFound()
+    {
+        var house = await InsertArticleAsync("\u0414\u043e\u043c \u043d\u0430 \u0445\u043e\u043b\u043c\u0435");
+        var cat = await InsertArticleAsync("\u0420\u044b\u0436\u0438\u0439 \u043a\u043e\u0442");
+        var woods = await InsertArticleAsync("\u0417\u0438\u043c\u043d\u0438\u0439 \u043b\u0435\u0441");
+        var go = await InsertArticleAsync("Go concurrency");
+        var ai = await InsertArticleAsync("AI agents");
+        var cafe = await InsertArticleAsync("Caf\u00e9 menu");
+
+        (await _articleRepo.SearchAsync("\u0434\u043e\u043c")).Select(a => a.Id).Should().Contain(house);
+        (await _articleRepo.SearchAsync("\u043a\u043e\u0442")).Select(a => a.Id).Should().Contain(cat);
+        (await _articleRepo.SearchAsync("\u043b\u0435\u0441")).Select(a => a.Id).Should().Contain(woods);
+        (await _articleRepo.SearchAsync("go")).Select(a => a.Id).Should().Contain(go);
+        (await _articleRepo.SearchAsync("ai")).Select(a => a.Id).Should().Contain(ai);
+        (await _articleRepo.SearchAsync("cafe")).Select(a => a.Id).Should().Contain(cafe);
+    }
+
+    [Fact]
+    public async Task SearchAsync_ShortStem_InflectionsMatchBothDirections()
+    {
+        var ruHouseSg = await InsertArticleAsync("\u0414\u043e\u043c \u0443 \u043e\u0437\u0435\u0440\u0430");
+        var ruHousePl = await InsertArticleAsync("\u0414\u043e\u043c\u0430 \u0432 \u0433\u043e\u0440\u043e\u0434\u0435");
+        var ruFileSg = await InsertArticleAsync("\u0424\u0430\u0439\u043b \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a");
+        var ruFilePl = await InsertArticleAsync("\u0424\u0430\u0439\u043b\u044b \u043f\u0440\u043e\u0435\u043a\u0442\u0430");
+        var enNoteSg = await InsertArticleAsync("Note taking");
+        var enNotePl = await InsertArticleAsync("Notes archive");
+        var enServerSg = await InsertArticleAsync("Server maintenance");
+        var enServerPl = await InsertArticleAsync("Servers overview");
+
+        var byHouseSg = (await _articleRepo.SearchAsync("\u0434\u043e\u043c")).Select(a => a.Id).ToList();
+        byHouseSg.Should().Contain([ruHouseSg, ruHousePl]);
+        byHouseSg.IndexOf(ruHouseSg).Should().BeLessThan(byHouseSg.IndexOf(ruHousePl), "exact title match ranks first");
+        (await _articleRepo.SearchAsync("\u0434\u043e\u043c\u0430")).Select(a => a.Id).Should().Contain([ruHouseSg, ruHousePl]);
+
+        (await _articleRepo.SearchAsync("\u0444\u0430\u0439\u043b")).Select(a => a.Id).Should().Contain([ruFileSg, ruFilePl]);
+        (await _articleRepo.SearchAsync("\u0444\u0430\u0439\u043b\u044b")).Select(a => a.Id).Should().Contain([ruFileSg, ruFilePl]);
+
+        var byNoteSg = (await _articleRepo.SearchAsync("note")).Select(a => a.Id).ToList();
+        byNoteSg.Should().Contain([enNoteSg, enNotePl]);
+        byNoteSg.IndexOf(enNoteSg).Should().BeLessThan(byNoteSg.IndexOf(enNotePl), "exact title match ranks first");
+        (await _articleRepo.SearchAsync("notes")).Select(a => a.Id).Should().Contain([enNoteSg, enNotePl]);
+
+        var byServerSg = (await _articleRepo.SearchAsync("server")).Select(a => a.Id).ToList();
+        byServerSg.Should().Contain([enServerSg, enServerPl]);
+        byServerSg.IndexOf(enServerSg).Should().BeLessThan(byServerSg.IndexOf(enServerPl), "exact title match ranks first");
+        (await _articleRepo.SearchAsync("servers")).Select(a => a.Id).Should().Contain([enServerSg, enServerPl]);
+    }
+
+    [Fact]
+    public async Task SearchAsync_ShortStem_DoesNotMatchDerivationalShortRootsOrQuotes()
+    {
+        var strWord = await InsertArticleAsync("str variable");
+        var forWord = await InsertArticleAsync("Notes for tomorrow");
+        var comWord = await InsertArticleAsync("example com");
+        var intWord = await InsertArticleAsync("int counter");
+        var visWord = await InsertArticleAsync("vis chart");
+        var stringWord = await InsertArticleAsync("String theory");
+        var forestWord = await InsertArticleAsync("Forest walk");
+
+        (await _articleRepo.SearchAsync("string")).Select(a => a.Id).Should().Contain(stringWord).And.NotContain(strWord);
+        (await _articleRepo.SearchAsync("forest")).Select(a => a.Id).Should().Contain(forestWord).And.NotContain(forWord);
+        (await _articleRepo.SearchAsync("comment")).Select(a => a.Id).Should().NotContain(comWord);
+        (await _articleRepo.SearchAsync("interest")).Select(a => a.Id).Should().NotContain(intWord);
+        (await _articleRepo.SearchAsync("vision")).Select(a => a.Id).Should().NotContain(visWord);
+
+        // Quotes and FTS operators around short words must not break the grouped OR expression.
+        Func<Task> act = async () => await _articleRepo.SearchAsync("\"note\" OR (\u0434\u043e\u043c):*");
+        await act.Should().NotThrowAsync();
     }
 }

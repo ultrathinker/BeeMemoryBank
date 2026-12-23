@@ -40,6 +40,9 @@ public static class DapperConfig
             => value is null or DBNull ? null : Guid.Parse((string)value);
     }
 
+    // These two handlers read times. Dapper does not call them for parameters of its built-in types: a DateTime
+    // parameter is bound by Microsoft.Data.Sqlite as "yyyy-MM-dd HH:mm:ss.FFFFFFF" (a space, no zone), which is what
+    // the stored times look like and what SQL that writes a time itself has to produce. SetValue below is not run.
     private sealed class DateTimeTypeHandler : SqlMapper.TypeHandler<DateTime>
     {
         public override void SetValue(IDbDataParameter parameter, DateTime value)

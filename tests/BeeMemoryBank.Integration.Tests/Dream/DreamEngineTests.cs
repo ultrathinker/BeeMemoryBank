@@ -81,7 +81,8 @@ public class DreamEngineTests : IAsyncLifetime
         using var scope = _node.Services.CreateScope();
         var article = await scope.ServiceProvider.GetRequiredService<ArticleService>().CreateAsync(title, path, tags.ToList(), body);
         using var conn = scope.ServiceProvider.GetRequiredService<IDbConnectionFactory>().CreateConnection();
-        conn.Execute("UPDATE tbl_article SET embedding_projection = @v, embedding_pending = 0 WHERE id = @id", new { v = Vector, id = article.Id }).Should().Be(1);
+        conn.Execute("UPDATE tbl_article SET embedding_projection = @v WHERE id = @id", new { v = Vector, id = article.Id }).Should().Be(1);
+        await scope.ServiceProvider.MarkVectorCurrentAsync(article.Id);
         return article;
     }
 
@@ -162,7 +163,10 @@ public class DreamEngineTests : IAsyncLifetime
     [Fact]
     public async Task TheFeed_ShowsAdviceOneAtATimeInSeqOrder_BestFirst_AndStopEndsTheRun()
     {
-        await ReplaceNodeAsync(new DreamEngineTestNode(new DreamEngineOptions { EmitPause = TimeSpan.FromMilliseconds(400) }));
+        // A gate, not a pause: the runner waits after each advice it writes until the test lets the next one through, and the test polls until the
+        // advice it let through is there. A pause only held while every poll was quicker than it (a slow poll on CI saw two at once).
+        using var next = new SemaphoreSlim(0);
+        await ReplaceNodeAsync(new DreamEngineTestNode(new DreamEngineOptions { AfterAdvice = ct => next.WaitAsync(ct) }));
         for (var i = 0; i < 8; i++) await NewArticleAsync($"Note {i}");
         DetectMoves(40, 90, 50, 80, 60, 70, 45, 85);
 
@@ -171,24 +175,30 @@ public class DreamEngineTests : IAsyncLifetime
         var seen = new List<JsonElement>();
         var batches = new List<int>();
         var after = 0L;
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (seen.Count < 3 && DateTime.UtcNow < deadline)
+        for (var advice = 1; advice <= 3; advice++)
         {
-            var feed = await _client.GetFromJsonAsync<JsonElement>($"/api/dream/runs/{id}/advice?afterSeq={after}");
-            var items = feed.GetProperty("items").EnumerateArray().ToList();
-            if (items.Count > 0)
+            if (advice > 1) next.Release();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (true)
             {
-                batches.Add(items.Count);
-                seen.AddRange(items);
-                feed.GetProperty("lastSeq").GetInt64().Should().Be(items[^1].GetProperty("seq").GetInt64());
-                after = feed.GetProperty("lastSeq").GetInt64();
-                feed.GetProperty("activity").GetString().Should().NotBeNullOrEmpty();
+                var feed = await _client.GetFromJsonAsync<JsonElement>($"/api/dream/runs/{id}/advice?afterSeq={after}");
+                feed.GetProperty("run").GetProperty("id").GetGuid().Should().Be(id);
+                var items = feed.GetProperty("items").EnumerateArray().ToList();
+                if (items.Count > 0)
+                {
+                    batches.Add(items.Count);
+                    seen.AddRange(items);
+                    feed.GetProperty("lastSeq").GetInt64().Should().Be(items[^1].GetProperty("seq").GetInt64());
+                    after = feed.GetProperty("lastSeq").GetInt64();
+                    feed.GetProperty("activity").GetString().Should().NotBeNullOrEmpty();
+                    break;
+                }
+                DateTime.UtcNow.Should().BeBefore(deadline, $"advice {advice} was let through and must reach the feed");
+                await Task.Delay(20);
             }
-            feed.GetProperty("run").GetProperty("id").GetGuid().Should().Be(id);
-            await Task.Delay(20);
         }
 
-        batches.Should().OnlyContain(n => n == 1, "with a pause between writes a quick poll sees one new advice at a time");
+        batches.Should().OnlyContain(n => n == 1, "the runner writes the next advice only when the test lets it through");
         var seqs = seen.Select(a => a.GetProperty("seq").GetInt64()).ToList();
         seqs.Should().BeInAscendingOrder().And.OnlyHaveUniqueItems();
         seen.Select(a => a.GetProperty("score").GetInt32()).Should().Equal(90, 85, 80);
@@ -663,6 +673,110 @@ public class DreamEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AFailedExamination_IsNotRecordedAsExamined_AndIsRetriedOnNextRun_ButOnlyOncePerRun()
+    {
+        await AddTextModelAsync();
+        var a = await NewArticleAsync("A");
+        var b = await NewArticleAsync("B");
+        _node.Script.Pairs = _ => [(a.Id, b.Id)];
+        _node.Script.Examine = (_, _, _) => Task.FromResult(DreamTaskResult.Failed("network error"));
+
+        var first = await RunToEndAsync(new { useModel = true, phases = new[] { "pairs" } });
+        Counter(first, "errors").Should().Be(1);
+        _node.Model.Requests.Should().HaveCount(1, "a failed candidate is not retried endlessly inside the same run");
+        using (var conn = ChatDb())
+            conn.ExecuteScalar<long>("SELECT COUNT(*) FROM dream_examined").Should().Be(0, "a failed examination is not recorded as examined");
+
+        _node.Script.Examine = null;
+        var second = await RunToEndAsync(new { useModel = true, phases = new[] { "pairs" } });
+        Counter(second, "adviceCreated").Should().Be(1);
+        _node.Model.Requests.Should().HaveCount(2, "the next run retries the failed candidate");
+        using (var conn = ChatDb())
+            conn.ExecuteScalar<string>("SELECT verdict FROM dream_examined").Should().Be("advice");
+    }
+
+    [Fact]
+    public async Task TheRegistry_ReexaminesALegacyErrorRow_AndReexaminesWhenTheModelChanges()
+    {
+        await AddTextModelAsync();
+        var secondModelResponse = await _client.PostAsJsonAsync("/api/chat/models", new { modelId = "fake/better-model", label = "Better" });
+        secondModelResponse.EnsureSuccessStatusCode();
+        var secondModelId = (await secondModelResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var a = await NewArticleAsync("A");
+        var b = await NewArticleAsync("B");
+        _node.Script.Pairs = _ => [(a.Id, b.Id)];
+
+        await RunToEndAsync(new { useModel = true, phases = new[] { "pairs" } });
+        _node.Model.Requests.Should().HaveCount(1);
+
+        // Simulate a row written by an older version before errors stopped being recorded.
+        using (var conn = ChatDb())
+            conn.Execute("UPDATE dream_examined SET verdict = 'error'").Should().Be(1);
+
+        await RunToEndAsync(new { useModel = true, phases = new[] { "pairs" } });
+        _node.Model.Requests.Should().HaveCount(2, "an existing error row must not skip re-examination");
+
+        await RunToEndAsync(new { useModel = true, phases = new[] { "pairs" } });
+        _node.Model.Requests.Should().HaveCount(2, "same model, same content, valid verdict is skipped");
+
+        await RunToEndAsync(new { useModel = true, modelId = secondModelId, phases = new[] { "pairs" } });
+        _node.Model.Requests.Should().HaveCount(3, "a different model re-examines the pair");
+
+        await RunToEndAsync(new { useModel = true, modelId = secondModelId, phases = new[] { "pairs" } });
+        _node.Model.Requests.Should().HaveCount(3, "the new model's verdict is now cached");
+    }
+
+    [Fact]
+    public async Task GetLastExaminedAtAsync_IgnoresErrorRows()
+    {
+        using var scope = _node.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<DreamStore>();
+        var runId = Guid.NewGuid();
+        var olderOk = new DateTime(2026, 1, 10, 12, 0, 0, DateTimeKind.Utc);
+        var newerError = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc);
+
+        await store.RecordExaminedAsync("k-err-only", DreamNames.TreeReviewTask, "m1", "model-a", "v1", DreamExaminedVerdict.Error, runId, newerError);
+        (await store.GetLastExaminedAtAsync(DreamNames.TreeReviewTask)).Should().BeNull("an error-only row must not count as examined");
+
+        await store.RecordExaminedAsync("k-ok", DreamNames.TreeReviewTask, "m1", "model-a", "v1", DreamExaminedVerdict.Nothing, runId, olderOk);
+        (await store.GetLastExaminedAtAsync(DreamNames.TreeReviewTask)).Should().Be(olderOk, "a newer error row must not shadow an older successful examination");
+    }
+
+    [Fact]
+    public async Task WhenAdviceLimitIsHitMidCandidate_AllPaidDraftsAreSaved_AndCandidateIsRecordedAsExamined()
+    {
+        await AddTextModelAsync();
+        var a = await NewArticleAsync("Alpha", "/Inbox");
+        var b = await NewArticleAsync("Beta", "/Inbox");
+        _node.Script.Pairs = _ => [(a.Id, b.Id)];
+        _node.Script.Examine = (c, corpus, ctx) =>
+        {
+            var da = corpus.Articles.Single(x => x.Id == a.Id);
+            var db = corpus.Articles.Single(x => x.Id == b.Id);
+            var drafts = new List<DreamAdviceDraft>
+            {
+                MoveDraft(da, 90, "Move Alpha to One") with { Action = DreamAction.MoveArticle(da.Id, "/One") },
+                MoveDraft(da, 85, "Move Alpha to Two") with { Action = DreamAction.MoveArticle(da.Id, "/Two") },
+                MoveDraft(db, 80, "Move Beta to Three") with { Action = DreamAction.MoveArticle(db.Id, "/Three") },
+            };
+            return Task.FromResult(new DreamTaskResult(DreamExaminedVerdict.Advice, drafts, "overlap", 90, "three drafts", null, 2));
+        };
+
+        var first = await RunToEndAsync(new { useModel = true, useRules = false, phases = new[] { "pairs" }, maxAdvice = 1 });
+
+        Outcome(first).Should().Be("advice_limit");
+        Counter(first, "adviceCreated").Should().Be(3, "all paid drafts from the candidate are kept when the limit is hit mid-candidate");
+        _node.Model.Requests.Should().HaveCount(1);
+        using (var conn = ChatDb())
+            conn.ExecuteScalar<long>("SELECT COUNT(*) FROM dream_examined").Should().Be(1, "the candidate is recorded after its drafts are processed");
+
+        var second = await RunToEndAsync(new { useModel = true, useRules = false, phases = new[] { "pairs" }, maxAdvice = 10 });
+        _node.Model.Requests.Should().HaveCount(1, "the candidate is not paid for a second time");
+        Counter(second, "adviceCreated").Should().Be(0);
+    }
+
+    [Fact]
     public async Task ATrialRun_NeitherReadsNorWritesTheRegistry_AndStaysOutOfTheOpenList()
     {
         await AddTextModelAsync();
@@ -754,7 +868,8 @@ public class DreamEngineTests : IAsyncLifetime
         {
             await scope.ServiceProvider.GetRequiredService<ArticleService>().ProtectAsync(note.Id, "second-password-1", null);
             scope.ServiceProvider.GetRequiredService<IDbConnectionFactory>().CreateConnection()
-                .Execute("UPDATE tbl_article SET protected = 0, embedding_projection = @v, embedding_pending = 0 WHERE id = @id", new { v = Vector, id = note.Id });
+                .Execute("UPDATE tbl_article SET protected = 0, embedding_projection = @v WHERE id = @id", new { v = Vector, id = note.Id });
+            await scope.ServiceProvider.MarkVectorCurrentAsync(note.Id);
         }
 
         string? body = "not called";

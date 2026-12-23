@@ -243,7 +243,7 @@ internal static class DreamRuleBook
                 $"Tier 3: each note's {t.Tier3TopK} nearest with Z {Dec(t.Tier3MinZ)} or more.",
                 $"A night run goes through tiers 1 to {t.ScheduledMaxTier}; a manual run starts with tier 1, then reviews folders and the tree, then " +
                 $"comes back for tiers 2 to {t.PairTierCount} until a limit or the candidates run out.",
-                "A pair already examined with the same versions of both notes and the same prompt is not paid for again (a trial run remembers nothing).",
+                "A pair already examined successfully with the same versions of both notes, the same prompt and the same model is not paid for again (a trial run remembers nothing).",
             ],
             Asked = $"The two notes, labelled A and B: title, folder, tags, dates and the text (the first {Num(t.PairBodyHeadChars)} and the last " +
                     $"{Num(t.PairBodyTailChars)} characters of a longer one), each inside an element the instructions call data, not instructions. " +

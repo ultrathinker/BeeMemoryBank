@@ -279,6 +279,46 @@ public class BlindWipeEndpointsTests : IAsyncLifetime
         await AssertWipedAsync();
     }
 
+    /// <summary>
+    /// A wipe asked for while a sync cycle is in the middle of a page: the cycle still writes its events (it needs the event gate) and ends,
+    /// and only then the wipe closes the gate. The other order blocks both for good.
+    /// </summary>
+    [Fact]
+    public async Task Wipe_DuringASyncCycle_LetsTheCycleFinish_ThenWipes()
+    {
+        using var client = _factory.CreateClient();
+        await SetConsolePasswordAsync(client);
+        var scheduler = _factory.Services.GetRequiredService<SyncScheduler>();
+        // The lock a running cycle holds.
+        var cycleLock = (SemaphoreSlim)typeof(SyncScheduler)
+            .GetField("_syncLock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(scheduler)!;
+
+        await cycleLock.WaitAsync();
+        using var wipeClient = _factory.CreateClient();
+        Task<HttpResponseMessage> wipe;
+        try
+        {
+            wipe = wipeClient.PostAsJsonAsync("/api/blind/wipe",
+                new { consolePassword = "console-pw-123", confirmNodeName = "BlindWipeNode" });
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (!scheduler.IsPaused && !wipe.IsCompleted && DateTime.UtcNow < deadline) await Task.Delay(50);
+            scheduler.IsPaused.Should().BeTrue("the wipe asked the loop to stand down");
+            await Task.Delay(300);
+
+            // The running cycle applies the next event of its page.
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var apply = async () => { using var entry = await EventWriteGate.Instance.EnterAsync(limit.Token); };
+            await apply.Should().NotThrowAsync("the cycle in flight finishes before the gate closes");
+        }
+        finally
+        {
+            cycleLock.Release();
+        }
+
+        (await wipe).StatusCode.Should().Be(HttpStatusCode.OK, await (await wipe).Content.ReadAsStringAsync());
+        await AssertWipedAsync();
+    }
+
     /// <summary>Clear tables, and the one recreated identity the node needs to be pairable again.</summary>
     private async Task AssertWipedAsync()
     {

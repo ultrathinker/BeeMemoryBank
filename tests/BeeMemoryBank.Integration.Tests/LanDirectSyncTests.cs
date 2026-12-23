@@ -209,7 +209,7 @@ public sealed class LanDirectSyncTests : IAsyncLifetime
     private async Task<BmbWebApplicationFactory> JoinAsync(PeerDiscoveryCache? discovery = null)
     {
         var session = await _door.EnableAsync();
-        var b = discovery is null ? new BmbWebApplicationFactory() : new DiscoveringFactory(discovery);
+        var b = discovery is null ? new NoBackgroundSyncFactory() : new DiscoveringFactory(discovery);
         _joiners.Add(b);
         BeeMemoryBank.Api.Middleware.RateLimitMiddleware.ResetForTests();
         using (var client = b.CreateClient())
@@ -305,8 +305,27 @@ public sealed class LanDirectSyncTests : IAsyncLifetime
         return X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), null);
     }
 
+    /// <summary>A joiner whose background SyncScheduler hosted loop is removed so explicit CheckAsync calls never race the 5-second background poll.</summary>
+    private class NoBackgroundSyncFactory : BmbWebApplicationFactory
+    {
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.ConfigureServices(services =>
+            {
+                for (var i = services.Count - 1; i >= 0; i--)
+                {
+                    var d = services[i];
+                    if (d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) &&
+                        (d.ImplementationType == typeof(SyncScheduler) || d.ImplementationFactory is Func<IServiceProvider, SyncScheduler>))
+                        services.RemoveAt(i);
+                }
+            });
+        }
+    }
+
     /// <summary>A joiner whose LAN discovery is the test's: what an mDNS browse would have noted.</summary>
-    private sealed class DiscoveringFactory(PeerDiscoveryCache discovery) : BmbWebApplicationFactory
+    private sealed class DiscoveringFactory(PeerDiscoveryCache discovery) : NoBackgroundSyncFactory
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {

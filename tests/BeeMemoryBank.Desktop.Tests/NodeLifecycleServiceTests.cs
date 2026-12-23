@@ -526,6 +526,123 @@ public class NodeLifecycleServiceTests
         }
     }
 
+    [Fact]
+    public async Task HostedNode_UnexpectedExit_RaisesHostedNodeExitedWithExitCode()
+    {
+        var (proc, pid) = LaunchStub(redirectInput: true, extraArgs: "--exit-delay-ms 300 --exit-code 42");
+        try
+        {
+            var svc = new NodeLifecycleService();
+            var exited = new TaskCompletionSource<NodeProcessExitedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            svc.HostedNodeExited += (_, args) => exited.TrySetResult(args);
+
+            svc.TestOnly_SetHosted(proc, proc.StandardInput);
+
+            var done = await Task.WhenAny(exited.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+            done.Should().Be(exited.Task, "an unexpected exit of the hosted node must raise HostedNodeExited");
+            (await exited.Task).ExitCode.Should().Be(42);
+        }
+        finally
+        {
+            KillPidIfAlive(pid);
+        }
+    }
+
+    [Fact]
+    public async Task StopAsync_HostedProcess_DoesNotRaiseHostedNodeExited()
+    {
+        var (proc, pid) = LaunchStub(redirectInput: true, extraArgs: "");
+        try
+        {
+            var svc = new NodeLifecycleService();
+            bool raised = false;
+            svc.HostedNodeExited += (_, _) => raised = true;
+
+            svc.TestOnly_SetHosted(proc, proc.StandardInput);
+            await svc.StopAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            await Task.Delay(200);
+
+            raised.Should().BeFalse("an intentional StopAsync must not raise HostedNodeExited");
+        }
+        finally
+        {
+            KillPidIfAlive(pid);
+        }
+    }
+
+    [Fact]
+    public async Task AttachedForeignProcess_Exit_DoesNotRaiseHostedNodeExited()
+    {
+        var (proc, pid) = LaunchStub(redirectInput: false, extraArgs: "--exit-delay-ms 200 --exit-code 7");
+        try
+        {
+            var svc = new NodeLifecycleService();
+            bool raised = false;
+            svc.HostedNodeExited += (_, _) => raised = true;
+
+            svc.TestOnly_SetAttached(proc);
+            await proc.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token);
+            await Task.Delay(200);
+
+            raised.Should().BeFalse("an attached external node exiting must not raise HostedNodeExited");
+        }
+        finally
+        {
+            KillPidIfAlive(pid);
+        }
+    }
+
+    [Fact]
+    public async Task HostedNode_UnexpectedExit_ClearsHasRunningHostedNode_AndSurfacesFailureReason()
+    {
+        var dataDir = Path.Combine(Path.GetTempPath(), "bmb-nls-failreason-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataDir);
+        await File.WriteAllTextAsync(Path.Combine(dataDir, "node.failure.txt"), "port 54321 may be in use");
+        var (proc, pid) = LaunchStub(redirectInput: true, extraArgs: "--exit-delay-ms 250 --exit-code 2");
+        try
+        {
+            var svc = new NodeLifecycleService();
+            var exited = new TaskCompletionSource<NodeProcessExitedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            svc.HostedNodeExited += (_, args) => exited.TrySetResult(args);
+
+            svc.TestOnly_SetHosted(proc, proc.StandardInput, dataDir);
+            svc.HasRunningHostedNode.Should().BeTrue();
+
+            var done = await Task.WhenAny(exited.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+            done.Should().Be(exited.Task);
+
+            var args = await exited.Task;
+            args.ExitCode.Should().Be(2);
+            args.FailureReason.Should().Be("port 54321 may be in use");
+            svc.HasRunningHostedNode.Should().BeFalse(
+                "a successful-start UI callback must be able to see that the hosted node has already exited");
+            svc.LastUnexpectedExitCode.Should().Be(2);
+            svc.LastUnexpectedFailureReason.Should().Be("port 54321 may be in use");
+        }
+        finally
+        {
+            KillPidIfAlive(pid);
+            try { Directory.Delete(dataDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ReadLastFailureReason_ReturnsNullWhenMissingOrBlank()
+    {
+        var dataDir = Path.Combine(Path.GetTempPath(), "bmb-nls-noreason-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataDir);
+        try
+        {
+            NodeLifecycleService.ReadLastFailureReason(dataDir).Should().BeNull();
+            File.WriteAllText(Path.Combine(dataDir, "node.failure.txt"), "   \r\n");
+            NodeLifecycleService.ReadLastFailureReason(dataDir).Should().BeNull();
+        }
+        finally
+        {
+            try { Directory.Delete(dataDir, recursive: true); } catch { }
+        }
+    }
+
     /// <summary>
     /// Writes a valid-but-distinguishable SQLite file (magic header + a byte-marker-filled
     /// payload), mirroring LegacyDataRescueTests' helper of the same name.

@@ -74,6 +74,8 @@ public class SnapshotStagingTests : IDisposable
     {
         var archive = SnapshotStaging.NewArchive(_data);
         File.WriteAllBytes(archive, [1, 2, 3]);
+        var export = SnapshotStaging.NewExportFile(_data);
+        File.WriteAllText(export, "plaintext export");
         var extracted = SnapshotStaging.NewDirectory(_data);
         Directory.CreateDirectory(Path.Combine(extracted, "media"));
         File.WriteAllText(Path.Combine(extracted, "beememorybank.db"), "the vault, in clear");
@@ -82,9 +84,10 @@ public class SnapshotStagingTests : IDisposable
         var other = Path.Combine(SnapshotStaging.DirIn(_data), "not-ours.txt");
         File.WriteAllText(other, "someone else's");
 
-        SnapshotStaging.Sweep(_data).Should().Be(3);
+        SnapshotStaging.Sweep(_data).Should().Be(4);
 
         File.Exists(archive).Should().BeFalse();
+        File.Exists(export).Should().BeFalse();
         Directory.Exists(extracted).Should().BeFalse();
         File.Exists(copy).Should().BeFalse();
         File.Exists(other).Should().BeTrue();

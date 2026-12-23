@@ -1,4 +1,5 @@
 using BeeMemoryBank.Busy;
+using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.FullIos.Controls;
 using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
@@ -18,6 +19,8 @@ public partial class EditNotePage : ContentPage
     private readonly List<string> _tags = [];
     private Guid? _id;
     private string? _passphrase;
+    // The note as the editor read it: the save is based on its version.
+    private NoteView? _opened;
     private bool _dirty;
     private bool _loading;
     private bool _tagsLoaded;
@@ -55,6 +58,7 @@ public partial class EditNotePage : ContentPage
     public EditNotePage Existing(NoteView note, string text, string? passphrase)
     {
         _id = note.Id;
+        _opened = note;
         _passphrase = passphrase;
         Title = AppStrings.Get("EditArticleTitle");
         Fill(note.Title, note.Path, text);
@@ -304,7 +308,19 @@ public partial class EditNotePage : ContentPage
             var body = BodyEditor.Text ?? "";
             // Tags that could not be read are left as they are (null), never replaced by an empty list.
             var tags = _tagsLoaded ? _tags.ToList() : null;
-            _id = await Task.Run(() => _notes.SaveAsync(_id, title, path, body, _passphrase, tags, protect));
+            try
+            {
+                _id = await Task.Run(() => _notes.SaveAsync(_id, title, path, body, _passphrase, tags, protect, _opened));
+            }
+            catch (VersionConflictException conflict) when (_opened is not null)
+            {
+                // Changed elsewhere meanwhile: a question, never a silent overwrite. Cancel keeps the editor as it is.
+                if (!await AppDialog.ConfirmAsync(this, AppStrings.Get("ChangedElsewhereTitle"), AppStrings.Get("ChangedElsewhereDesc"),
+                        AppStrings.Get("SaveMine"), AppStrings.Get("Cancel")))
+                    return;
+                var seen = NotesService.SeenAgain(_opened, conflict.CurrentVersion);
+                _id = await Task.Run(() => _notes.SaveAsync(_id, title, path, body, _passphrase, tags, protect, seen));
+            }
             _dirty = false;
             await Navigation.PopAsync();
         }, new BusyOptions { ResultLabel = ErrorLabel });

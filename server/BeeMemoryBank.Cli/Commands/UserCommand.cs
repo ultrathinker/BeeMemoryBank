@@ -150,8 +150,15 @@ public static class UserCommand
             "The recovery key still works; issue a new recovery key from Admin if this one may have been seen.");
         var peers = await scope.ServiceProvider.GetRequiredService<IWhitelistRepository>().GetAllActiveAsync();
         if (peers.Count > 0)
-            await output.WriteLineAsync(
-                $"Note: {peers.Count} other node(s) still accept the OLD password. Change it on each of them (Admin -> Master Password).");
+        {
+            var selfNodeId = (await nodeRepo.GetAsync())?.NodeId ?? Guid.Empty;
+            var accountsHomeRepo = scope.ServiceProvider.GetService<IAccountsHomeRepository>();
+            var home = accountsHomeRepo is null ? null : await accountsHomeRepo.GetAsync();
+            var isAccountsHome = home is not null && selfNodeId != Guid.Empty && home.NodeId == selfNodeId;
+            var note = BeeMemoryBank.Vault.SharedDoors.AccountsHomeService.FormatPasswordChangeMessage(
+                peers, isAccountsHome, selfNodeId, includeEvictionNote: false, publisherCanRunNow: false);
+            await output.WriteLineAsync($"Note: {note}");
+        }
         return 0;
     }
 

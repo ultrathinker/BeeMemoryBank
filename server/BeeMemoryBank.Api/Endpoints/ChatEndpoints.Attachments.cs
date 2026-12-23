@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -273,7 +272,7 @@ public static partial class ChatEndpoints
     /// Handles three shapes: <c>data:&lt;mime&gt;;base64,&lt;…&gt;</c> (decode directly), a bare
     /// base64 string (decode, assume image/png), and an http(s) URL (fetch server-side, size/time
     /// capped, so it renders inline under the strict <c>img-src</c> CSP). Returns null on failure.</summary>
-    private static async Task<(byte[]? Bytes, string Mime)> ResolveImageSourceToBytesAsync(string source, CancellationToken ct)
+    internal static async Task<(byte[]? Bytes, string Mime)> ResolveImageSourceToBytesAsync(string source, CancellationToken ct, HttpClient? client = null)
     {
         if (string.IsNullOrWhiteSpace(source))
             return (null, "image/png");
@@ -301,17 +300,15 @@ public static partial class ChatEndpoints
         {
             try
             {
-                // SSRF guard lives entirely in ImageFetchClient's ConnectCallback: it resolves the
-                // host ONCE, rejects loopback / RFC1918 / IPv6 ULA / link-local (incl. the
-                // 169.254.169.254 cloud-metadata endpoint) / multicast / unspecified addresses, and
-                // connects to the validated IP — so a malicious/compromised model cannot reach
-                // internal services or the app's own ports, cannot bypass the check via a redirect
-                // (AllowAutoRedirect=false), and cannot win a DNS-rebinding race (the validated
-                // address IS the connected address). A disallowed host throws here and the catch
-                // below maps it to a null result.
+                // SSRF guard lives in ProviderEgress.PublicHandler (AllowAutoRedirect=false,
+                // UseProxy=false, PeerSocketConnector with HostAddressPolicy.IsPublic): resolves
+                // the host ONCE, rejects non-public and special-purpose ranges (including
+                // 100.64.0.0/10, cloud metadata endpoints, and IPv4-wrapping IPv6 spellings),
+                // connects to a checked IP directly, and re-checks the connected remote endpoint.
+                // A disallowed host throws here and the catch below maps it to a null result.
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 cts.CancelAfter(TimeSpan.FromSeconds(20));
-                using var resp = await ImageFetchClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                using var resp = await (client ?? ImageFetchClient).GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 if (!resp.IsSuccessStatusCode) return (null, "image/png");
                 // Hard cap the fetched bytes so a malicious/buggy URL can't exhaust memory.
                 var declared = resp.Content.Headers.ContentLength ?? long.MaxValue;
@@ -336,107 +333,14 @@ public static partial class ChatEndpoints
         catch { return (null, "image/png"); }
     }
 
-    /// <summary>True for loopback / private / link-local / multicast / broadcast / unspecified
-    /// destinations — i.e. addresses the image fetch must never reach. Handles IPv4 and IPv6
-    /// (including IPv4-mapped IPv6). Unknown address families are rejected (defense-in-depth).</summary>
-    private static bool IsPrivateOrLoopbackAddress(IPAddress a)
-    {
-        if (a.IsIPv4MappedToIPv6)
-            a = a.MapToIPv4();
-
-        if (a.AddressFamily == AddressFamily.InterNetwork)
-        {
-            var b = a.GetAddressBytes();
-            if (b[0] == 127) return true;                          // loopback 127.0.0.0/8
-            if (b[0] == 10) return true;                           // private 10.0.0.0/8
-            if (b[0] == 172 && (b[1] & 0xF0) == 0x10) return true; // private 172.16.0.0/12
-            if (b[0] == 192 && b[1] == 168) return true;           // private 192.168.0.0/16
-            if (b[0] == 169 && b[1] == 254) return true;           // link-local 169.254.0.0/16 (incl. cloud metadata)
-            if (b[0] == 0) return true;                            // "this network"/unspecified 0.0.0.0/8
-            if (b[0] >= 224) return true;                          // multicast 224.0.0.0/4 + broadcast 255.255.255.255
-            return false;
-        }
-        if (a.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            if (IPAddress.IsLoopback(a)) return true;  // ::1
-            if (a.IsIPv6LinkLocal) return true;        // fe80::/10
-            if (a.IsIPv6SiteLocal) return true;        // fec0::/10 (deprecated, still block)
-            var b6 = a.GetAddressBytes();
-            if (b6.Length == 16)
-            {
-                if ((b6[0] & 0xFE) == 0xFC) return true; // ULA fc00::/7 (RFC4193, the IPv6 RFC1918 analogue)
-                var allZero = true;
-                for (int i = 0; i < 16; i++) { if (b6[i] != 0) { allZero = false; break; } }
-                if (allZero) return true; // IPv6 unspecified "::"
-            }
-            return false;
-        }
-        return true; // unknown family → reject
-    }
-
     // Dedicated HttpClient for fetching model-returned image URLs (image-gen). Reused across calls
-    // (recommended HttpClient usage). NOT the provider egress client — these are image CDN
-    // URLs returned by a provider for a user-requested generation, fetched server-side so
-    // they render inline under the strict img-src CSP. See ResolveImageSourceToBytesAsync.
-    //
-    // SSRF HARDENING (the handler does BOTH jobs):
-    //  - AllowAutoRedirect = false → a public host that passes the address check cannot 302 to an
-    //    internal address; any 3xx is a non-success status and ResolveImageSourceToBytesAsync
-    //    rejects it (closes the redirect-bypass).
-    //  - ConnectCallback → resolves the host to IP(s) ONCE, validates EVERY resolved address via
-    //    IsPrivateOrLoopbackAddress, and connects DIRECTLY to a validated IP. The address that was
-    //    validated is therefore the EXACT address connected to — closing the DNS-rebinding TOCTOU
-    //    a separate "check-then-connect" pair would leave open.
-    private static readonly HttpClient ImageFetchClient = BuildImageFetchClient();
+    // (recommended HttpClient usage). Uses the same public-internet connector as model providers
+    // (ProviderEgress.PublicHandler: AllowAutoRedirect = false, UseProxy = false,
+    // PeerSocketConnector with HostAddressPolicy.IsPublic), so 100.64.0.0/10 and other non-public
+    // special-purpose ranges are closed, redirects are never followed, and a system proxy cannot
+    // bypass the connect-time check. See ResolveImageSourceToBytesAsync.
+    internal static SocketsHttpHandler BuildImageFetchHandler(PeerNetwork? network = null)
+        => ProviderEgress.PublicHandler(network);
 
-    private static HttpClient BuildImageFetchClient()
-    {
-        var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            ConnectCallback = async (ctx, ct) =>
-            {
-                var host = ctx.DnsEndPoint.Host;
-                var port = ctx.DnsEndPoint.Port;
-
-                IPAddress[] addrs;
-                if (IPAddress.TryParse(host, out var literal))
-                    addrs = new[] { literal };
-                else
-                {
-                    try { addrs = await Dns.GetHostAddressesAsync(host, ct); }
-                    catch { throw new HttpRequestException($"Unable to resolve image host '{host}'."); }
-                }
-
-                // Reject the whole request if ANY resolved address is disallowed (loopback /
-                // RFC1918 / IPv6 ULA / link-local incl. cloud metadata / multicast / unspecified).
-                IPAddress? chosen = null;
-                foreach (var a in addrs)
-                {
-                    if (IsPrivateOrLoopbackAddress(a))
-                        throw new HttpRequestException($"Refusing to fetch an image from a private/loopback address ({a}).");
-                    chosen ??= a;
-                }
-                if (chosen is null)
-                    throw new HttpRequestException($"Image host '{host}' resolved to no usable address.");
-
-                // Connect to the validated IP directly (not a DnsEndPoint, which would re-resolve
-                // and re-open the rebinding window). ownsSocket:true so disposing this stream
-                // disposes the socket.
-                var socket = new Socket(chosen.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                try
-                {
-                    await socket.ConnectAsync(new IPEndPoint(chosen, port), ct);
-                    return new NetworkStream(socket, ownsSocket: true);
-                }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
-            }
-        };
-        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(25) };
-    }
+    private static readonly HttpClient ImageFetchClient = new(BuildImageFetchHandler()) { Timeout = TimeSpan.FromSeconds(25) };
 }

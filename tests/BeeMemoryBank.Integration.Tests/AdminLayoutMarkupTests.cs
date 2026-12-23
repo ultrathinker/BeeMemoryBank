@@ -118,6 +118,14 @@ public sealed class AdminLayoutMarkupTests
     }
 
     [Fact]
+    public void AiProvidersScript_GuardsSetCustomValidityUntilShadowInputIsReady()
+    {
+        var script = File.ReadAllText(Path.Combine(Web, "wwwroot", "js", "pages", "ai-providers.js"));
+        script.Should().Contain("el.shadowRoot.querySelector('input')");
+        script.Should().Contain("modelIdInput.updateComplete");
+    }
+
+    [Fact]
     public void TheSearchLatencyTable_StacksBelowASmallCard_AndKeepsWhatTheResultCountsGroupSaid()
     {
         var page = Page("SearchDiagnostics");

@@ -28,21 +28,21 @@ namespace BeeMemoryBank.Storage.Sqlite;
 /// differ. <see cref="ArticleRepository.CreateAsync"/>/<see cref="ArticleRepository.UpdateAsync"/>
 /// only call <see cref="Invalidate"/> when given NO transaction (a caller-supplied transaction means
 /// the caller is responsible for invalidating itself after commit -- see
-/// <see cref="IArticleRepository.InvalidateVectorCache"/>'s doc comment). Neither
+/// <see cref="IArticleRepository.InvalidateVectorCache"/>'s doc comment). For ordinary edits neither
 /// <c>ArticleService.CreateAsync</c> nor <c>UpdateCoreAsync</c> (both always pass a transaction) call
-/// it either, deliberately: neither ever sets <c>Article.EmbeddingProjection</c> to anything other
-/// than what was already on the row (null for a brand-new article, unchanged for an edit -- editing
-/// an article's TEXT never touches its stored projection bytes), so there is nothing for those two
-/// call sites to ever invalidate. The one path that genuinely rewrites projection bytes during
+/// it because neither changes <c>Article.EmbeddingProjection</c>; the exception is enabling or
+/// resetting protection (locally in <c>ArticleService.UpdateCoreAsync</c> or from a remote event in
+/// <c>EventApplier.Article.cs</c>), which calls <c>InvalidateVectorCache()</c> after commit so the
+/// protected article disappears from both vector caches right away. The one path that genuinely rewrites projection bytes during
 /// normal operation, <see cref="ArticleRepository.UpdateEmbeddingUnscopedAsync"/> (driven by
 /// <c>PendingEmbeddingProcessor</c>/<c>EmbeddingProjectionService.ProjectArticleAsync</c>), calls
 /// <see cref="UpdateOne"/> instead of a blind <see cref="Invalidate"/>: it already has the new
 /// projection bytes in hand, so it patches just that one row into the published snapshot in place of
 /// forcing the next <see cref="GetOrRebuild"/> to re-read the entire corpus (~150MB of SQLite reads
 /// at 100k articles) for a change that touched exactly one row.
-/// <see cref="ArticleRepository.MarkAllEmbeddingsPendingUnscopedAsync"/> (projection-matrix recovery)
-/// still calls the blind full <see cref="Invalidate"/>, correctly -- that event means every cached
-/// vector is suspect, not just one row's.
+/// A replaced projection matrix and a replaced database still call the blind full
+/// <see cref="Invalidate"/>, correctly -- such an event means every cached vector is suspect, not just
+/// one row's.
 /// </para>
 ///
 /// <para>
@@ -120,8 +120,8 @@ public sealed class EmbeddingVectorCache
     /// <see cref="GetOrRebuild"/> call builds one from scratch anyway, picking this row up for
     /// free;</item>
     /// <item>the new projection's dimension conflicts with the snapshot's already-established
-    /// dimension -- only possible transiently, mid-way through a projection-matrix swap (see
-    /// <see cref="ArticleRepository.MarkAllEmbeddingsPendingUnscopedAsync"/>'s doc comment).</item>
+    /// dimension -- only possible transiently, mid-way through a projection-matrix swap, while rows of
+    /// the old and of the new matrix stand side by side.</item>
     /// </list>
     /// Both are rare compared to the steady-state "re-embed one edited article" case this exists
     /// for, and falling back to a full rebuild is always correct, merely slower -- this method never
@@ -225,13 +225,14 @@ public sealed class EmbeddingVectorCache
 
         using var conn = _factory.CreateConnection();
 
-        // Every active article whose embedding_projection is non-null. Deliberately NO
-        // `AND length(...) > 0`: protected articles (which store an empty -- but non-null --
-        // projection BLOB) must remain candidates that score 0.
+        // Every active, unprotected article whose embedding_projection is non-null. Protected
+        // articles are excluded so their stale old vectors neither take topK slots nor skew
+        // neighbour distributions before the background worker clears them (or permanently on a
+        // node that does not generate embeddings).
         var rows = conn.Query<EmbeddingRow>(
             "SELECT a.id AS Id, a.embedding_projection AS EmbeddingProjection " +
             "FROM tbl_article a " +
-            "WHERE a.status = 'A' AND a.embedding_projection IS NOT NULL")
+            "WHERE a.status = 'A' AND a.protected = 0 AND a.embedding_projection IS NOT NULL")
             .ToList();
 
         // The cache dimension is the dimension of the first non-empty projection. All non-empty

@@ -10,7 +10,11 @@
         var EXPAND_KEY = 'bee-tree-expanded-v2';
 
         function getExpandedSet() {
-            try { return new Set(JSON.parse(localStorage.getItem(EXPAND_KEY) || '[]')); }
+            try {
+                var parsed = JSON.parse(localStorage.getItem(EXPAND_KEY) || '[]');
+                if (!Array.isArray(parsed)) return new Set();
+                return new Set(parsed.filter(function (p) { return typeof p === 'string' && p.length > 0; }));
+            }
             catch (e) { return new Set(); }
         }
         saveExpandedSet = function (set) {
@@ -62,9 +66,9 @@
         }
 
         function fillChildren(path, data) {
-            var container = treeContainer.querySelector('.tree-children[data-owner-path="' + path + '"]');
+            var container = treeContainer.querySelector('.tree-children[data-owner-path="' + CSS.escape(path) + '"]');
             if (!container) return;
-            var parentNode = treeContainer.querySelector('.tree-node[data-path="' + path + '"]');
+            var parentNode = treeContainer.querySelector('.tree-node[data-path="' + CSS.escape(path) + '"]');
             var depth = parentNode ? parseInt(parentNode.getAttribute('data-depth') || '0') : 0;
 
             var html = '';
@@ -82,13 +86,13 @@
         }
 
         function isPathLoaded(path) {
-            var c = treeContainer.querySelector('.tree-children[data-owner-path="' + path + '"]');
+            var c = treeContainer.querySelector('.tree-children[data-owner-path="' + CSS.escape(path) + '"]');
             return c && c.getAttribute('data-loaded') === '1';
         }
 
         function loadPathChildren(path) {
             if (isPathLoaded(path)) return Promise.resolve();
-            var chevron = treeContainer.querySelector('.tree-chevron[data-toggle-path="' + path + '"]');
+            var chevron = treeContainer.querySelector('.tree-chevron[data-toggle-path="' + CSS.escape(path) + '"]');
             if (chevron) chevron.setAttribute('name', 'arrow-repeat');
 
             return fetch('/api-proxy/tree/children?path=' + encodeURIComponent(path))
@@ -111,9 +115,9 @@
                 var encodedPath = encodeURIComponent(params.get('path'));
                 selector = 'a[href="/Folder?path=' + encodedPath + '"]';
             } else if (path === '/Article/View' && params.get('id')) {
-                selector = 'a[href="/Article/View?id=' + params.get('id') + '"]';
+                selector = 'a[href="/Article/View?id=' + CSS.escape(params.get('id')) + '"]';
             } else if (path === '/Article/Edit' && params.get('id')) {
-                selector = 'a[href="/Article/View?id=' + params.get('id') + '"]';
+                selector = 'a[href="/Article/View?id=' + CSS.escape(params.get('id')) + '"]';
             }
 
             if (!selector) return;
@@ -129,9 +133,11 @@
                 if (el.classList.contains('tree-children') && el.classList.contains('hidden')) {
                     el.classList.remove('hidden');
                     var ownerPath = el.getAttribute('data-owner-path');
-                    if (ownerPath) expandedPaths.add(ownerPath);
-                    var chev = treeContainer.querySelector('.tree-chevron[data-toggle-path="' + ownerPath + '"]');
-                    if (chev) chev.classList.add('expanded');
+                    if (ownerPath) {
+                        expandedPaths.add(ownerPath);
+                        var chev = treeContainer.querySelector('.tree-chevron[data-toggle-path="' + CSS.escape(ownerPath) + '"]');
+                        if (chev) chev.classList.add('expanded');
+                    }
                 }
             }
             saveExpandedSet(expandedPaths);
@@ -180,7 +186,7 @@
                     var chain = Promise.resolve();
                     pathsToExpand.forEach(function (path) {
                         chain = chain.then(function () {
-                            var container = treeContainer.querySelector('.tree-children[data-owner-path="' + path + '"]');
+                            var container = treeContainer.querySelector('.tree-children[data-owner-path="' + CSS.escape(path) + '"]');
                             if (!container) return;
                             return loadPathChildren(path);
                         });
@@ -188,7 +194,7 @@
                     return chain.then(function () {
                         var validPaths = new Set();
                         expandedPaths.forEach(function (p) {
-                            if (treeContainer.querySelector('.tree-children[data-owner-path="' + p + '"]')) validPaths.add(p);
+                            if (treeContainer.querySelector('.tree-children[data-owner-path="' + CSS.escape(p) + '"]')) validPaths.add(p);
                         });
                         expandedPaths = validPaths;
                         saveExpandedSet(expandedPaths);
@@ -220,7 +226,7 @@
         }
 
         function refreshPathNode(path) {
-            var container = treeContainer.querySelector('.tree-children[data-owner-path="' + path + '"]');
+            var container = treeContainer.querySelector('.tree-children[data-owner-path="' + CSS.escape(path) + '"]');
             if (!container) return Promise.resolve();
             container.removeAttribute('data-loaded');
             if (window.bmbFolderMarks) window.bmbFolderMarks.reload();

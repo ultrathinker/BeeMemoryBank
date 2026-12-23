@@ -78,7 +78,8 @@ public class DreamApplyTests : IAsyncLifetime
     private async Task<DreamArticle> NewArticleAsync(string title, string path, string body = "plain body", params string[] tags)
     {
         var article = await InScopeAsync(sp => sp.GetRequiredService<ArticleService>().CreateAsync(title, path, tags.ToList(), body));
-        MainDb(c => c.Execute("UPDATE tbl_article SET embedding_projection = @v, embedding_pending = 0 WHERE id = @id", new { v = Vector, id = article.Id }));
+        MainDb(c => c.Execute("UPDATE tbl_article SET embedding_projection = @v WHERE id = @id", new { v = Vector, id = article.Id }));
+        await InScopeAsync(sp => sp.MarkVectorCurrentAsync(article.Id));
         return await SnapshotAsync(article.Id);
     }
 
@@ -987,5 +988,84 @@ public class DreamApplyTests : IAsyncLifetime
         closed.GetProperty("status").GetString().Should().Be("applied");
         closed.GetProperty("prompt").GetString().Should().Contain(a.Id.ToString("D"));
         await ShouldBe(await _client.GetAsync($"/api/dream/advice/{id}/prompt?target=chat"), HttpStatusCode.Conflict, DreamErrorCodes.NotApplicable);
+    }
+
+    // ── Move access preview (A2§3.7) ─────────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task MoveAdvice_ReportsWhichPeopleAndRolesGainOrLoseAccess()
+    {
+        var sharedNote = await NewArticleAsync("Shared note", "/Shared");
+        var otherNote = await NewArticleAsync("Other note", "/Other");
+        await NewArticleAsync("Target marker", "/OnlyEditors");
+        var sharedId = FolderIdOf("/Shared");
+        var otherId = FolderIdOf("/Other");
+        var editorsOnlyId = FolderIdOf("/OnlyEditors");
+
+        await InScopeAsync(async sp =>
+        {
+            var roles = sp.GetRequiredService<IRoleRepository>();
+            var roleAcl = sp.GetRequiredService<IRoleAclRepository>();
+            var users = sp.GetRequiredService<IUserRepository>();
+            var userAcl = sp.GetRequiredService<IFolderAclRepository>();
+
+            await roles.CreateAsync(new Role { Name = "editors", DisplayName = "Editors", BasePolicy = RoleBasePolicy.Closed, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
+            await roleAcl.AddAsync(new RoleAclEntry { RoleName = "editors", FolderId = editorsOnlyId, Effect = AclEffect.Allow, CreatedAt = DateTime.UtcNow });
+            await roleAcl.AddAsync(new RoleAclEntry { RoleName = "editors", FolderId = otherId, Effect = AclEffect.Allow, CreatedAt = DateTime.UtcNow });
+
+            await roleAcl.AddAsync(new RoleAclEntry { RoleName = UserRoles.User, FolderId = editorsOnlyId, Effect = AclEffect.Deny, CreatedAt = DateTime.UtcNow });
+
+            var aliceId = await users.CreateAsync(new User { PersonId = Guid.NewGuid(), Username = "alice", DisplayName = "Alice", PasswordHash = "x", Role = "editors", IsActive = true, CreatedAt = DateTime.UtcNow });
+            await users.CreateAsync(new User { PersonId = Guid.NewGuid(), Username = "bob", DisplayName = "Bob", PasswordHash = "x", Role = UserRoles.User, AccessMode = AccessModes.All, IsActive = true, CreatedAt = DateTime.UtcNow });
+            var carolId = await users.CreateAsync(new User { PersonId = Guid.NewGuid(), Username = "carol", DisplayName = "Carol", PasswordHash = "x", Role = UserRoles.User, IsActive = true, CreatedAt = DateTime.UtcNow });
+            var daveId = await users.CreateAsync(new User { PersonId = Guid.NewGuid(), Username = "dave", DisplayName = "Dave", PasswordHash = "x", Role = "editors", IsActive = true, CreatedAt = DateTime.UtcNow });
+            var eveId = await users.CreateAsync(new User { PersonId = Guid.NewGuid(), Username = "eve", DisplayName = "Eve", PasswordHash = "x", Role = UserRoles.User, IsActive = true, CreatedAt = DateTime.UtcNow });
+
+            // Carol has personal allows on both /Shared and /OnlyEditors: she sees /Shared, and the role deny on /OnlyEditors
+            // still wins over her personal allow, so she loses access when moving to /OnlyEditors.
+            await userAcl.AddAsync(new FolderAclEntry { UserId = carolId, FolderId = sharedId, Effect = AclEffect.Allow, CreatedAt = DateTime.UtcNow });
+            await userAcl.AddAsync(new FolderAclEntry { UserId = carolId, FolderId = editorsOnlyId, Effect = AclEffect.Allow, CreatedAt = DateTime.UtcNow });
+            // Eve has a personal allow only on /OnlyEditors (which her role denies): her non-empty allow list excludes /Shared,
+            // so she sees neither folder and her access does not change.
+            await userAcl.AddAsync(new FolderAclEntry { UserId = eveId, FolderId = editorsOnlyId, Effect = AclEffect.Allow, CreatedAt = DateTime.UtcNow });
+            // Dave already sees /Shared via a personal allow, so moving /Shared -> /OnlyEditors does not change Dave's access.
+            await userAcl.AddAsync(new FolderAclEntry { UserId = daveId, FolderId = sharedId, Effect = AclEffect.Allow, CreatedAt = DateTime.UtcNow });
+            // Alice has no override: gains access on /Shared -> /OnlyEditors.
+            _ = aliceId;
+        });
+
+        var moveOne = await InsertAdviceAsync(Move(sharedNote, "/OnlyEditors"));
+        var moveMany = await InsertAdviceAsync(Draft(DreamAdviceKind.SplitFolder, DreamApplyMode.Code,
+            DreamAction.MoveArticles("/OnlyEditors", [sharedNote.Id, otherNote.Id]),
+            [DreamAdviceObject.ForArticle(sharedNote, DreamObjectRole.Other), DreamAdviceObject.ForArticle(otherNote, DreamObjectRole.Other)],
+            [DreamPrecondition.ArticleUnchanged(sharedNote.Id, sharedNote.LamportTs), DreamPrecondition.ArticleUnchanged(otherNote.Id, otherNote.LamportTs)]));
+        var trash = await InsertAdviceAsync(Draft(DreamAdviceKind.DuplicateExact, DreamApplyMode.Code,
+            DreamAction.TrashArticle(otherNote.Id, sharedNote.Id),
+            [DreamAdviceObject.ForArticle(otherNote, DreamObjectRole.Subject), DreamAdviceObject.ForArticle(sharedNote, DreamObjectRole.Other)],
+            [DreamPrecondition.ArticleUnchanged(otherNote.Id, otherNote.LamportTs), DreamPrecondition.ArticleUnchanged(sharedNote.Id, sharedNote.LamportTs)],
+            new DreamReferences(true, 0, [])));
+
+        var one = await AdviceAsync(moveOne);
+        var access = one.GetProperty("moveAccess").EnumerateArray().Should().ContainSingle().Subject;
+        access.GetProperty("fromPath").GetString().Should().Be("/Shared");
+        access.GetProperty("toPath").GetString().Should().Be("/OnlyEditors");
+        access.GetProperty("gainedRoles").EnumerateArray().Select(r => r.GetProperty("name").GetString()).Should().Equal("editors");
+        access.GetProperty("lostRoles").EnumerateArray().Select(r => r.GetProperty("name").GetString()).Should().Equal(UserRoles.User);
+        access.GetProperty("gainedUsers").EnumerateArray().Select(u => u.GetProperty("name").GetString()).Should().Equal("Alice");
+        access.GetProperty("lostUsers").EnumerateArray().Select(u => u.GetProperty("name").GetString()).Should().Equal("Bob", "Carol");
+
+        var list = await _client.GetFromJsonAsync<JsonElement>("/api/dream/advice?status=open");
+        var listedOne = list.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("id").GetGuid() == moveOne);
+        listedOne.GetProperty("moveAccess").GetArrayLength().Should().Be(1);
+
+        var many = await AdviceAsync(moveMany);
+        var manyChanges = many.GetProperty("moveAccess").EnumerateArray().ToList();
+        manyChanges.Select(c => c.GetProperty("fromPath").GetString()).Should().Equal("/Other", "/Shared");
+        manyChanges[0].GetProperty("gainedRoles").GetArrayLength().Should().Be(0, "editors already see /Other");
+        manyChanges[0].GetProperty("lostRoles").EnumerateArray().Select(r => r.GetProperty("name").GetString()).Should().Equal(UserRoles.User);
+
+        var trashDto = await AdviceAsync(trash);
+        trashDto.TryGetProperty("moveAccess", out var trashAccess).Should().BeTrue();
+        trashAccess.ValueKind.Should().Be(JsonValueKind.Null);
     }
 }

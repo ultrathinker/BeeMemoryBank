@@ -114,11 +114,23 @@ public class RoleService(
 
         var policyChanged = role.BasePolicy != basePolicy;
 
-        await roleRepo.UpdateAsync(
-            role.Name,
-            displayName.Trim(),
-            string.IsNullOrWhiteSpace(description) ? null : description.Trim(),
-            basePolicy);
+        // Opening a role that lists folders would leave its allow rules limiting it anyway; the explicit action says what it removes.
+        var listsFolders = new InvalidOperationException(
+            $"Role '{role.Name}' has Allow rules. Remove them first, or use 'Open the whole vault' in its folder access.");
+        if (basePolicy == RoleBasePolicy.Open
+            && (await roleAclRepo.GetByRoleNameAsync(role.Name)).Any(e => e.Effect == AclEffect.Allow && e.KeptPath is null))
+            throw listsFolders;
+
+        // The store refuses the same in one statement, for an allow added since the check above.
+        if (!await roleRepo.UpdateAsync(
+                role.Name,
+                displayName.Trim(),
+                string.IsNullOrWhiteSpace(description) ? null : description.Trim(),
+                basePolicy))
+        {
+            await RequireRoleAsync(name);   // refused because the role is gone, not because of its rules
+            throw listsFolders;
+        }
 
         // base_policy decides what an empty allow list means, so flipping it changes who can see
         // what — immediately, not in up to 60 seconds.
@@ -160,8 +172,8 @@ public class RoleService(
         var result = new List<(RoleAclEntry, string)>();
         foreach (var entry in entries)
         {
-            var folder = await folderRepo.GetByIdAsync(entry.FolderId, includeDeleted: true);
-            result.Add((entry, folder?.Path ?? "(deleted)"));
+            var folder = entry.KeptPath is null ? await folderRepo.GetByIdAsync(entry.FolderId, includeDeleted: true) : null;
+            result.Add((entry, entry.KeptPath ?? folder?.Path ?? "(deleted)"));
         }
         return result;
     }
@@ -188,7 +200,7 @@ public class RoleService(
         // named 409 beats an opaque constraint error. Core has no SQL-provider reference, so the
         // narrow race between this check and the insert is translated at the endpoint instead.
         var existing = await roleAclRepo.GetByRoleNameAsync(role.Name);
-        if (existing.Any(e => e.FolderId == folder.Id && e.Effect == effect))
+        if (existing.Any(e => e.KeptPath is null && e.FolderId == folder.Id && e.Effect == effect))
             throw new InvalidOperationException(
                 $"Role '{role.Name}' already has a {effect.ToString().ToLowerInvariant()} rule on that folder.");
 
@@ -213,6 +225,19 @@ public class RoleService(
         // Deliberately NOT gated by RequireRoleCanCarryRules: removing a rule can only widen
         // access, and a row that somehow exists on the superadmin role must stay removable.
         await roleAclRepo.RemoveByRoleAndFolderAsync(role.Name, folderId);
+        await folderAccess.InvalidateRoleAsync(role.Name);
+    }
+
+    /// <summary>
+    /// The explicit choice of what holders see (<see cref="AccessModes"/>): <see cref="AccessModes.All"/> removes the role's allow rules (deny
+    /// rules stay), <see cref="AccessModes.Listed"/> keeps the rules and shows only what they list.
+    /// </summary>
+    public async Task SetAccessModeAsync(string name, string accessMode)
+    {
+        var role = await RequireRoleAsync(name);
+        RequireNotSuperadminRole(role, "edited");
+
+        await roleAclRepo.SetAccessModeAsync(role.Name, accessMode);
         await folderAccess.InvalidateRoleAsync(role.Name);
     }
 

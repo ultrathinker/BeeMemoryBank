@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Net;
 using System.Text.Json;
 using BeeMemoryBank.Core.Models;
@@ -131,7 +132,7 @@ public partial class EventApplier
 
         var json = JsonSerializer.Serialize(endpoints, NodeEndpointsJson);
         using var conn = connFactory.CreateConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         var stored = await conn.QueryFirstOrDefaultAsync<(long LamportTs, string? EventId, string EndpointsJson)?>(
             "SELECT lamport_ts, event_id, endpoints_json FROM tbl_peer_endpoint WHERE node_id = @Id COLLATE NOCASE",
             new { Id = Id(subject) }, tx);

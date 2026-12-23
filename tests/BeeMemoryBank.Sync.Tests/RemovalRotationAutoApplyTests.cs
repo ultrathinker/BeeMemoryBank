@@ -45,6 +45,19 @@ public class RemovalRotationAutoApplyTests : SyncTestFixture
         (await WhitelistRepo.GetByNodeIdAsync(_peer))!.IsSuperadmin.Should().Be(superadmin);
     }
 
+    private const string Process = "7f3c2b1a-0000-4000-8000-000000000001";
+    private const string Removal = "offboarding:" + Process;
+
+    /// <summary>The removal process this node holds, driven by <paramref name="driver"/>.</summary>
+    private async Task SeedProcessAsync(Guid driver)
+    {
+        using var conn = Factory.CreateConnection();
+        await conn.ExecuteAsync(
+            @"INSERT INTO tbl_offboarding (process_id, person_id, accounts_node_id, driver_node_id, target, started_at, updated_at, origin)
+              VALUES (@Id, @Person, @Driver, @Driver, 'delete', @Now, @Now, 'replicated')",
+            new { Id = Process, Person = Guid.NewGuid().ToString("D"), Driver = driver.ToString("D"), Now = DateTime.UtcNow.ToString("O") });
+    }
+
     private SyncEvent Commit(string? reason, byte[] newDek)
     {
         var oldDek = Session.GetMasterDek();
@@ -77,20 +90,36 @@ public class RemovalRotationAutoApplyTests : SyncTestFixture
     }
 
     [Theory]
-    [InlineData("offboarding:p1", true, false, true, true)]
-    [InlineData("offboarding:p1", false, false, false, false)]
+    [InlineData(Removal, true, false, true, true)]
+    [InlineData(Removal, false, false, false, false)]
     [InlineData(null, true, false, false, false)]
     [InlineData(null, true, true, true, false)]
-    [InlineData("offboarding:p1", false, true, true, false)]
+    [InlineData(Removal, false, true, true, false)]
     public async Task TheDecision(string? reason, bool superadmin, bool autoAccept, bool apply, bool removal)
     {
         await InitService.InitializeAsync("admin", "TestNode", Password);
         await Session.UnlockAsync(Password);
         await AddPeerAsync(superadmin, autoAccept);
+        await SeedProcessAsync(_peer);
 
-        var decision = await DekRotationReasons.DecideAutoApplyAsync(Commit(reason, RandomNumberGenerator.GetBytes(32)), WhitelistRepo);
+        var decision = await DekRotationReasons.DecideAutoApplyAsync(Commit(reason, RandomNumberGenerator.GetBytes(32)), WhitelistRepo, Factory);
 
         decision.Should().Be((apply, removal));
+    }
+
+    [Theory]
+    [InlineData(false)]   // no such process here
+    [InlineData(true)]    // another node drives it
+    public async Task ARotationNamingAProcessItsAuthorDoesNotDrive_IsAnOrdinaryOne(bool drivenByAnother)
+    {
+        await InitService.InitializeAsync("admin", "TestNode", Password);
+        await Session.UnlockAsync(Password);
+        await AddPeerAsync(superadmin: true, autoAccept: false);
+        if (drivenByAnother) await SeedProcessAsync(Guid.NewGuid());
+
+        var decision = await DekRotationReasons.DecideAutoApplyAsync(Commit(Removal, RandomNumberGenerator.GetBytes(32)), WhitelistRepo, Factory);
+
+        decision.Should().Be((false, false));
     }
 
     [Fact]
@@ -99,6 +128,7 @@ public class RemovalRotationAutoApplyTests : SyncTestFixture
         await InitService.InitializeAsync("admin", "TestNode", Password);
         await Session.UnlockAsync(Password);
         await AddPeerAsync(superadmin: true, autoAccept: false);
+        await SeedProcessAsync(_peer);
         var stateRepo = new DekRotationStateRepository(Factory);
         var services = new ServiceCollection()
             .AddSingleton<IWhitelistRepository>(WhitelistRepo)
@@ -110,7 +140,7 @@ public class RemovalRotationAutoApplyTests : SyncTestFixture
         var applier = new PeerDekRotationApplier(services.GetRequiredService<IServiceScopeFactory>(), Session, Factory,
             new MaintenanceModeService(), NullLogger<PeerDekRotationApplier>.Instance);
         var newDek = RandomNumberGenerator.GetBytes(32);
-        var removal = Commit("offboarding:p1", newDek);
+        var removal = Commit(Removal, newDek);
         var ordinary = Commit(null, RandomNumberGenerator.GetBytes(32));
         await EventLogRepo.AppendAsync(removal);
         foreach (var c in new[] { removal })

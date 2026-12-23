@@ -23,18 +23,23 @@
     </style>
     <div id="restriction-user-name" style="margin-bottom:12px;font-weight:600;"></div>
 
+    <div id="restriction-access" style="display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <span id="restriction-access-text" style="font-size:0.92rem;"></span>
+        <sl-button id="btn-restriction-access" size="small" variant="default"></sl-button>
+    </div>
+
     <div class="acl-help" style="background:var(--sl-color-neutral-50);border:1px solid var(--sl-color-neutral-200);border-radius:6px;padding:10px 12px;margin-bottom:14px;font-size:0.85rem;line-height:1.5;">
         <div>
             <strong>How access works.</strong>
-            No rules &rarr; sees <strong>everything</strong>.
-            <strong>Deny</strong> rules hide specific folders.
-            <strong>Allow</strong> rules restrict to <em>only</em> those folders.
-            Deny always wins over Allow.
+            An account or a role is either open to the <strong>whole vault</strong> or limited to the <strong>listed folders</strong>.
+            <strong>Allow</strong> rules list folders: adding the first one limits to them.
+            Removing rules never opens the vault: limited with no Allow rule means <strong>sees nothing</strong>.
+            <strong>Deny</strong> rules hide folders, and always win over Allow.
         </div>
         <sl-details summary="Show examples" style="margin-top:8px;">
             <div style="font-size:0.85rem;line-height:1.55;">
                 <p style="margin:0 0 10px;"><strong>1. Allow everything, hide a couple of folders.</strong><br>
-                Add <em>only</em> Deny rules for the folders you want to hide. No Allow rules.<br>
+                Open the whole vault, then add <em>only</em> Deny rules for the folders you want to hide.<br>
                 <span style="color:var(--sl-color-neutral-600);">Example: Deny <code>/HR/Salaries</code>, Deny <code>/Private</code>. The rest of the tree stays visible.</span></p>
 
                 <p style="margin:0 0 10px;"><strong>2. Restrict to a few folders, hide everything else.</strong><br>

@@ -19,7 +19,8 @@ namespace BeeMemoryBank.Api.Services;
 /// <param name="Standalone">The node left its network and took a new identity.</param>
 /// <param name="NewNodeId">The node id the node has now; null when it kept its identity.</param>
 /// <param name="NodeDisplayName">The display name of the node (kept from the snapshot); null when it kept its identity.</param>
-public sealed record SnapshotRestoreOutcome(bool Standalone, Guid? NewNodeId, string? NodeDisplayName);
+/// <param name="Warnings">What could not be finished after the database was replaced (attachments, clean-up); empty when there is nothing to say.</param>
+public sealed record SnapshotRestoreOutcome(bool Standalone, Guid? NewNodeId, string? NodeDisplayName, IReadOnlyList<string>? Warnings = null);
 
 public partial class SnapshotService
 {
@@ -53,6 +54,36 @@ public partial class SnapshotService
         using var cmd = staged.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = "DELETE FROM tbl_key_slot WHERE slot_type = 'server_auto_unlock'";
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Refused while a removal of a superadmin is open on this node (the restored database could bring that person back).</summary>
+    public void RequireNoOpenRemoval()
+    {
+        using var conn = (SqliteConnection)_connFactory.CreateConnection();
+        LocalRestoreCarryOver.RequireNoOpenRemoval(conn);
+    }
+
+    /// <summary>
+    /// The staged database is brought up to the current schema before anything is carried into it and before it replaces the live one: a backup made
+    /// before a table existed has nowhere to hold what this node learned since. The same migrations would run at the next start.
+    /// </summary>
+    private async Task MigrateStagedAsync(string stagingPath)
+    {
+        using (var staged = _connFactory.ForStagingCopy(stagingPath))
+            await new MigrationRunner(staged).RunMigrationsAsync();
+    }
+
+    /// <summary>
+    /// An attachment waiting for its article comes back with the day the backed-up node received it. The restored node waits
+    /// anew, so that the orphan cleanup does not take it before the article can arrive.
+    /// </summary>
+    private static void RestartAttachmentWaits(SqliteConnection conn, SqliteTransaction tx)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"UPDATE tbl_media SET created_at = @now, received_at = @now WHERE article_id IS NULL AND uploaded_by LIKE '{Core.Models.Media.AwaitingPrefix}%'";
+        cmd.Parameters.AddWithValue("now", DateTime.UtcNow); // as every writer of this column: the orphan cleanup compares the text
         cmd.ExecuteNonQuery();
     }
 
@@ -90,6 +121,30 @@ public partial class SnapshotService
         }
     }
 
+    /// <summary>One step after a restore replaced the content: its failure is a warning of the restore, never a reason to leave out what follows.</summary>
+    private void AfterReplacement(Action step, List<string> warnings)
+    {
+        try { step(); }
+        catch (Exception ex) { AfterReplacementFailed(ex, warnings); }
+    }
+
+    private void AfterReplacementFailed(Exception ex, List<string> warnings)
+    {
+        _logger?.LogError(ex, "A step after the content of a restore was replaced failed");
+        if (!warnings.Contains(AfterSwapWarning)) warnings.Add(AfterSwapWarning);
+    }
+
+    /// <summary>
+    /// The database was replaced under an unchanged path, so the folder-ACL cache describes users that no longer exist - and user ids restart at 1,
+    /// so the entries would be handed to whoever holds those ids now. No restart follows a restore, so nothing else clears it; the same for what the
+    /// API believes a forwarded user id is (its role).
+    /// </summary>
+    private static void ForgetCachedAccess()
+    {
+        BeeMemoryBank.Core.Services.FolderAccessService.InvalidateAll();
+        BeeMemoryBank.Core.Services.CallerStateCache.InvalidateAll();
+    }
+
     /// <summary>Table names present in a database file, read without pooling the handle.</summary>
     private HashSet<string> ReadTableNames(string dbPath)
     {
@@ -122,7 +177,7 @@ public partial class SnapshotService
     /// Release 2.12 (plan R2): there is no longer a restore that puts the snapshot's database in place as it is, identity
     /// included. That would bring back an identity key this node may have retired (a re-key), and with it a key somebody who
     /// kept an old backup can sign with. A restore that keeps this node's identity is the network restore
-    /// (<see cref="RestoreForJoinAsync"/>), which keeps the CURRENT key and merges the key history.
+    /// (<see cref="ApplyNetworkRestoreAsync"/>), which keeps the CURRENT key and merges the key history.
     /// </para>
     /// </summary>
     public async Task<SnapshotRestoreOutcome> RestoreAsync(
@@ -134,6 +189,7 @@ public partial class SnapshotService
 
         // Before the archive is looked at: a node whose database is not encrypted takes no restore at all.
         RequireEncryptedNodeForRestore();
+        RequireNoOpenRemoval();
 
         var filePath = Path.Combine(SnapshotsDir, safeName);
         if (!File.Exists(filePath)) throw new FileNotFoundException($"Snapshot {safeName} not found");
@@ -145,6 +201,8 @@ public partial class SnapshotService
         await HeavyOperationLock.Instance.WaitAsync();
         string? tempDir = null;
         var outcome = new SnapshotRestoreOutcome(true, null, null);
+        var warnings = new List<string>();
+        var swapped = false;
         try
         {
             // In the data folder and owner-only, not the OS temp folder: the extracted database is the vault in clear.
@@ -192,8 +250,23 @@ public partial class SnapshotService
             // window where an admin-triggered crash could leave us running with the snapshot
             // originator's Ed25519 private key.
             var stagingPath = dbPath + ".standalone-staging";
-            if (File.Exists(stagingPath)) File.Delete(stagingPath);
+            // A copy left by an earlier restore must be gone whole: its journal files would be read as part of the new one.
+            if (!SnapshotStaging.TryCleanupFile(stagingPath))
+                throw new InvalidOperationException("A working copy left by an earlier restore could not be removed. Nothing was changed.");
             File.Copy(extractedDb, stagingPath, overwrite: true);
+
+            IReadOnlyList<long> withoutPersonId;
+            try
+            {
+                using (var probe = OpenStaged(stagingPath))
+                    withoutPersonId = LocalRestoreCarryOver.AccountsWithoutPersonId(probe);
+                await MigrateStagedAsync(stagingPath);
+            }
+            catch
+            {
+                SnapshotStaging.TryCleanupFile(stagingPath);
+                throw;
+            }
 
             var newNodeId = Guid.NewGuid();
             var (pubKey, privKey) = Ed25519Signer.GenerateKeyPair();
@@ -219,7 +292,7 @@ public partial class SnapshotService
             {
                 // Nothing has been replaced yet; do not leave a half-prepared copy of the
                 // snapshot's database next to the live one.
-                try { File.Delete(stagingPath); } catch { }
+                SnapshotStaging.TryCleanupFile(stagingPath);
                 throw;
             }
             finally
@@ -227,12 +300,31 @@ public partial class SnapshotService
                 Array.Clear(privKey);
             }
 
+            // Read just before it is written, and returned at once: the swap below waits for every connection to the live database. Refused here
+            // too, should a removal have been opened while the archive was being unpacked.
+            LocalRestoreCarryOver carryOver;
+            IReadOnlyCollection<long> replacedAccounts;
+            Guid? liveNodeId;
+            try
+            {
+                using var live = (SqliteConnection)_connFactory.CreateConnection();
+                carryOver = LocalRestoreCarryOver.ReadFrom(live);
+                using var identity = live.CreateCommand();
+                identity.CommandText = "SELECT node_id FROM tbl_node_identity LIMIT 1";
+                liveNodeId = Guid.TryParse(identity.ExecuteScalar() as string, out var parsed) ? parsed : null;
+            }
+            catch
+            {
+                SnapshotStaging.TryCleanupFile(stagingPath);
+                throw;
+            }
+
             // Not pooled — same reason as FilterSecretsFrom: the staging file is moved or
             // deleted right after this block, and a pooled handle would keep it locked on
             // Windows long after Dispose.
             using (var stagingConn = OpenStaged(stagingPath))
             {
-                using var tx = stagingConn.BeginTransaction();
+                using var tx = stagingConn.BeginWriteTransaction();
                 try
                 {
                     // One statement per table, skipping the ones this archive does not have.
@@ -244,6 +336,7 @@ public partial class SnapshotService
                     // wipe already carried its own try/catch for exactly this reason, and
                     // every table in this list is subject to the same schema-age problem.
                     RemoveServerAutoUnlockSlots(stagingConn, tx);
+                    RestartAttachmentWaits(stagingConn, tx);
                     foreach (var table in NetworkStateTablesToWipe)
                     {
                         if (!archiveTables.Contains(table)) continue;
@@ -295,6 +388,8 @@ public partial class SnapshotService
                      nameCmd.CommandText = "SELECT display_name FROM tbl_node_identity LIMIT 1";
                      outcome = outcome with { NewNodeId = newNodeId, NodeDisplayName = nameCmd.ExecuteScalar() as string };
 
+                     replacedAccounts = carryOver.WriteTo(stagingConn, tx, withoutPersonId);
+
                      tx.Commit();
                  }
                 catch
@@ -321,60 +416,66 @@ public partial class SnapshotService
             // Now stagingPath has the fully-prepared DB (snapshot data + new local identity).
             // On an encrypted node the boot store learns the restored doors first and is rewritten after the swap (spec 8.4).
             await using var sealedSwap = await BeginSealedSwapAsync(stagingPath, masterPassword);
+            // Before the swap, under the node id the database will have: a process that dies right after it still names the accounts that changed, and
+            // a swap that fails names none.
+            var takeBackTheMark = DatabaseReplaced.Expect(_dataPath, liveNodeId, newNodeId, replacedAccounts);
             // Atomically replace the live DB behind the connection barrier, retrying past transient pooled-handle
             // locks — see ReplaceLiveDatabaseAsync and SwapDbFileWithRetryAsync.
-            await ReplaceLiveDatabaseAsync(() => File.Move(stagingPath, dbPath, overwrite: true));
+            try
+            {
+                await ReplaceLiveDatabaseAsync(() =>
+                {
+                    File.Move(stagingPath, dbPath, overwrite: true);
+                    swapped = true;   // the restore is done from here on: what fails now is reported, never thrown
+                });
+            }
+            catch (Exception ex) when (swapped)
+            {
+                AfterReplacementFailed(ex, warnings);
+            }
+            catch
+            {
+                takeBackTheMark();   // nothing was replaced
+                throw;
+            }
+
+            // The database is the restored one. Each step from here costs only itself when it fails: the ones after it run all the same.
+            AfterReplacement(() => ReleaseUnlinkedDatabaseHandles(), warnings);
+            ForgetCachedAccess();
+            AfterReplacement(() => AfterCommit?.Invoke(), warnings);
 
             // Atomic media swap after DB swap
-            var mediaDirR = Path.Combine(_dataPath, "media");
-            var mediaOldDirR = Path.Combine(_dataPath, "media.old");
-            if (Directory.Exists(mediaStagingDirR) && Directory.GetFiles(mediaStagingDirR, "*.enc").Length > 0)
-            {
-                if (Directory.Exists(mediaOldDirR))
-                {
-                    try { Directory.Delete(mediaOldDirR, true); } catch { }
-                }
-                if (Directory.Exists(mediaDirR))
-                {
-                    try { Directory.Move(mediaDirR, mediaOldDirR); } catch { }
-                }
-                Directory.Move(mediaStagingDirR, mediaDirR);
-                if (Directory.Exists(mediaOldDirR))
-                {
-                    try { Directory.Delete(mediaOldDirR, true); } catch (Exception ex) { _logger?.LogWarning(ex, "Failed to sweep media.old/ after atomic swap"); }
-                }
-            }
-            else
-            {
-                if (Directory.Exists(mediaStagingDirR))
-                {
-                    try { Directory.Delete(mediaStagingDirR, true); } catch { }
-                }
-            }
+            PlaceRestoredMedia(mediaStagingDirR, Path.Combine(_dataPath, "media"), warnings);
+
+            // The tombstones the restored database holds (those of the snapshot and those carried over from this node) close the accounts they name before
+            // anybody signs in (plan R1).
+            if (!await RunAfterRestoreAsync()) warnings.Add(AfterRestoreWarning);
 
             _logger?.LogInformation("Standalone restore: identity regenerated. New node_id: {NodeId}. Network connections wiped. Event log sanitized.", newNodeId);
-
-            // The database was replaced under an unchanged path, so the folder-ACL cache is now
-            // describing users that no longer exist — and user ids restart at 1, so the entries
-            // would be handed to whoever occupies those ids in the restored data. No restart
-            // follows a restore, so nothing else clears it.
-            BeeMemoryBank.Core.Services.FolderAccessService.InvalidateAll();
-            // And what the API believes a forwarded user id is (its role): a cookie that named a superadmin of the old table must not stay one for the cache's time-to-live.
-            BeeMemoryBank.Core.Services.CallerStateCache.InvalidateAll();
-            // The tombstones the restored database holds (and those this node kept) close the accounts they name before anybody signs in (plan R1).
-            await RunAfterRestoreAsync();
+            outcome = outcome with { Warnings = warnings };
             return outcome;
+        }
+        catch (Exception ex) when (swapped)
+        {
+            // What is thrown while the method is left (the boot store is rewritten then): the database is the restored one, and nothing may
+            // report the restore as failed.
+            AfterReplacementFailed(ex, warnings);
+            return outcome with { Warnings = warnings };
         }
         finally
         {
-            // The extracted database is the vault in clear, so its folder must be gone before the restore is reported. The database has
-            // already been replaced by this point: a folder that stays (SQLite's -wal/-shm sidecars can linger for a moment after the
-            // archive's connection closes, which the retries cover) is a repair-required failure, and a sealed gate is closed for it
-            // (CleanupStagingOrFailAsync). It is never a restore reported as done.
+            // The extracted database is the vault in clear, so its folder must be gone (SQLite's -wal/-shm sidecars can linger for a moment after the
+            // archive's connection closes, which the retries cover). One that stays closes a sealed gate (CleanupStagingOrFailAsync). Before the swap
+            // that fails the restore; after it the database is already the restored one, so it is a warning, and the next start removes the folder.
             try
             {
                 if (tempDir != null)
                     await CleanupStagingOrFailAsync(tempDir);
+            }
+            catch (Exception ex) when (swapped)
+            {
+                _logger?.LogError("A working copy of the restore could not be removed ({Failure}).", ex.GetType().Name);
+                warnings.Add("A working copy of the restore could not be removed. The node removes it at the next start.");
             }
             finally
             {

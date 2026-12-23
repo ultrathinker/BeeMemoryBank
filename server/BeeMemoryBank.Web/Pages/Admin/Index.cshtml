@@ -28,6 +28,8 @@
 
         <partial name="_PendingDekRotations" model="Model.PeerPendingRotations" />
 
+        <partial name="_PreUpdateCopyNotice" model="Model.PreUpdateCopyWarning" />
+
         @if (Model.OpenRemovals.Count > 0)
         {
             <sl-alert id="offboarding-notice" variant="warning" open style="margin-bottom:16px;">

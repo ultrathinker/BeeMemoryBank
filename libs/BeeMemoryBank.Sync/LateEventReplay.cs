@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Reflection;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Exceptions;
@@ -121,7 +122,7 @@ public static class LateEventReplay
                 await ForgetAsync(db, key);
                 continue;
             }
-            var evt = await log.GetByIdAsync(id);
+            var evt = Guid.TryParse(id, out var eventId) ? await log.GetByIdAsync(eventId) : null;
             if (evt is null)
             {
                 await ForgetAsync(db, key);
@@ -175,7 +176,7 @@ public static class LateEventReplay
         using var conn = db.CreateConnection();
         if (await conn.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM tbl_migration_marker WHERE key = @k", new { k = Upgrade212MarkerKey }) > 0)
             return;
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         var rows = (await conn.QueryAsync<(string EventId, string EventType)>(
             @"SELECT event_id, event_type FROM tbl_event
               WHERE event_type IN @types AND apply_state = @applied AND node_id <> @self COLLATE NOCASE

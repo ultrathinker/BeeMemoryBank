@@ -31,8 +31,20 @@ public class User
     /// </summary>
     public string AccountState { get; set; } = UserAccountStates.Active;
 
+    /// <summary>The person id of the administrator who set this account's password last; empty when its own person did.</summary>
+    public string PasswordSetBy { get; set; } = "";
+
+    /// <summary>When the password was last set; null for an account whose password was not touched since this is recorded.</summary>
+    public string? PasswordSetAt { get; set; }
+
     /// <summary>True while a removal process holds this account (see <see cref="AccountState"/>).</summary>
     public bool IsBeingRemoved => AccountState == UserAccountStates.Offboarding;
+
+    /// <summary>
+    /// <see cref="AccessModes"/>: whether this person sees the whole vault or only what rules list, beside what their role says. Listed unless
+    /// somebody chose otherwise: an account whose creator said nothing sees nothing until it is told what.
+    /// </summary>
+    public string AccessMode { get; set; } = AccessModes.Listed;
 
     /// <summary>Node-local flag controlling whether this user may use the AI chat feature;
     /// superadmins bypass this check entirely regardless of its value.</summary>

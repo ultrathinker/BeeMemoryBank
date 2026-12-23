@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Security.Cryptography;
 using System.Text;
 using Dapper;
@@ -23,7 +24,8 @@ public sealed class ChatProviderRepository(ChatDbConnectionFactory factory, Chat
 {
     private const string Cols = @"id AS Id, name AS Name, preset_id AS PresetId, protocol AS Protocol, base_url AS BaseUrl,
         is_local AS IsLocal, options_json AS OptionsJson, approval_ciphertext AS ApprovalCiphertext, approval_iv AS ApprovalIv,
-        approval_key_v AS ApprovalKeyVersion, approved_host AS ApprovedHost, approved_by AS ApprovedBy, approved_at AS ApprovedAt,
+        approval_key_v AS ApprovalKeyVersion, approved_host AS ApprovedHost, approved_by AS ApprovedBy, approved_by_person AS ApprovedByPerson,
+        approved_at AS ApprovedAt,
         created_at AS CreatedAt, updated_at AS UpdatedAt";
 
     /// <summary>The AAD of a provider's approval stamp (also spelled in BeeMemoryBank.Rekey's ChatColumns; a test keeps them equal).</summary>
@@ -91,13 +93,13 @@ public sealed class ChatProviderRepository(ChatDbConnectionFactory factory, Chat
         await conn.ExecuteAsync(
             @"UPDATE chat_provider SET name = @Name, protocol = @Protocol, base_url = @BaseUrl, is_local = @IsLocal, options_json = @OptionsJson,
                      updated_at = @now" +
-            (withdraw ? ", approval_ciphertext = NULL, approval_iv = NULL, approval_key_v = NULL, approved_host = NULL, approved_by = NULL, approved_at = NULL" : "") +
+            (withdraw ? ", approval_ciphertext = NULL, approval_iv = NULL, approval_key_v = NULL, approved_host = NULL, approved_by = NULL, approved_by_person = NULL, approved_at = NULL" : "") +
             " WHERE id = @Id",
             new { after.Id, after.Name, after.Protocol, after.BaseUrl, after.IsLocal, after.OptionsJson, now = UtcNow() });
     }
 
     /// <summary>Seals the approval of the provider as it is now. Needs an unlocked vault (the chat key).</summary>
-    public async Task ApproveAsync(ChatProvider p, int? userId)
+    public async Task ApproveAsync(ChatProvider p, int? userId, Guid? personId = null)
     {
         if (p.IsBuiltIn) return;
         using var lease = await protector.AcquireAsync();
@@ -107,12 +109,12 @@ public sealed class ChatProviderRepository(ChatDbConnectionFactory factory, Chat
         // for an address nobody confirmed.
         var updated = await conn.ExecuteAsync(
             @"UPDATE chat_provider SET approval_ciphertext = @ciphertext, approval_iv = @iv, approval_key_v = @version,
-                     approved_host = @host, approved_by = @userId, approved_at = @now
+                     approved_host = @host, approved_by = @userId, approved_by_person = @person, approved_at = @now
               WHERE id = @Id AND protocol = @Protocol AND base_url = @BaseUrl AND is_local = @IsLocal",
             new
             {
                 p.Id, p.Protocol, p.BaseUrl, p.IsLocal, ciphertext, iv, version = ChatDataProtector.ChatKeyVersion,
-                host = ProviderUrl.DisplayHost(p.BaseUrl), userId, now = UtcNow(),
+                host = ProviderUrl.DisplayHost(p.BaseUrl), userId, person = personId?.ToString("D"), now = UtcNow(),
             });
         if (updated != 1)
             throw new InvalidOperationException("The provider changed while it was being approved; check its address and approve it again.");
@@ -124,7 +126,15 @@ public sealed class ChatProviderRepository(ChatDbConnectionFactory factory, Chat
         using var conn = OpenConnection();
         await conn.ExecuteAsync(
             @"UPDATE chat_provider SET approval_ciphertext = NULL, approval_iv = NULL, approval_key_v = NULL, approved_host = NULL,
-                     approved_by = NULL, approved_at = NULL, updated_at = @now WHERE id = @id", new { id, now = UtcNow() });
+                     approved_by = NULL, approved_by_person = NULL, approved_at = NULL, updated_at = @now WHERE id = @id", new { id, now = UtcNow() });
+    }
+
+    /// <summary>Records another administrator as the one answering for an approval that stays (the stamp itself names no person).</summary>
+    public async Task SetApproverAsync(Guid id, int userId, Guid personId)
+    {
+        using var conn = OpenConnection();
+        await conn.ExecuteAsync("UPDATE chat_provider SET approved_by = @userId, approved_by_person = @person WHERE id = @id AND approved_at IS NOT NULL",
+            new { id, userId, person = personId.ToString("D") });
     }
 
     /// <summary>
@@ -191,7 +201,7 @@ public sealed class ChatProviderRepository(ChatDbConnectionFactory factory, Chat
     public async Task DeleteAsync(Guid id)
     {
         using var conn = OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         if (id == BuiltInOpenRouter.Id)
         {
             await conn.ExecuteAsync("DELETE FROM chat_api_key", transaction: tx);

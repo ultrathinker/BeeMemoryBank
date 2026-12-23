@@ -51,7 +51,14 @@ public class DockerImageModelPinTests
         // The entrypoint runs the Api from /app and the Web front from /app/web, and both fall back to <cwd>/data without the variable
         // (a bare `docker run` of 2.5.0 kept the web login keys in /app/web/data, outside the volume).
         Regex.Match(Dockerfile, @"^ENV BMB_DATA_PATH=(\S+)\s*$", RegexOptions.Multiline).Groups[1].Value.Should().Be("/app/data");
-        RepoFile("docker-entrypoint.sh").Should().Contain("/app/data/.internal-key", "the entrypoint keeps its own files in the same folder");
+
+        // The entrypoint keeps its own files in the data folder the node uses, whatever BMB_DATA_PATH says: the same default as the image,
+        // and no file of its own named by a fixed path.
+        var script = RepoFile("docker-entrypoint.sh").Replace("\r\n", "\n");
+        Regex.Match(script, @"^data=""\$\{BMB_DATA_PATH:-([^}]+)\}""$", RegexOptions.Multiline).Groups[1].Value.Should().Be("/app/data");
+        script.Should().Contain("\"$data/.internal-key\"").And.Contain("\"$data/temp\"").And.Contain("\"$data/media\"");
+        var code = string.Join('\n', script.Split('\n').Where(line => !line.TrimStart().StartsWith('#')));
+        code.Should().NotContain("/app/data/");
     }
 
     public static IEnumerable<object[]> WorkflowsThatDownloadTheModel() =>

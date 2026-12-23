@@ -416,6 +416,7 @@ public static class InitEndpoints
                         PasswordHash = UserService.HashPassword(req.Password),
                         PasswordHint = PasswordHintPolicy.NormalizeAndValidate(req.PasswordHint!, req.Password, req.AdminUsername),
                         Role = UserRoles.Superadmin,
+                        AccessMode = AccessModes.Listed,
                         KeySlotId = localSlotId,
                         IsActive = true,
                         CreatedAt = now

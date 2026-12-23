@@ -47,6 +47,9 @@ public sealed class SearchIndexRuntimeState
     /// </summary>
     public bool TryBeginWarmStart() => Interlocked.CompareExchange(ref _warmStartAttempted, 1, 0) == 0;
 
+    /// <summary>Gives the claim back: the warm start did not finish, or the database it was made from was replaced.</summary>
+    public void ReleaseWarmStart() => Interlocked.Exchange(ref _warmStartAttempted, 0);
+
     /// <summary>
     /// Read-only diagnostic accessor exposing whether the unlock warm-start has already been
     /// attempted this process lifetime (either it loaded persisted segments, or it fell back to a

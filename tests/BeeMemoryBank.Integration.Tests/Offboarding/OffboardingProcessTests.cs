@@ -373,6 +373,7 @@ public class OffboardingProcessTests
         stand.SharedDoors.Confirmed[stand.SharedId] = true;
         await stand.Service().AdvanceAsync(id);
         await stand.AcceptReviewAsync(id);
+        await stand.ConfirmServersAsync(id);
         var view = await stand.ViewAsync(id);
         view.Step.Should().Be(OffboardingSteps.Rotate, "the shared node has not reported the new key");
         await InScopeAsync(stand.Accounts, async sp =>
@@ -431,6 +432,7 @@ public class OffboardingProcessTests
             await OffboardingStand.AnnounceAsync(stand.Shared!);
             await OffboardingStand.SyncAsync(stand.Shared!, stand.Accounts);
             await SurviveAsync(() => service.AdvanceAsync(id));
+            if (!crashed) await SurviveAsync(() => stand.ConfirmServersAsync(id));
             if (!crashed) await Task.Delay(250);
         }
         crashed.Should().BeTrue($"the pass that finished S{step} died");
@@ -442,6 +444,8 @@ public class OffboardingProcessTests
         for (var round = 0; round < 20 && view.Open; round++)
         {
             if (view.Step == OffboardingSteps.Review) await restarted.ResolveReviewAsync(id, [], acceptDefaults: true, stand.AdminId);
+            await stand.ConfirmServersAsync(id, service: restarted);
+            view = (await restarted.GetAsync(id))!;
             if (view.NeedsPassword) await restarted.ContinueAsync(id, OffboardingStand.AdminPassword, stand.AdminId);
             await OffboardingStand.SyncAsync(stand.Shared!, stand.Accounts);
             await OffboardingStand.AnnounceAsync(stand.Shared!);
@@ -725,9 +729,13 @@ public class OffboardingProcessTests
         (await stand.ViewAsync(id)).Step.Should().Be(OffboardingSteps.Rotate);
 
         await stand.Service().RevokeNodeAsync(id, stand.OthersDeviceId, stand.AdminId);
+        await stand.Service().AdvanceAsync(id);
+        // The new key was sealed to it, so the key is changed once more; nothing waits for the revoked node again.
+        (await stand.ViewAsync(id)).NeedsPassword.Should().BeTrue();
+        await stand.Service().ContinueAsync(id, OffboardingStand.AdminPassword, stand.AdminId);
         var view = await stand.ViewAsync(id);
         view.Open.Should().BeFalse();
-        view.Steps[4].Waits.Single(w => w.NodeId == stand.OthersDeviceId).State.Should().Be("revoked");
+        view.Steps[4].Waits.Should().NotContain(w => w.NodeId == stand.OthersDeviceId && w.State == "waiting");
     }
 
     [Fact]

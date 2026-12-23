@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
 
 namespace BeeMemoryBank.AppPaths;
 
@@ -19,6 +18,8 @@ public enum VaultFolderState
     Vault,
     /// <summary>The folder has files, but no vault database.</summary>
     Other,
+    /// <summary>A database file is there and is busy or cannot be read: whether it is a vault cannot be told.</summary>
+    Unreadable,
 }
 
 /// <summary>
@@ -31,8 +32,6 @@ public static class VaultFiles
     /// <summary>The main database file of a vault.</summary>
     public const string DatabaseFileName = "beememorybank.db";
 
-    private static readonly byte[] SqliteMagic = Encoding.ASCII.GetBytes("SQLite format 3\0");
-
     // Written by a running node and meaningless anywhere else: copying node.lock or a stale
     // status/runtime descriptor next to a vault could make the next start think a node is
     // already running there. network.settings.json is not runtime state but follows the same rule for another
@@ -43,6 +42,7 @@ public static class VaultFiles
         "node.lock",
         ".runtime.json",
         "node.status.json",
+        "node.failure.txt",
         NetworkSettingsFileName,
         NetworkListenerStateFileName,
         // The person's answers about networks (LAN sync, docs/design/lan-peer-sync.md 6): about this computer's networks only.
@@ -84,10 +84,22 @@ public static class VaultFiles
         try
         {
             if (!Directory.Exists(directory)) return VaultFolderState.Missing;
-            if (HasSqliteHeader(Path.Combine(directory, DatabaseFileName))) return VaultFolderState.Vault;
+            var database = Path.Combine(directory, DatabaseFileName);
+            if (File.Exists(database))
+            {
+                var header = DatabaseFileReader.ReadHeader(database);
+                if (header.State == DatabaseHeaderState.Sqlite) return VaultFolderState.Vault;
+                if (header.State == DatabaseHeaderState.Unavailable) return VaultFolderState.Unreadable;
+            }
             // A sealed vault has no SQLite header: its database is encrypted. Its boot store is the plain file that says so
             // (docs/design/step-b-spec.md 7.6): the SQLite magic and our application id.
-            if (VaultStoreProbe.IsBootStore(Path.Combine(directory, VaultStoreProbe.Boot))) return VaultFolderState.Vault;
+            var boot = Path.Combine(directory, VaultStoreProbe.Boot);
+            if (!LinkEntry.IsLink(boot) && File.Exists(boot))
+            {
+                var header = DatabaseFileReader.ReadHeader(boot);
+                if (header.State == DatabaseHeaderState.Unavailable) return VaultFolderState.Unreadable;
+                if (header is { State: DatabaseHeaderState.Sqlite, ApplicationId: VaultStoreProbe.BootApplicationId }) return VaultFolderState.Vault;
+            }
             return Directory.EnumerateFileSystemEntries(directory).Any() ? VaultFolderState.Other : VaultFolderState.Empty;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -117,21 +129,6 @@ public static class VaultFiles
         catch (UnauthorizedAccessException)
         {
             return true;
-        }
-    }
-
-    private static bool HasSqliteHeader(string path)
-    {
-        if (!File.Exists(path)) return false;
-        try
-        {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var header = new byte[SqliteMagic.Length];
-            return fs.Read(header, 0, header.Length) == header.Length && header.AsSpan().SequenceEqual(SqliteMagic);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
         }
     }
 }

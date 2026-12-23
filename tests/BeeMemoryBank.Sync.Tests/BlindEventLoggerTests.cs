@@ -56,7 +56,7 @@ public class BlindEventLoggerTests
     public async Task TheRefusalNamesTheEventType_AsTheFullLoggerDid()
     {
         var logger = new BlindEventLogger(new CountingTrigger());
-        var act = () => logger.LogHardDeleteAsync("article", "id");
+        var act = () => logger.LogHardDeleteAsync("article", "id", 1);
         (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain(EventTypes.HardDelete);
     }
 

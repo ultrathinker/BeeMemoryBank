@@ -99,9 +99,13 @@
 
             // The one busy helper (BMB-311): the button spins; the answer is written in the page's own alert.
             bmbBusy.run(btn, function () {
+                var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
                 return bmbBusy.request('/api-proxy/users/me/change-password', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'RequestVerificationToken': tokenInput ? tokenInput.value : ''
+                    },
                     body: JSON.stringify({ oldPassword: oldPw, newPassword: newPw, passwordHint: newHint })
                 }).then(function () {
                     showAlert('success', 'Password changed successfully.');
@@ -278,9 +282,13 @@
                 return;
             }
             bmbBusy.run(btnSaveHint, function () {
+                var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
                 return bmbBusy.request('/api-proxy/users/me/password-hint', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'RequestVerificationToken': tokenInput ? tokenInput.value : ''
+                    },
                     body: JSON.stringify({ passwordHint: hint })
                 }).then(function () {
                     showHintAlert('success', 'Password hint saved.');

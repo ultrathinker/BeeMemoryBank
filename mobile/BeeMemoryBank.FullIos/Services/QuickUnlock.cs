@@ -108,10 +108,14 @@ public sealed class QuickUnlock(IUnlockKeyStore store, IServiceProvider services
     private async Task EnableCoreAsync()
     {
         if (!store.IsAvailable) throw new InvalidOperationException($"{store.BiometryName} is not set up on this iPhone.");
-        var masterDek = Session.GetMasterDek();
-        var secret = QuickUnlockDoors.NewSecret();
         using var scope = services.CreateScope();
         var sp = scope.ServiceProvider;
+        // Not while the vault's key is being replaced: the door would be sealed to the key that is leaving.
+        var databaseId = sp.GetRequiredService<IDbConnectionFactory>().DatabaseId;
+        using var keyOperation = KeyOperationLock.TryEnter(databaseId, "switching on the quick unlock")
+            ?? throw new InvalidOperationException(KeyOperationLock.Busy(databaseId, "The quick unlock"));
+        var masterDek = Session.GetMasterDek();
+        var secret = QuickUnlockDoors.NewSecret();
         var slots = sp.GetRequiredService<IKeySlotRepository>();
         var mirror = sp.GetService<IUnlockMaterialMirror>();
         int? created = null;

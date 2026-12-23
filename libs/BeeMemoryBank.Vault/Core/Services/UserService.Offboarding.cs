@@ -90,9 +90,13 @@ public partial class UserService
         if (delete)
         {
             await ApplyDeletionAsync(user, ct);
-            return true;
         }
-        await DemoteCoreAsync(user, role ?? throw new ArgumentException("A demotion names the role."), folderRules, allowOpenRole, null, null, fromRemoval: true, ct);
+        else
+        {
+            await DemoteCoreAsync(user, role ?? throw new ArgumentException("A demotion names the role."), folderRules, allowOpenRole, null, null,
+                fromRemoval: true, ct);
+        }
+        await AfterPersonRemovedAsync(user.PersonId);
         return true;
     }
 
@@ -124,9 +128,10 @@ public partial class UserService
                 await ApplyDeletionAsync(user, ct, enforcingTombstone: true);
             return true;
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
-            // The last superadmin or the last door of this node: the account stays locked out (no sign-in, no rights) and the caller reports it.
+            // The last superadmin or the last door of this node, or a folder of the demotion that this content does not have: the account stays
+            // locked out (no sign-in, no rights) and the caller reports it; the other tombstones are still applied.
             return false;
         }
     }

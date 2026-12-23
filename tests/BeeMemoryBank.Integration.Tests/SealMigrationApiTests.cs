@@ -126,6 +126,159 @@ public sealed class SealMigrationApiTests(ActivatedPlainTemplate template) : ICl
         Scan(node.Dir, template.Canaries).Should().BeEmpty("a raw scan of every file of the data folder finds no canary");
     }
 
+    [Fact]
+    public async Task The_migration_encrypts_a_node_with_drifted_fts_rowids_and_search_finds_its_articles()
+    {
+        using var node = await StartAsync();
+        string targetArticleId = string.Empty;
+        using (var c = node.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+        {
+            var now = DateTime.UtcNow.ToString("o");
+            // Multiple commits produce multiple FTS5 segments so rebuild changes shadow row counts.
+            for (var batch = 0; batch < 15; batch++)
+            {
+                using var tx = c.BeginTransaction();
+                for (var j = 0; j < 20; j++)
+                {
+                    var i = batch * 20 + j;
+                    var id = Guid.NewGuid().ToString("D");
+                    if (i == 42) targetArticleId = id;
+                    c.Execute(
+                        "INSERT INTO tbl_article (id, title, tree_path, status, created_at, updated_at) VALUES (@id, @title, '/Ops', 'A', @now, @now)",
+                        new { id, title = $"Drift article zeta{i:D4} bucket{i % 13}", now }, tx);
+                }
+                tx.Commit();
+            }
+
+            var aiSql = c.QuerySingle<string>("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_fts_article_ai'");
+            var adSql = c.QuerySingle<string>("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_fts_article_ad'");
+            c.Execute("DROP TRIGGER trg_fts_article_ai; DROP TRIGGER trg_fts_article_ad;");
+            c.Execute("UPDATE tbl_article SET rowid = rowid + 500");
+            c.Execute(aiSql);
+            c.Execute(adSql);
+            c.Execute("PRAGMA wal_checkpoint(TRUNCATE)");
+        }
+
+        var seal = node.Services.GetRequiredService<SealMigrationService>();
+        var result = await seal.RunAsync(new SealOptions());
+
+        result.Phase.Should().Be(SealProgress.Done, result.Error);
+        node.Gate.IsSealed.Should().BeTrue();
+        using (var c = node.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+        {
+            c.Query<string>(
+                "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH 'zeta0042'")
+                .Should().Equal(targetArticleId);
+        }
+    }
+
+    [Fact]
+    public async Task The_migration_encrypts_a_node_with_unicode_titles_and_drifted_fts_rowids()
+    {
+        using var node = await StartAsync();
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        string[] titles =
+        [
+            "Café report",
+            "Cafe report",
+            "alpha guide",
+            "alpha₂ guide",
+            "İstanbul",
+            "istanbul",
+            "\u0451\u043b\u043a\u0430",
+            "\u0435\u043b\u043a\u0430",
+            "🎉🚀🔥"
+        ];
+        using (var c = node.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+        {
+            var now = DateTime.UtcNow.ToString("o");
+            foreach (var title in titles)
+            {
+                var id = Guid.NewGuid().ToString("D");
+                ids[title] = id;
+                c.Execute(
+                    "INSERT INTO tbl_article (id, title, tree_path, status, created_at, updated_at) VALUES (@id, @title, '/Ops', 'A', @now, @now)",
+                    new { id, title, now });
+            }
+
+            var aiSql = c.QuerySingle<string>("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_fts_article_ai'");
+            var adSql = c.QuerySingle<string>("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_fts_article_ad'");
+            c.Execute("DROP TRIGGER trg_fts_article_ai; DROP TRIGGER trg_fts_article_ad;");
+            c.Execute("UPDATE tbl_article SET rowid = rowid + 500");
+            c.Execute(aiSql);
+            c.Execute(adSql);
+            c.Execute("PRAGMA wal_checkpoint(TRUNCATE)");
+        }
+
+        var seal = node.Services.GetRequiredService<SealMigrationService>();
+        var result = await seal.RunAsync(new SealOptions());
+
+        result.Phase.Should().Be(SealProgress.Done, result.Error);
+        node.Gate.IsSealed.Should().BeTrue();
+        using (var c = node.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+        {
+            c.Query<string>(
+                "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH '\"Café\"'")
+                .Should().BeEquivalentTo([ids["Café report"], ids["Cafe report"]]);
+            c.Query<string>(
+                "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH '\"alpha\"'")
+                .Should().BeEquivalentTo([ids["alpha guide"]]);
+            c.Query<string>(
+                "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH '\"İstanbul\"'")
+                .Should().BeEquivalentTo([ids["İstanbul"], ids["istanbul"]]);
+            c.Query<string>(
+                "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH '\"\u0451\u043b\u043a\u0430\"'")
+                .Should().BeEquivalentTo([ids["\u0451\u043b\u043a\u0430"]]);
+            c.Query<string>(
+                "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH '\"\u0435\u043b\u043a\u0430\"'")
+                .Should().BeEquivalentTo([ids["\u0435\u043b\u043a\u0430"]]);
+        }
+    }
+
+    [Fact]
+    public async Task The_migration_encrypts_a_node_with_non_token_unicode_titles_and_drifted_fts_rowids()
+    {
+        using var node = await StartAsync();
+        var ids = new List<string>();
+        string[] titles =
+        [
+            "\u19B0\u19B0\u19B0 report",
+            "\u19B0\u19B0\u19B0"
+        ];
+        using (var c = node.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+        {
+            var now = DateTime.UtcNow.ToString("o");
+            foreach (var title in titles)
+            {
+                var id = Guid.NewGuid().ToString("D");
+                ids.Add(id);
+                c.Execute(
+                    "INSERT INTO tbl_article (id, title, tree_path, status, created_at, updated_at) VALUES (@id, @title, '/Ops', 'A', @now, @now)",
+                    new { id, title, now });
+            }
+
+            var aiSql = c.QuerySingle<string>("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_fts_article_ai'");
+            var adSql = c.QuerySingle<string>("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_fts_article_ad'");
+            c.Execute("DROP TRIGGER trg_fts_article_ai; DROP TRIGGER trg_fts_article_ad;");
+            c.Execute("UPDATE tbl_article SET rowid = rowid + 500");
+            c.Execute(aiSql);
+            c.Execute(adSql);
+            c.Execute("PRAGMA wal_checkpoint(TRUNCATE)");
+        }
+
+        var seal = node.Services.GetRequiredService<SealMigrationService>();
+        var result = await seal.RunAsync(new SealOptions());
+
+        result.Phase.Should().Be(SealProgress.Done, result.Error);
+        node.Gate.IsSealed.Should().BeTrue();
+        using (var c = node.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+        {
+            c.Query<string>(
+                "SELECT a.id FROM fts_article f JOIN tbl_article a ON a.rowid = f.rowid WHERE fts_article MATCH '\"report\"'")
+                .Should().BeEquivalentTo([ids[0]]);
+        }
+    }
+
     // ---------------------------------------------------------------- 15.3.7 kill points
 
     [Fact]

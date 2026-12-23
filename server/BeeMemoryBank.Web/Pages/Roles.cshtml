@@ -50,7 +50,7 @@
                     <tr>
                         <th>Role</th>
                         <th>Name</th>
-                        <th>When no Allow rules</th>
+                        <th>Holders see</th>
                         <th>Users</th>
                         <th>Rules</th>
                         <th style="text-align:right;">Actions</th>
@@ -80,11 +80,11 @@
                                 }
                                 else if (role.BasePolicy == "open")
                                 {
-                                    <sl-badge variant="success" pill>sees everything</sl-badge>
+                                    <sl-badge variant="success" pill>whole vault</sl-badge>
                                 }
                                 else
                                 {
-                                    <sl-badge variant="warning" pill>sees nothing</sl-badge>
+                                    <sl-badge variant="warning" pill>listed folders only</sl-badge>
                                 }
                             </td>
                             <td>@role.UserCount</td>
@@ -143,14 +143,14 @@
                 <sl-input id="add-role-description" label="Description" autocomplete="off"></sl-input>
             </div>
             <div style="margin-bottom:8px;">
-                <sl-select id="add-role-policy" label="When the role has no Allow rules" value="closed">
-                    <sl-option value="closed">Sees nothing (recommended)</sl-option>
-                    <sl-option value="open">Sees everything except its Deny rules</sl-option>
+                <sl-select id="add-role-policy" label="What holders may see" value="closed">
+                    <sl-option value="closed">Only the folders listed in its Allow rules (recommended)</sl-option>
+                    <sl-option value="open">The whole vault, except its Deny rules</sl-option>
                 </sl-select>
                 <p class="text-muted text-sm" style="margin:6px 0 0;">
-                    "Sees nothing" is the safe default: a role assigned before you finish
-                    configuring it cannot expose the vault. Adding any Allow rule makes this
-                    setting irrelevant — an Allow list is always a whitelist.
+                    "Only the listed folders" is the safe default: a role assigned before you finish
+                    configuring it shows nothing. Adding an Allow rule limits the role to the listed
+                    folders, and removing rules never opens the vault again.
                 </p>
             </div>
         </form>
@@ -173,12 +173,12 @@
                 <sl-input id="edit-role-description" label="Description" autocomplete="off"></sl-input>
             </div>
             <div style="margin-bottom:8px;">
-                <sl-select id="edit-role-policy" label="When the role has no Allow rules">
-                    <sl-option value="closed">Sees nothing</sl-option>
-                    <sl-option value="open">Sees everything except its Deny rules</sl-option>
+                <sl-select id="edit-role-policy" label="What holders may see">
+                    <sl-option value="closed">Only the folders listed in its Allow rules</sl-option>
+                    <sl-option value="open">The whole vault, except its Deny rules</sl-option>
                 </sl-select>
                 <p id="edit-role-policy-warning" class="text-muted text-sm" style="margin:6px 0 0;display:none;color:var(--sl-color-warning-700);">
-                    This role has no Allow rules, so switching to "sees nothing" hides the entire
+                    This role has no Allow rules, so limiting it to listed folders hides the entire
                     vault from everyone who holds it, immediately.
                 </p>
             </div>

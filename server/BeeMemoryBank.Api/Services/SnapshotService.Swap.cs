@@ -10,6 +10,17 @@ public partial class SnapshotService
     internal TimeSpan LiveSwapDrainTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// Releases kept descriptors of unlinked database files in BOTH compiled copies of
+    /// <see cref="BeeMemoryBank.AppPaths.DatabaseFileReader"/> (AppPaths and Storage) in one call
+    /// so neither copy holds a replaced or deleted file open on Linux/macOS.
+    /// </summary>
+    internal static void ReleaseUnlinkedDatabaseHandles()
+    {
+        BeeMemoryBank.Storage.Sealed.VaultStoreFiles.ReleaseUnlinked();
+        BeeMemoryBank.AppPaths.DatabaseFileReader.ReleaseUnlinked();
+    }
+
+    /// <summary>
     /// Every replacement of the live vault database goes through here, plain node and encrypted node alike: the factory's file-switch
     /// barrier first (<see cref="DbConnectionFactory.BeginQuiesce"/>: from now on a connection that wants the file waits at the factory), then the wait for
     /// every connection still in use to be returned (<see cref="DbConnectionFactory.WaitDrainedAsync"/>, which closes the idle pooled handles too), then the

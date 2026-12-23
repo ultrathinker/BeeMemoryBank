@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Text.Json;
 using BeeMemoryBank.Api.Services.Providers;
 using BeeMemoryBank.Core.Services;
@@ -21,7 +22,7 @@ namespace BeeMemoryBank.Api.Services;
 /// does not open: a key reaches only its own provider. <see cref="SealSecretAsync"/> / <see cref="OpenSecretsAsync"/> are the only places a
 /// provider key is encrypted or decrypted; both need an unlocked vault.</para>
 /// </summary>
-public sealed class ChatSettingsRepository(ChatDbConnectionFactory factory, ChatDataProtector protector)
+public sealed class ChatSettingsRepository(ChatDbConnectionFactory factory, ChatDataProtector protector, Core.Interfaces.IUserRepository users)
     : ChatRepositoryBase(factory)
 {
     // ── keys: chat_api_key (built-in OpenRouter) and chat_provider_key (every other provider) ─────────────────
@@ -109,7 +110,7 @@ public sealed class ChatSettingsRepository(ChatDbConnectionFactory factory, Chat
         using var conn = OpenConnection();
         if (key.ProviderId == BuiltInOpenRouter.Id)
         {
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             await conn.ExecuteAsync(ChatProviderRepository.EnsureBuiltInSql, ChatProviderRepository.BuiltInParameters(), tx);
             await conn.ExecuteAsync(
                 @"INSERT INTO chat_api_key
@@ -449,7 +450,7 @@ public sealed class ChatSettingsRepository(ChatDbConnectionFactory factory, Chat
         using var conn = OpenConnection();
         if (model.ProviderId == BuiltInOpenRouter.Id)
         {
-            using var tx = conn.BeginTransaction();
+            using var tx = conn.BeginWriteTransaction();
             await conn.ExecuteAsync(ChatProviderRepository.EnsureBuiltInSql, ChatProviderRepository.BuiltInParameters(), tx);
             // 'text' is a placeholder for the legacy NOT NULL category column (unused by app code).
             await conn.ExecuteAsync(
@@ -528,19 +529,21 @@ public sealed class ChatSettingsRepository(ChatDbConnectionFactory factory, Chat
     /// Allow/Deny. Off by default; no row for a user means false, not a table miss.</summary>
     public async Task<bool> GetAutoApproveWritesAsync(int userId)
     {
+        var person = await ChatOwnership.PersonOfAsync(users, userId);
         using var conn = OpenConnection();
         return await conn.ExecuteScalarAsync<bool>(
-            "SELECT COALESCE((SELECT auto_approve_writes FROM chat_user_settings WHERE user_id = @userId), 0)",
-            new { userId });
+            "SELECT COALESCE((SELECT auto_approve_writes FROM chat_user_settings WHERE user_id = @userId AND person_id = @person), 0)",
+            new { userId, person });
     }
 
     public async Task SetAutoApproveWritesAsync(int userId, bool enabled)
     {
+        var person = await ChatOwnership.PersonOfAsync(users, userId);
         using var conn = OpenConnection();
         await conn.ExecuteAsync(
-            @"INSERT INTO chat_user_settings (user_id, auto_approve_writes) VALUES (@userId, @enabled)
-              ON CONFLICT(user_id) DO UPDATE SET auto_approve_writes = @enabled",
-            new { userId, enabled });
+            @"INSERT INTO chat_user_settings (user_id, person_id, auto_approve_writes) VALUES (@userId, @person, @enabled)
+              ON CONFLICT(user_id) DO UPDATE SET auto_approve_writes = @enabled, person_id = @person",
+            new { userId, person, enabled });
     }
 
     // ── chat_settings (single row, id=1) ────────────────────────────────────────

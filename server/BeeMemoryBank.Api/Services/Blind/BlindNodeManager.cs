@@ -111,7 +111,7 @@ public sealed class BlindNodeManager(
         var rows = (await sp.GetRequiredService<IWhitelistRepository>().GetAllActiveAsync())
             .Where(r => !BlindNodeId.IsBlind(r.NodeId) && r.NodeId != self).ToList();
         if (rows.Count == 0) return [];
-        var pulled = (await sp.GetRequiredService<ISyncPositionRepository>().GetAllAsync()).ToDictionary(p => p.RemoteNodeId, p => (DateTime?)p.UpdatedAt);
+        var pulled = (await sp.GetRequiredService<ISyncPositionRepository>().GetAllAsync()).ToDictionary(p => p.RemoteNodeId, p => p.PulledAt);
         var contacts = sp.GetService<PeerContactLog>();
         var interval = sp.GetService<SyncScheduler>()?.Interval;
         var now = UtcNow();
@@ -138,7 +138,7 @@ public sealed class BlindNodeManager(
         var rows = (await sp.GetRequiredService<IWhitelistRepository>().GetAllActiveAsync())
             .Where(r => BlindNodeId.IsBlind(r.NodeId));
         var pulled = (await sp.GetRequiredService<ISyncPositionRepository>().GetAllAsync())
-            .ToDictionary(p => p.RemoteNodeId, p => p.UpdatedAt);
+            .ToDictionary(p => p.RemoteNodeId, p => p.PulledAt);
         var pushed = (await sp.GetRequiredService<ISyncPushPositionRepository>().GetAllAsync()).ToDictionary(p => p.RemoteNodeId);
         var adopted = await sp.GetRequiredService<BlindState>().GetAdoptedCheckpointsAsync();
         var contacts = sp.GetService<PeerContactLog>();
@@ -152,7 +152,7 @@ public sealed class BlindNodeManager(
             // - with whose call it was, when events last went out, and since when this PC's calls fail and why. What this PC's own call stamped into
             // the protocol column is outbound contact, never evidence of the node calling in.
             pushed.TryGetValue(r.NodeId, out var push);
-            var view = PeerContactView.Build(r, contacts?.Get(r.NodeId, r.ApiAddress) ?? new PeerContactLog.Contact(), pulled.TryGetValue(r.NodeId, out var pull) ? pull : null,
+            var view = PeerContactView.Build(r, contacts?.Get(r.NodeId, r.ApiAddress) ?? new PeerContactLog.Contact(), pulled.GetValueOrDefault(r.NodeId),
                 push, headSeq: 0, unsyncedCount: 0, now, interval);
             _observed.TryGetValue(r.NodeId, out var seen);
             return new BlindNodeStatus(r.NodeId, r.DisplayName, r.ApiAddress, r.LastProtocolVersion, view.LastContactAt, [],

@@ -47,8 +47,15 @@ public sealed class OffboardingProgress
     public string? ReviewBasis { get; set; }
 
     public string? S4CommitId { get; set; }
+    /// <summary>The nodes the new master key of <see cref="S4CommitId"/> was sealed to: kept here, as the event goes with a compaction.</summary>
+    public List<Guid>? SealedTo { get; set; }
     public string? S4NewDekFp { get; set; }
     public bool S4Done { get; set; }
+
+    /// <summary>A device or a door was removed after a new master key had been made: it holds that key, so another one is needed.</summary>
+    public DateTime? KeyStaleAt { get; set; }
+    /// <summary>No rotation made before this one counts for this removal.</summary>
+    public DateTime? RotationFloor { get; set; }
 
     public bool S5Done { get; set; }
     public List<string> Bridges { get; set; } = [];
@@ -121,6 +128,9 @@ public sealed class OffboardingRecord
 /// <summary>One row of <c>tbl_offboarding_node</c>: what a step waits for on one node.</summary>
 public sealed record OffboardingNodeRow(Guid ProcessId, Guid NodeId, int Step, string State, string? Baseline, DateTime? ConfirmedAt);
 
+/// <summary>One row of <c>tbl_removal_check</c>: an administrator read this identity fingerprint on that server and found it clean.</summary>
+public sealed record OffboardingServerCheck(Guid NodeId, string Fingerprint, string ConfirmedBy, DateTime ConfirmedAt);
+
 /// <summary>Reads and writes the process tables. Ids are stored as lowercase canonical text.</summary>
 public sealed class OffboardingStore(IDbConnectionFactory db)
 {
@@ -139,7 +149,7 @@ public sealed class OffboardingStore(IDbConnectionFactory db)
     {
         using var conn = db.CreateConnection();
         var row = await conn.QueryFirstOrDefaultAsync<Row>($"SELECT {Columns} FROM tbl_offboarding WHERE process_id = @Id COLLATE NOCASE", new { Id = Id(processId) });
-        return row is null ? null : Map(row);
+        return row is null ? null : TryMap(row);
     }
 
     public async Task<IReadOnlyList<OffboardingRecord>> ListAsync(bool openOnly = false)
@@ -147,7 +157,14 @@ public sealed class OffboardingStore(IDbConnectionFactory db)
         using var conn = db.CreateConnection();
         var rows = await conn.QueryAsync<Row>(
             $"SELECT {Columns} FROM tbl_offboarding {(openOnly ? "WHERE closed_at IS NULL" : "")} ORDER BY closed_at IS NOT NULL, started_at DESC");
-        return rows.Select(Map).ToList();
+        return rows.Select(TryMap).OfType<OffboardingRecord>().ToList();
+    }
+
+    /// <summary>One row that cannot be read is left out, not the whole list with it.</summary>
+    private static OffboardingRecord? TryMap(Row row)
+    {
+        try { return Map(row); }
+        catch (Exception ex) when (ex is FormatException or JsonException or ArgumentNullException) { return null; }
     }
 
     public async Task<OffboardingRecord?> OpenForPersonAsync(Guid personId)
@@ -211,6 +228,33 @@ public sealed class OffboardingStore(IDbConnectionFactory db)
             new { P = Id(processId), N = Id(nodeId), S = step, state, now = Time(DateTime.UtcNow) });
     }
 
+    /// <summary>Forgets what a step waited for (it starts again from nothing).</summary>
+    public async Task ClearNodesAsync(Guid processId, int step)
+    {
+        using var conn = db.CreateConnection();
+        await conn.ExecuteAsync("DELETE FROM tbl_offboarding_node WHERE process_id = @P COLLATE NOCASE AND step = @S",
+            new { P = Id(processId), S = step });
+    }
+
+    public async Task<IReadOnlyList<OffboardingServerCheck>> ChecksAsync(Guid processId)
+    {
+        using var conn = db.CreateConnection();
+        var rows = await conn.QueryAsync<(string NodeId, string Fingerprint, string ConfirmedBy, string ConfirmedAt)>(
+            "SELECT node_id, fingerprint, confirmed_by, confirmed_at FROM tbl_removal_check WHERE process_id = @Id COLLATE NOCASE",
+            new { Id = Id(processId) });
+        return rows.Select(r => new OffboardingServerCheck(Guid.Parse(r.NodeId), r.Fingerprint, r.ConfirmedBy, ParseTime(r.ConfirmedAt))).ToList();
+    }
+
+    public async Task SaveCheckAsync(Guid processId, Guid nodeId, string fingerprint, string confirmedBy)
+    {
+        using var conn = db.CreateConnection();
+        await conn.ExecuteAsync(
+            @"INSERT INTO tbl_removal_check (process_id, node_id, fingerprint, confirmed_by, confirmed_at) VALUES (@P, @N, @F, @By, @At)
+              ON CONFLICT(process_id, node_id) DO UPDATE SET fingerprint = excluded.fingerprint, confirmed_by = excluded.confirmed_by,
+                  confirmed_at = excluded.confirmed_at",
+            new { P = Id(processId), N = Id(nodeId), F = fingerprint, By = confirmedBy, At = Time(DateTime.UtcNow) });
+    }
+
     private static object Params(OffboardingRecord r) => new
     {
         ProcessId = Id(r.ProcessId), PersonId = Id(r.PersonId), r.UserId, AccountsNodeId = Id(r.AccountsNodeId), DriverNodeId = Id(r.DriverNodeId),
@@ -224,7 +268,9 @@ public sealed class OffboardingStore(IDbConnectionFactory db)
     private static OffboardingRecord Map(Row r) => new()
     {
         ProcessId = Guid.Parse(r.ProcessId), PersonId = Guid.Parse(r.PersonId), UserId = r.UserId is { } u ? (int)u : null,
-        AccountsNodeId = Guid.Parse(r.AccountsNodeId), DriverNodeId = Guid.Parse(r.DriverNodeId), Target = r.Target,
+        // A row without node ids (a demotion recorded by a restore of an earlier build) is a removal nobody drives.
+        AccountsNodeId = Guid.TryParse(r.AccountsNodeId, out var accounts) ? accounts : Guid.Empty,
+        DriverNodeId = Guid.TryParse(r.DriverNodeId, out var driver) ? driver : Guid.Empty, Target = r.Target,
         TargetRole = r.TargetRole, TargetRulesJson = r.TargetRulesJson, AllowOpenRole = r.AllowOpenRole != 0, Step = (int)r.Step,
         Progress = string.IsNullOrWhiteSpace(r.StateJson) ? new() : JsonSerializer.Deserialize<OffboardingProgress>(r.StateJson, Json) ?? new(),
         Review = string.IsNullOrWhiteSpace(r.ReviewJson) ? null : JsonSerializer.Deserialize<List<OffboardingReviewItem>>(r.ReviewJson, Json),

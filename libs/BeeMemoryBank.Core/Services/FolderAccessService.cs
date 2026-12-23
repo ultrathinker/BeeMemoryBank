@@ -10,6 +10,13 @@ public class FolderAccessService
     private static readonly ConcurrentDictionary<string, (HashSet<string> denyPaths, HashSet<string> allowPaths, HashSet<string> readOnlyPaths, DateTime loadedAt)> _cache = new();
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(60);
 
+    // A rule set that was being read while something invalidated the cache may already be out of date: every invalidation moves the
+    // generation of its database (or of all of them), and a set is stored only if neither moved since its reading started. The gate makes
+    // "compare and store" and "move and remove" exclusive of each other.
+    private static readonly object CacheGate = new();
+    private static readonly Dictionary<string, long> DatabaseGenerations = new(StringComparer.Ordinal);
+    private static long _generation;
+
     /// <summary>Deny prefix that blocks every path — <c>MatchesAnyPrefix</c> short-circuits on "/".</summary>
     private const string DenyEverything = "/";
 
@@ -65,6 +72,10 @@ public class FolderAccessService
         if (_cache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow - cached.loadedAt < CacheTtl)
             return (cached.denyPaths, cached.allowPaths, cached.readOnlyPaths);
 
+        var database = CacheKeyPrefix;
+        (long, long) generation;
+        lock (CacheGate) generation = GenerationOf(database);
+
         var userRepo = _serviceProvider.GetRequiredService<IUserRepository>();
         var repo = _serviceProvider.GetRequiredService<IFolderAclRepository>();
         var roleRepo = _serviceProvider.GetRequiredService<IRoleRepository>();
@@ -106,54 +117,24 @@ public class FolderAccessService
                 }
                 else
                 {
-                    foreach (var entry in await roleAclRepo.GetByRoleNameAsync(role.Name))
-                        await AddEntryAsync(folderRepo, entry.FolderId, entry.Effect, entry.IsReadOnly,
-                            denyPaths, allowPaths, readOnlyPaths);
+                    var rules = new List<IFolderRule>(await roleAclRepo.GetByRoleNameAsync(role.Name));
+                    rules.AddRange(await repo.GetByUserIdAsync(userId.Value));
 
-                    foreach (var entry in await repo.GetByUserIdAsync(userId.Value))
-                        await AddEntryAsync(folderRepo, entry.FolderId, entry.Effect, entry.IsReadOnly,
-                            denyPaths, allowPaths, readOnlyPaths);
-
-                    // base_policy only decides what an EMPTY allow list means; a non-empty allow
-                    // list is a whitelist under either policy, and IsAccessDenied already handles
-                    // that. Expressing 'closed' as a deny on "/" keeps the matcher itself
-                    // untouched: a later allow row cannot re-open it, because deny wins — which is
-                    // the intended reading of "this role sees nothing until you say otherwise".
-                    if (role.BasePolicy == RoleBasePolicy.Closed && allowPaths.Count == 0)
-                        denyPaths.Add(DenyEverything);
+                    // Listed by the role or by the person: with no allow left, nothing is visible. Losing a rule never widens what is seen.
+                    var sets = await FolderRuleResolver.ResolveAsync(rules,
+                        role.AccessMode == AccessModes.Listed || user.AccessMode == AccessModes.Listed,
+                        id => folderRepo.GetByIdAsync(id, includeDeleted: true));
+                    denyPaths.UnionWith(sets.Deny);
+                    allowPaths.UnionWith(sets.Allow);
+                    readOnlyPaths.UnionWith(sets.ReadOnly);
                 }
             }
         });
 
-        _cache[cacheKey] = (denyPaths, allowPaths, readOnlyPaths, DateTime.UtcNow);
+        lock (CacheGate)
+            if (GenerationOf(database) == generation)
+                _cache[cacheKey] = (denyPaths, allowPaths, readOnlyPaths, DateTime.UtcNow);
         return (denyPaths, allowPaths, readOnlyPaths);
-    }
-
-    /// <summary>Resolves one ACL row's folder to its current path and folds it into the sets.
-    /// Deleted folders are included on purpose (<c>includeDeleted: true</c>): a deny row must not
-    /// stop applying just because the folder was soft-deleted and could be restored.</summary>
-    private static async Task AddEntryAsync(
-        IFolderRepository folderRepo,
-        Guid folderId,
-        AclEffect effect,
-        bool isReadOnly,
-        HashSet<string> denyPaths,
-        HashSet<string> allowPaths,
-        HashSet<string> readOnlyPaths)
-    {
-        var folder = await folderRepo.GetByIdAsync(folderId, includeDeleted: true);
-        if (folder is null) return;
-
-        if (effect == AclEffect.Deny)
-        {
-            denyPaths.Add(folder.Path);
-        }
-        else
-        {
-            allowPaths.Add(folder.Path);
-            if (isReadOnly)
-                readOnlyPaths.Add(folder.Path);
-        }
     }
 
     private static HashSet<string> DenyAllSet() =>
@@ -168,7 +149,7 @@ public class FolderAccessService
         if (MatchesAnyPrefix(treePath, denyPaths))
             return true;
 
-        // 2. If no allow rows exist → no restrictions (sees everything)
+        // 2. No allow list → no whitelist (a restricted person with none has a deny on "/" already, see FolderRuleResolver)
         if (allowPaths.Count == 0)
             return false;
 
@@ -219,8 +200,41 @@ public class FolderAccessService
 
     public void InvalidateCache(int? userId)
     {
-        if (userId is not null)
-            _cache.TryRemove(UserCacheKey(userId.Value), out _);
+        if (userId is null) return;
+        var database = CacheKeyPrefix;
+        var key = UserCacheKey(userId.Value);
+        lock (CacheGate)
+        {
+            DatabaseGenerations[database] = GenerationOf(database).Item2 + 1;
+            _cache.TryRemove(key, out _);
+        }
+    }
+
+    // Under CacheGate.
+    private static (long, long) GenerationOf(string database) => (_generation, DatabaseGenerations.GetValueOrDefault(database));
+
+    /// <summary>
+    /// Drops every cached entry of one database. The repository that writes folder rows calls it for every change of a folder's state or
+    /// path: an allow grants only while its folder is there, so a deletion, a revival, a creation or a rename changes what rules mean, for
+    /// people whose rules do not even name the folder.
+    /// </summary>
+    public static void InvalidateDatabase(string databaseId)
+    {
+        var prefix = databaseId + "|";
+        lock (CacheGate)
+        {
+            DatabaseGenerations[databaseId] = GenerationOf(databaseId).Item2 + 1;
+            foreach (var key in _cache.Keys)
+                if (key.StartsWith(prefix, StringComparison.Ordinal))
+                    _cache.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>The explicit choice of what a person may see (<see cref="AccessModes"/>), in force at once.</summary>
+    public async Task SetUserAccessModeAsync(int userId, string accessMode)
+    {
+        await _serviceProvider.GetRequiredService<IFolderAclRepository>().SetAccessModeAsync(userId, accessMode);
+        InvalidateCache(userId);
     }
 
     /// <summary>
@@ -284,7 +298,14 @@ public class FolderAccessService
     /// in parallel.
     /// </para>
     /// </summary>
-    public static void InvalidateAll() => _cache.Clear();
+    public static void InvalidateAll()
+    {
+        lock (CacheGate)
+        {
+            _generation++;
+            _cache.Clear();
+        }
+    }
 
     public static List<Article> FilterArticles(List<Article> articles, HashSet<string> denyPaths, HashSet<string> allowPaths)
     {

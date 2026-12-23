@@ -199,7 +199,7 @@ public class SnapshotJoinClient
             // imported. A plain archive from a host that seals its metadata is refused (fail closed).
             await JoinSnapshotCipher.OpenAsync(JoinSnapshotCipher.CipherOf(manifestDoc.RootElement), extractedDb, masterDek, requireEncrypted, ct);
 
-            ImportTablesFromAttachedDb(extractedDb);
+            ImportTablesFromAttachedDb(extractedDb, manifestDoc.RootElement);
             MarkActivatedIfImported();
 
             var mediaSource = Path.Combine(tempDir, "media");
@@ -222,7 +222,7 @@ public class SnapshotJoinClient
         }
     }
 
-    private void ImportTablesFromAttachedDb(string extractedDbPath)
+    private void ImportTablesFromAttachedDb(string extractedDbPath, JsonElement manifest)
     {
         using var conn = (SqliteConnection)_connFactory.CreateConnection();
 
@@ -241,7 +241,7 @@ public class SnapshotJoinClient
         attachCmd.CommandText = $"ATTACH DATABASE '{safeAttachPath}' AS snap";
         attachCmd.ExecuteNonQuery();
 
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
         try
         {
             foreach (var table in ImportTables)
@@ -260,6 +260,7 @@ public class SnapshotJoinClient
                 }
             }
             SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+            SnapshotTableImport.ImportJoinState(conn, tx, manifest);
 
             using (var fkCheckCmd = conn.CreateCommand())
             {

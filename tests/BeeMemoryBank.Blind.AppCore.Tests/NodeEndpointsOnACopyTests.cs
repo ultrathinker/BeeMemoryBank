@@ -6,6 +6,7 @@ using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services.BlindPhone;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Sync;
+using BeeMemoryBank.Tests.Shared;
 using BeeMemoryBank.Sync.Channels;
 using BeeMemoryBank.Sync.Metadata;
 using Dapper;
@@ -160,7 +161,9 @@ public sealed class NodeEndpointsOnACopyTests : IDisposable
         // the door columns of 046.
         using (var conn = Db(first, id).CreateConnection())
         {
-            await conn.ExecuteAsync("DROP TABLE tbl_peer_endpoint; DROP TABLE tbl_peer_channel; DROP TABLE tbl_node_state; DROP TABLE tbl_node_key_history; DROP TABLE tbl_node_key_conflict; DROP TABLE tbl_accounts_home; DROP TABLE tbl_shared_doors_state; DROP TABLE tbl_offboarding; DROP TABLE tbl_offboarding_node; DROP TABLE tbl_removed_person; DROP TRIGGER trg_migration_ledger_guard; DELETE FROM tbl_migration WHERE version IN (44, 45, 46, 47, 49, 50, 51)");
+            await conn.ExecuteAsync($"DROP TABLE tbl_peer_endpoint; DROP TABLE tbl_peer_channel; DROP TABLE tbl_node_state; DROP TABLE tbl_node_key_history; DROP TABLE tbl_node_key_conflict; DROP TABLE tbl_accounts_home; DROP TABLE tbl_shared_doors_state; DROP TABLE tbl_offboarding; DROP TABLE tbl_offboarding_node; DROP TABLE tbl_removed_person; DROP TABLE tbl_search_state; DROP INDEX IF EXISTS idx_article_search_version; DROP INDEX IF EXISTS idx_event_article_seq; DROP INDEX IF EXISTS idx_event_type_seq; DROP INDEX IF EXISTS idx_event_id_nocase; DROP TRIGGER trg_migration_ledger_guard; DELETE FROM tbl_migration WHERE version IN ({string.Join(", ", ExpectedMigrations.VersionsAfter(43))})");
+            await conn.ExecuteAsync("DROP TRIGGER trg_article_changed_ai; DROP TRIGGER trg_article_changed_au; DROP INDEX idx_article_changed_at; DROP INDEX IF EXISTS idx_article_protected_unchecked; ALTER TABLE tbl_article DROP COLUMN changed_at; ALTER TABLE tbl_article DROP COLUMN history_checked; ALTER TABLE tbl_article_version DROP COLUMN replaced_kind");
+            await conn.ExecuteAsync("DROP TRIGGER trg_media_received; ALTER TABLE tbl_media DROP COLUMN received_at; DROP TABLE tbl_sync_covered_event; DROP TABLE tbl_media_waiting_link");
             await conn.ExecuteAsync("ALTER TABLE tbl_user DROP COLUMN account_state");
             foreach (var column in Migration045Columns) await conn.ExecuteAsync($"ALTER TABLE tbl_whitelist DROP COLUMN {column}");
             await conn.ExecuteAsync("DROP TRIGGER trg_key_slot_owner_user_insert; DROP TRIGGER trg_key_slot_owner_user_update");
@@ -179,7 +182,7 @@ public sealed class NodeEndpointsOnACopyTests : IDisposable
         await using var _ = host;
         using (var conn = Db(host, id).CreateConnection())
         {
-            (await conn.ExecuteScalarAsync<long>("SELECT MAX(version) FROM tbl_migration")).Should().Be(51);
+            (await conn.ExecuteScalarAsync<long>("SELECT MAX(version) FROM tbl_migration")).Should().Be(ExpectedMigrations.LatestVersion);
             (await conn.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('tbl_peer_endpoint', 'tbl_peer_channel')")).Should().Be(2);
             (await conn.QueryAsync<string>("SELECT name FROM pragma_table_info('tbl_whitelist')")).Should().Contain(Migration045Columns);
             (await conn.QueryAsync<string>("SELECT name FROM pragma_table_info('tbl_whitelist')")).Should().Contain(Migration047WhitelistColumns);

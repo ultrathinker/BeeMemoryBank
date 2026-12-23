@@ -1,8 +1,8 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Encodings.Web;
-using BeeMemoryBank.Core.Embeddings;
-using BeeMemoryBank.Core.Models;
+using BeeMemoryBank.Api.Tools;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Embeddings;
 using ModelContextProtocol.Server;
@@ -18,34 +18,32 @@ public class BeeSearchTools(
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
-        WriteIndented = true,
+        WriteIndented = false,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
+
+    private const string LimitDescription = "Max number of articles (and of folders) to return. Default 50, at most 1000.";
+
+    private const string CountsDescription =
+        "'total' is how many articles matched and 'limit' how many are listed at most; 'truncated': true means some were left out " +
+        "('totalFolders' is given when folders were). 'pending' (how many articles) or 'indexBuilding' means the keyword index is " +
+        "still catching up, so matches from bodies may be missing.";
 
     [McpServerTool(Name = "bee_search")]
     [Description(
         "Search both articles (by title) AND folders (by name/path), case-insensitive. Fast metadata search.\n" +
-        "Returns { folders: [...], articles: [...] } — folders are included by design so you can locate " +
-        "a folder without knowing its full path. Use this first; if you need to match body text, use bee_search_content.")]
+        "Returns { folders: [...], articles: [...], total, limit } — folders are included by design so you can locate " +
+        "a folder without knowing its full path. Use this first; if you need to match body text, use bee_search_content.\n" +
+        CountsDescription)]
     public async Task<string> Search(
-        [Description("Search keywords, case-insensitive. Matches against article titles and folder names/paths.")] string keywords)
+        [Description("Search keywords, case-insensitive. Matches against article titles and folder names/paths.")] string keywords,
+        [Description(LimitDescription)] int? limit = null)
     {
         if (string.IsNullOrWhiteSpace(keywords))
             return "Error: keywords must be provided";
 
-        var results = await searchService.SearchAsync(keywords);
-
-        var json = JsonSerializer.Serialize(new
-        {
-            folders = results.Folders.Select(f => new { path = f.Path, name = f.Name }),
-            articles = results.Articles.Select(a => new
-            {
-                id = a.Id,
-                title = a.Title,
-                treePath = a.TreePath
-            })
-        }, JsonOpts);
-        return responseManager.ProcessResponse(json);
+        var found = await Tool().ByTitleAsync(keywords, limit);
+        return responseManager.ProcessResponse(Render(found, withNotice: false));
     }
 
     [McpServerTool(Name = "bee_search_content")]
@@ -59,65 +57,41 @@ public class BeeSearchTools(
         "If the vault is locked, or ranked/semantic search is unavailable on this node, degrades to a plain " +
         "title/metadata-only search rather than failing outright — the 'notice' field explains when this " +
         "happened; a null 'notice' means the requested mode ran normally.\n" +
-        "Returns JSON: { folders: [{ path, name }], articles: [{ id, title, treePath }], notice }.")]
+        "Returns JSON: { folders: [{ path, name }], articles: [{ id, title, treePath }], total, limit, notice }. " +
+        "Without 'limit' the 20 best body matches are ranked. " + CountsDescription)]
     public async Task<string> SearchContent(
         [Description("Search keywords to find in article body text, case-insensitive.")] string keywords,
         [Description("Search mode: 'hybrid' (default), 'keyword', or 'semantic'. Omit for hybrid; an unrecognized value is an error.")]
-        string? mode = null)
+        string? mode = null,
+        [Description(LimitDescription)] int? limit = null)
     {
         if (string.IsNullOrWhiteSpace(keywords))
             return "Error: keywords must be provided";
 
-        var parsedMode = SearchMode.Hybrid;
-        if (!string.IsNullOrEmpty(mode) && !Enum.TryParse(mode, ignoreCase: true, out parsedMode))
+        if (!SearchTool.TryParseMode(mode, out var parsedMode))
             return $"Error: invalid mode '{mode}'. Valid values: hybrid, keyword, semantic.";
 
-        var titleMatches = await searchService.SearchAsync(keywords);
+        var found = await Tool().InContentAsync(keywords, parsedMode, limit);
+        return responseManager.ProcessResponse(Render(found, withNotice: true));
+    }
 
-        string? notice = null;
-        List<Article> ranked;
-        if (!session.IsUnlocked)
-        {
-            ranked = [];
-            notice = "Vault is locked — searched titles/metadata only (body search skipped).";
-        }
-        else
-        {
-            try
-            {
-                ranked = await hybridSearchService.SearchAsync(keywords, parsedMode);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ModelUnavailableException)
-            {
-                // Mirrors HybridSearchService.HybridAsync's own internal degrade for a missing/unavailable
-                // embedding pipeline -- but that internal catch only covers Hybrid mode (Semantic-only mode
-                // has no keyword component to fall back to internally), so this outer catch is what keeps a
-                // Semantic-mode call from failing outright when this node never generates embeddings.
-                ranked = [];
-                notice = parsedMode == SearchMode.Semantic
-                    ? "Meaning-based search is unavailable on this node — searched titles/metadata only."
-                    : "Ranked content search is unavailable — searched titles/metadata only.";
-            }
-        }
+    private SearchTool Tool() => new(searchService, hybridSearchService, session);
 
-        var seenIds = new HashSet<Guid>(ranked.Select(a => a.Id));
-        var merged = new List<Article>(ranked);
-        foreach (var a in titleMatches.Articles)
+    private static string Render(SearchAnswer found, bool withNotice)
+    {
+        var answer = new JsonObject
         {
-            if (seenIds.Add(a.Id)) merged.Add(a);
-        }
-
-        var json = JsonSerializer.Serialize(new
-        {
-            folders = titleMatches.Folders.Select(f => new { path = f.Path, name = f.Name }),
-            articles = merged.Select(a => new
-            {
-                id = a.Id,
-                title = a.Title,
-                treePath = a.TreePath
-            }),
-            notice
-        }, JsonOpts);
-        return responseManager.ProcessResponse(json);
+            ["folders"] = JsonSerializer.SerializeToNode(found.Folders.Select(f => new { path = f.Path, name = f.Name }), JsonOpts),
+            ["articles"] = JsonSerializer.SerializeToNode(
+                found.Articles.Select(a => new { id = a.Id, title = a.Title, treePath = a.TreePath }), JsonOpts),
+        };
+        if (withNotice) answer["notice"] = found.Notice;
+        answer["total"] = found.TotalArticles;
+        answer["limit"] = found.Limit;
+        if (found.TotalFolders > found.Folders.Count) answer["totalFolders"] = found.TotalFolders;
+        if (found.TotalFolders > found.Folders.Count || found.TotalArticles > found.Articles.Count) answer["truncated"] = true;
+        if (found.Pending is { } pending) answer["pending"] = pending;
+        else if (found.IndexBuilding) answer["indexBuilding"] = true;
+        return answer.ToJsonString(JsonOpts);
     }
 }

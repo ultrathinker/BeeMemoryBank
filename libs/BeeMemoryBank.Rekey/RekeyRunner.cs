@@ -4,6 +4,7 @@ using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Sealed;
+using BeeMemoryBank.Storage.Sqlite;
 using Dapper;
 using Microsoft.Data.Sqlite;
 
@@ -194,6 +195,7 @@ public static class RekeyRunner
                        : sealedRun is null ? OpenCopy(Path.Combine(newDir, ChatDb)) : sealedRun.OpenNew(Path.Combine(newDir, ChatDb), DbPurposes.Chat))
             {
                 var nodeId = await main.ExecuteScalarAsync<string>("SELECT node_id FROM tbl_node_identity LIMIT 1");
+                await Fts5IndexVerifier.VerifyAndRebuildAsync(main);
                 var ctx = new RekeyContext(d, newDir, main, chat, keys, Guid.TryParse(nodeId, out var g) ? g : Guid.Empty, progress, ct);
                 await RequireClassifiedAsync(main, options.MainTables ?? RekeyTables.Main, MainDb);
                 if (chat != null) await RequireClassifiedAsync(chat, options.ChatTables ?? RekeyTables.Chat, ChatDb);
@@ -379,12 +381,25 @@ public static class RekeyRunner
     {
         var main = Path.Combine(d, MainDb);
         if (sealedOptions is null)
-            return new FileInfo(main).Length > 0 && !VaultStoreFiles.HasSqliteMagic(main)
-                ? $"{d} holds an encrypted vault: it can only be re-keyed with its keys (open it with the master password through the node or bmb)."
-                : null;
+        {
+            if (new FileInfo(main).Length == 0) return null;
+            var header = VaultStoreFiles.ReadHeader(main);
+            return header.State switch
+            {
+                Storage.DatabaseFiles.DatabaseHeaderState.Sqlite => null,
+                Storage.DatabaseFiles.DatabaseHeaderState.NotSqlite =>
+                    $"{d} holds an encrypted vault: it can only be re-keyed with its keys (open it with the master password through the node or bmb).",
+                _ => $"The database {main} is busy or unavailable ({header.Reason}); close the program that uses it and run the re-key again. Nothing was changed.",
+            };
+        }
         var diagnosis = VaultStoreFiles.Diagnose(d);
-        return diagnosis.Mode == VaultStoreMode.Sealed ? null
-            : $"{d} is not an encrypted vault in a state a re-key can use ({diagnosis.Mode}{(diagnosis.Reason is null ? "" : ": " + diagnosis.Reason)}); nothing was changed.";
+        if (diagnosis.Mode == VaultStoreMode.Sealed) return null;
+        if (diagnosis.Reason == VaultStoreFiles.UnavailableReason)
+        {
+            var file = diagnosis.Files.Count > 0 ? Path.Combine(d, diagnosis.Files[0]) : main;
+            return $"The database {file} is busy or unavailable ({diagnosis.Detail ?? "it cannot be read"}); close the program that uses it and run the re-key again. Nothing was changed.";
+        }
+        return $"{d} is not an encrypted vault in a state a re-key can use ({diagnosis.Mode}{(diagnosis.Reason is null ? "" : ": " + diagnosis.Reason)}); nothing was changed.";
     }
 
     /// <summary>VACUUM INTO writes only the target, but query_only refuses it: lifted for this one statement.</summary>
@@ -425,17 +440,22 @@ public static class RekeyRunner
     }
 
     /// <summary>§2 step 5: freed pages zeroed and dropped, the WAL (if any) emptied, checked.</summary>
-    private static async Task ScrubAsync(SqliteConnection conn, string file, bool keyed = false)
+    internal static async Task ScrubAsync(SqliteConnection conn, string file, bool keyed = false)
     {
         await conn.ExecuteAsync("PRAGMA secure_delete = ON");
         // VACUUM's copy goes to files, not RAM (the native SQLite defaults to memory). Not on a sealed file: the engine does not encrypt
         // temporary files, so a keyed connection keeps its temporary pages in memory (spec 7.1).
         if (!keyed) await conn.ExecuteAsync("PRAGMA temp_store = FILE");
         await conn.ExecuteAsync("VACUUM");
-        var (busy, _, _) = await conn.QuerySingleAsync<(long, long, long)>("PRAGMA wal_checkpoint(TRUNCATE)");
-        if (busy != 0) throw new InvalidOperationException($"The WAL checkpoint of {file} could not complete.");
+        // Verify freelist immediately after VACUUM, before FTS5 rebuild: rebuilding shadow tables
+        // deletes old segments and leaves zeroed pages (secure_delete = ON) on the freelist.
         if (await conn.ExecuteScalarAsync<long>("PRAGMA freelist_count") != 0)
             throw new InvalidOperationException($"{file} still has free pages after VACUUM.");
+        // tbl_article and tbl_folder use TEXT PRIMARY KEY, so VACUUM may renumber
+        // implicit rowids that external-content FTS5 tables join against.
+        await Fts5IndexVerifier.VerifyAndRebuildAsync(conn);
+        var (busy, _, _) = await conn.QuerySingleAsync<(long, long, long)>("PRAGMA wal_checkpoint(TRUNCATE)");
+        if (busy != 0) throw new InvalidOperationException($"The WAL checkpoint of {file} could not complete.");
     }
 
     /// <summary>

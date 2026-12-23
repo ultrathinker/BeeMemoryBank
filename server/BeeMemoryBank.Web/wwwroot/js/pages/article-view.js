@@ -1,3 +1,16 @@
+// A save that went through: the draft the editor kept until the server had the text can go now.
+(function () {
+    if (!/[?&]saved=1(&|$)/.test(window.location.search)) return;
+    try {
+        var key = sessionStorage.getItem('bmb-saved-draft');
+        var saved = new URLSearchParams(window.location.search).get('id') || '';
+        // Only the draft of the article that was saved; a new one had no id when its draft was written.
+        if (key && (key.indexOf('draft-article-new-') === 0 || key.toLowerCase() === 'draft-article-' + saved.toLowerCase()))
+            localStorage.removeItem(key);
+        sessionStorage.removeItem('bmb-saved-draft');
+    } catch (e) { }
+})();
+
 (function () {
     var pageRoot = document.querySelector('#page-content .main-content') || document.getElementById('page-content');
     if (pageRoot) {
@@ -27,6 +40,7 @@
         document.getElementById('dlg-copy-article')?.show();
     });
     document.getElementById('btn-open-move-article')?.addEventListener('click', function () {
+        checkMoveAccess(moveArticleSelectedPath || '/');
         document.getElementById('dlg-move-article')?.show();
     });
     document.getElementById('btn-open-delete-article')?.addEventListener('click', function () {
@@ -289,6 +303,29 @@
     var moveArticleSearchTimer = null;
     var moveArticleSearch = document.getElementById('move-article-search');
     var moveArticleDropdown = document.getElementById('move-article-dropdown');
+    var moveHistoryWrap = document.getElementById('move-article-history-wrap');
+    var moveClearHistory = document.getElementById('move-article-clear-history');
+    var moveAccessSeq = 0;
+
+    function resetMoveHistoryOption() {
+        if (moveHistoryWrap) moveHistoryWrap.style.display = 'none';
+        if (moveClearHistory) moveClearHistory.checked = false;
+    }
+
+    function checkMoveAccess(targetPath) {
+        if (!moveHistoryWrap) return;
+        resetMoveHistoryOption();
+        if (!targetPath || targetPath === treePath) return;
+        var seq = ++moveAccessSeq;
+        fetch('/api-proxy/articles/' + articleId + '/move-access?newPath=' + encodeURIComponent(targetPath))
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (data) {
+                if (seq !== moveAccessSeq || !data) return;
+                if (data.widensAccess && data.hasHistory) {
+                    moveHistoryWrap.style.display = 'block';
+                }
+            }).catch(function () {});
+    }
 
     function escapeHtmlMove(text) {
         return String(text == null ? '' : text)
@@ -300,7 +337,12 @@
             moveArticleSelectedPath = null;
             clearTimeout(moveArticleSearchTimer);
             var q = moveArticleSearch.value.trim();
-            if (q.length < 1) { moveArticleDropdown.style.display = 'none'; return; }
+            if (q.length < 1) {
+                moveArticleDropdown.style.display = 'none';
+                checkMoveAccess('/');
+                return;
+            }
+            resetMoveHistoryOption();
             moveArticleSearchTimer = setTimeout(function () {
                 fetch('/api-proxy/folders/search?q=' + encodeURIComponent(q) + '&limit=12')
                     .then(function (r) { return r.json(); })
@@ -328,6 +370,7 @@
             moveArticleSelectedPath = item.dataset.path;
             moveArticleSearch.value = moveArticleSelectedPath;
             moveArticleDropdown.style.display = 'none';
+            checkMoveAccess(moveArticleSelectedPath);
         });
 
         moveArticleDropdown.addEventListener('mouseover', function (e) {
@@ -356,11 +399,15 @@
             }
             var newPath = moveArticleSelectedPath || '/';
             if (newPath === treePath) { alert('Article is already in that folder'); return; }
+            var payload = { newPath: newPath };
+            if (moveHistoryWrap && moveHistoryWrap.style.display !== 'none' && moveClearHistory && moveClearHistory.checked) {
+                payload.clearHistory = true;
+            }
             bmbBusy.run(moveBtn, function () {
                 return bmbBusy.request('/api-proxy/article/' + articleId + '/move', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ newPath: newPath })
+                    body: JSON.stringify(payload)
                 }).then(function () { window.location.reload(); });
             }, { quiet: true });
         });

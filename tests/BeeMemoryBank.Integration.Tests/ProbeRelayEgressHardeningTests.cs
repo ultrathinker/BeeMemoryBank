@@ -25,12 +25,14 @@ public class ProbeRelayEgressHardeningTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    [Fact]
-    public void ProbeRelayClient_HasAutoRedirectDisabled()
+    [Theory]
+    [InlineData(SyncEndpoints.NoRedirectClientName)]
+    [InlineData(SyncEndpoints.ProbeRelayClientName)]
+    public void ProbeRelayClient_HasAutoRedirectDisabled(string clientName)
     {
         var handlerFactory = _factory.Services.GetRequiredService<IHttpMessageHandlerFactory>();
 
-        var handler = handlerFactory.CreateHandler(SyncEndpoints.NoRedirectClientName);
+        var handler = handlerFactory.CreateHandler(clientName);
 
         // Walk past any DelegatingHandlers the factory pipeline adds down to the primary handler.
         while (handler is DelegatingHandler delegating && delegating.InnerHandler is not null)

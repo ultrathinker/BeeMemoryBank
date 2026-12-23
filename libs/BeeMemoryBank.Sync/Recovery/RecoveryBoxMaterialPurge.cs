@@ -1,4 +1,5 @@
 using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Storage.Sqlite;
 using Dapper;
 
 namespace BeeMemoryBank.Sync.Recovery;
@@ -18,7 +19,7 @@ namespace BeeMemoryBank.Sync.Recovery;
 /// nothing, because the box it describes can never become active again anywhere.</para>
 ///
 /// <para>Both writes run with <c>secure_delete</c>, and the file scrub of <see cref="StoredEventRepair"/>
-/// is marked as owed in the same transaction: the sync scheduler finishes it (WAL truncate, VACUUM), so
+/// is marked as owed in the same transaction: the sync scheduler finishes it (WAL truncate; on a plain database a rebuild too), so
 /// neither a free page nor an old WAL frame keeps the bytes. Copies made while a box was still active
 /// are out of reach, as the plan accepts (6.9).</para>
 ///
@@ -33,7 +34,7 @@ public static class RecoveryBoxMaterialPurge
     {
         using var conn = db.CreateConnection();
         await conn.ExecuteAsync("PRAGMA secure_delete = ON");
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginWriteTransaction();
 
         var rows = await conn.ExecuteAsync(
             @"UPDATE tbl_recovery_box SET salt = X'', wrapped = X'', iv = X''

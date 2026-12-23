@@ -1,5 +1,6 @@
 (function () {
     var editRoleHasAllowRules = null;
+    var editRolePolicyWas = null;
 
     function hideDlgError(id) {
         var el = document.getElementById(id);
@@ -19,10 +20,14 @@
     // Resolves { ok, error }; the dialog that asked writes the error next to the button.
     async function postJson(url, body, method, btn) {
         var outcome = { ok: false, error: 'This is already in progress.' };
+        var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
         outcome.ok = await bmbBusy.run(btn || null, function () {
             return bmbBusy.request(url, {
                 method: method || 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'RequestVerificationToken': tokenInput ? tokenInput.value : ''
+                },
                 body: body === null ? undefined : JSON.stringify(body)
             });
         }, { quiet: true, error: function (err) { outcome.error = err.message; } });
@@ -105,6 +110,7 @@
         document.getElementById('edit-role-display').value = displayName || '';
         document.getElementById('edit-role-description').value = description || '';
         document.getElementById('edit-role-policy').value = basePolicy || 'closed';
+        editRolePolicyWas = basePolicy || 'closed';
         editRoleHasAllowRules = null;
         updatePolicyWarning();
         document.getElementById('dlg-edit-role')?.show();
@@ -123,6 +129,10 @@
         var name = document.getElementById('edit-role-name').value;
         var displayName = document.getElementById('edit-role-display').value.trim();
         if (!displayName) { showDlgError('edit-role-error', 'Display Name is required.'); return; }
+
+        var policy = document.getElementById('edit-role-policy').value;
+        if (policy === 'open' && editRolePolicyWas === 'closed' &&
+            !confirm('Open the whole vault to everyone who holds this role?')) return;
 
         var btn = document.getElementById('btn-edit-role-submit');
         var result = await postJson('/api-proxy/roles/' + encodeURIComponent(name), {

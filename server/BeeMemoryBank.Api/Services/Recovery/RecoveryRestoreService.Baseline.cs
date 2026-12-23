@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Sync.Blind.Format2;
 using BeeMemoryBank.Sync.Recovery;
@@ -68,7 +69,7 @@ public partial class RecoveryRestoreService
         {
             throw new InvalidDataException("The package's blind manifest is not readable.", ex);
         }
-        var directory = Path.Combine(Path.GetTempPath(), $"bmb-blind-restore-v2-{Guid.NewGuid():N}");
+        var directory = SnapshotStaging.NewDirectory(GetDataPath());
         try
         {
             var verified = await PackageV2Reader.ExtractVerifiedAsync(archivePath, detachedSignature, servingNodePublicKey,
@@ -81,8 +82,14 @@ public partial class RecoveryRestoreService
         }
         finally
         {
-            try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); } catch (IOException) { /* a temp folder */ }
+            SnapshotStaging.TryCleanupDirectory(directory);
         }
+    }
+
+    internal string GetDataPath()
+    {
+        using var pathScope = scopes.CreateScope();
+        return pathScope.ServiceProvider.GetRequiredService<SnapshotService>().DataPath;
     }
 
     /// <summary>
@@ -113,9 +120,7 @@ public partial class RecoveryRestoreService
         if (manifest.Whitelist.Any(p => p.LamportTs < 0))
             throw new InvalidDataException("The package's manifest carries a whitelist row with a negative version.");
 
-        string dataPath;
-        using (var pathScope = scopes.CreateScope())
-            dataPath = pathScope.ServiceProvider.GetRequiredService<SnapshotService>().DataPath;
+        var dataPath = GetDataPath();
         using var run = new BaselineRestoreRun(source, dataPath, logger);
 
         recoverySet ??= await run.ReadRecoverySetAsync();

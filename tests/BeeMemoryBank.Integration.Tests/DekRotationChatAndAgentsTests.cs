@@ -183,6 +183,8 @@ public class DekRotationChatAndAgentsTests : IAsyncLifetime
         return new ChatSeed(conversationId, messages, attachments, providerKeys);
     }
 
+    private IUserRepository Users() => new UserRepository(_factory.Services.GetRequiredService<DbConnectionFactory>());
+
     /// <summary>
     /// Reads everything back through the repositories built on <paramref name="protector"/> and
     /// <paramref name="session"/> and asserts it is byte-for-byte what was written.
@@ -191,8 +193,8 @@ public class DekRotationChatAndAgentsTests : IAsyncLifetime
     {
         var chatDb = _factory.Services.GetRequiredService<ChatDbConnectionFactory>();
         var msgRepo = new ChatMessageRepository(chatDb, protector);
-        var attachRepo = new ChatAttachmentRepository(chatDb, protector);
-        var settingsRepo = new ChatSettingsRepository(chatDb, protector);
+        var attachRepo = new ChatAttachmentRepository(chatDb, protector, Users());
+        var settingsRepo = new ChatSettingsRepository(chatDb, protector, Users());
 
         var messages = await msgRepo.ListByConversationAsync(seed.ConversationId, session);
         messages.Should().HaveCount(seed.Messages.Count);
@@ -480,10 +482,10 @@ public class DekRotationChatAndAgentsTests : IAsyncLifetime
         foreach (var m in msgs.Where(m => m.ToolCallsJson != null))
             JsonSerializer.Deserialize<List<ChatToolCall>>(m.ToolCallsJson!).Should().NotBeNull("the tool-calls placeholder must stay valid JSON");
 
-        (await new ChatAttachmentRepository(chatDb, protector).ListByConversationAsync(seed.ConversationId, session))
+        (await new ChatAttachmentRepository(chatDb, protector, Users()).ListByConversationAsync(seed.ConversationId, session))
             .Should().OnlyContain(a => a.Blob!.Length == 0, "unopenable attachments are blanked, not served as garbage");
-        var keys = await new ChatSettingsRepository(chatDb, protector).ListAsync();
-        (await new ChatSettingsRepository(chatDb, protector).OpenSecretsAsync(keys)).Should().OnlyContain(s => s == null);
+        var keys = await new ChatSettingsRepository(chatDb, protector, Users()).ListAsync();
+        (await new ChatSettingsRepository(chatDb, protector, Users()).OpenSecretsAsync(keys)).Should().OnlyContain(s => s == null);
 
         // New chat writes work under the replacement key.
         var fresh = Guid.NewGuid();

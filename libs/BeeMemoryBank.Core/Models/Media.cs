@@ -25,4 +25,13 @@ public class Media
     public Guid? SourceNodeId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? DeletedAt { get; set; }
+
+    // A synced upload whose article is not here is kept unlinked, with one of these as UploadedBy (never an owner key, which
+    // is "u<id>" or "a<id>"): the article's arrival claims it, the orphan cleanup removes it otherwise. "Link": it was a
+    // media_link, which never reaches a protected article. The mark names an article, so unlike an owner key it goes with a
+    // snapshot.
+    public const string AwaitingPrefix = "awaiting-";
+    public static string AwaitingByCreate(Guid articleId) => $"{AwaitingPrefix}create:{articleId}";
+    public static string AwaitingByLink(Guid articleId) => $"{AwaitingPrefix}link:{articleId}";
+    public static bool IsAwaiting(string? uploadedBy) => uploadedBy?.StartsWith(AwaitingPrefix, StringComparison.Ordinal) == true;
 }

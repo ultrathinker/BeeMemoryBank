@@ -22,7 +22,8 @@ public sealed class BlindEventLogger(ISyncTrigger syncTrigger) : IEventLogger
     private static Task<T> Refused<T>(string eventType) => Task.FromException<T>(Refuse(eventType));
 
     public Task LogCreateAsync(Article article, EncryptedArticleBody body, string[] conceptTags, IDbTransaction? transaction = null) => Refused(EventTypes.ArticleCreate);
-    public Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null) => Refused(EventTypes.ArticleUpdate);
+    public Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null,
+        string? baseVersion = null, bool protectionReset = false) => Refused(EventTypes.ArticleUpdate);
     public Task<RowVersion> LogDeleteAsync(Guid articleId, IDbTransaction? transaction = null) => Refused<RowVersion>(EventTypes.ArticleDelete);
     public void SignalSync() => syncTrigger.Signal();
     public Task<RowVersion> LogWhitelistAddAsync(WhitelistEntry entry, Guid? eventId = null) => Refused<RowVersion>(EventTypes.WhitelistAdd);
@@ -40,7 +41,8 @@ public sealed class BlindEventLogger(ISyncTrigger syncTrigger) : IEventLogger
     public Task LogConceptTagMergeAsync(string source, string target) => Refused(EventTypes.ConceptTagMerge);
     public Task LogConceptTagDeleteAsync(string name) => Refused(EventTypes.ConceptTagDelete);
     public Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs) => Refused(EventTypes.MediaLink);
-    public Task LogHardDeleteAsync(string entityType, string entityIdentifier) => Refused(EventTypes.HardDelete);
+    public Task LogHardDeleteAsync(string entityType, string entityIdentifier, long lamportTs, IDbTransaction? transaction = null,
+        HardDeleteScope? scope = null) => Refused(EventTypes.HardDelete);
     public Task LogSnapshotCheckpointAsync(long cpSeq, int eventsRemoved, string snapshotFileName, string snapshotSha256, string? prevCheckpointSha256, DateTime producedAt) => Refused(EventTypes.SnapshotCheckpoint);
     public Task<bool> LogPersonRemovedAsync(Guid personId, string outcome, DateTime removedAt, Guid eventId) => Refused<bool>(EventTypes.PersonRemoved);
     public Task<long> LogOffboardingStateAsync(Guid processId, Guid personId, Guid accountsNodeId, Guid driverNodeId, string target, int step,

@@ -6,18 +6,22 @@ namespace BeeMemoryBank.Api.Dream;
 public sealed partial class DreamStore
 {
     /// <summary>
-    /// True when this candidate was already examined with the same content marker and the same prompt version. The
-    /// model in the record is there for information and does not affect the skip (plan 3.5).
+    /// True when this candidate was already examined successfully (not an error) with the same content marker, prompt
+    /// version, and model. A failed examination or a run with a different model checks the candidate again.
     /// </summary>
-    public async Task<bool> WasExaminedAsync(string candidateKey, string contentMarker, string promptVersion)
+    public async Task<bool> WasExaminedAsync(string candidateKey, string contentMarker, string promptVersion, string? modelId)
     {
         using var conn = OpenConnection();
         return await conn.ExecuteScalarAsync<long>(
             """
             SELECT COUNT(*) FROM dream_examined
-            WHERE candidate_key = @candidateKey AND content_marker = @contentMarker AND prompt_version = @promptVersion
+            WHERE candidate_key = @candidateKey
+              AND content_marker = @contentMarker
+              AND prompt_version = @promptVersion
+              AND verdict != 'error'
+              AND model_id IS @modelId
             """,
-            new { candidateKey, contentMarker, promptVersion }) > 0;
+            new { candidateKey, contentMarker, promptVersion, modelId }) > 0;
     }
 
     /// <summary>Records an examination, replacing an older one of the same candidate.</summary>
@@ -42,11 +46,12 @@ public sealed partial class DreamStore
             });
     }
 
-    /// <summary>When a task last examined anything (tree_review runs at most once in seven days).</summary>
+    /// <summary>When a task last examined anything successfully (tree_review runs at most once in seven days).</summary>
     public async Task<DateTime?> GetLastExaminedAtAsync(string task)
     {
         using var conn = OpenConnection();
-        var text = await conn.ExecuteScalarAsync<string?>("SELECT MAX(examined_at) FROM dream_examined WHERE task = @task", new { task });
+        var text = await conn.ExecuteScalarAsync<string?>(
+            "SELECT MAX(examined_at) FROM dream_examined WHERE task = @task AND verdict != 'error'", new { task });
         return ParseTimeOrNull(text);
     }
 }

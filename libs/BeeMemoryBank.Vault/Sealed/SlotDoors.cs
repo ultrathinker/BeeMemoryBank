@@ -1,3 +1,4 @@
+using BeeMemoryBank.Storage.Sqlite;
 using System.Data;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
@@ -73,7 +74,7 @@ public static class SlotDoors
         try
         {
             using var connection = factory.CreateConnection();
-            using var transaction = connection.BeginTransaction();
+            using var transaction = connection.BeginWriteTransaction();
             try
             {
                 slot.SlotId = await slots.CreateAsync(slot, transaction);

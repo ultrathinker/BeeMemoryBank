@@ -185,4 +185,45 @@ public class ChunkEmbeddingVectorCacheTests : IAsyncLifetime
         snapshot.ChunkedArticleIds.Should().NotContain(expectedExcluded,
             "a dimension-mismatched row must not count as \"this article has a usable chunk\" -- it would otherwise score 0 forever and never fall back to its full-document embedding");
     }
+
+    [Fact]
+    public async Task RebuildFromDb_ChunksForOlderArticleVersion_AreExcluded()
+    {
+        var articleId = await InsertArticleAsync();
+        using (var conn = _factory.CreateConnection())
+        {
+            await conn.ExecuteAsync(
+                "UPDATE tbl_article SET lamport_ts = 2, source_node_id = 'NODE-A' WHERE id = @articleId",
+                new { articleId });
+            await conn.ExecuteAsync(
+                @"INSERT INTO tbl_search_state (article_id, embedded_lamport, embedded_source)
+                  VALUES (@articleId, 1, 'NODE-A')",
+                new { articleId });
+        }
+        var (bytes, scale, _) = Int8Quantizer.Quantize(RandomUnitVector(new Random(21), Dim));
+        await _repo.ReplaceChunksAsync(articleId, [(bytes, scale)], "test-model");
+
+        var snapshot = await _cache.GetOrRebuildAsync();
+
+        snapshot.ChunkedArticleIds.Should().NotContain(articleId);
+        snapshot.ChunkCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task RebuildFromDb_ProtectedArticleChunks_AreExcluded()
+    {
+        var articleId = await InsertArticleAsync();
+        var (bytes, scale, _) = Int8Quantizer.Quantize(RandomUnitVector(new Random(22), Dim));
+        await _repo.ReplaceChunksAsync(articleId, [(bytes, scale)], "test-model");
+        using (var conn = _factory.CreateConnection())
+        {
+            await conn.ExecuteAsync("UPDATE tbl_article SET protected = 1 WHERE id = @articleId", new { articleId });
+        }
+        _cache.Invalidate();
+
+        var snapshot = await _cache.GetOrRebuildAsync();
+
+        snapshot.ChunkedArticleIds.Should().NotContain(articleId);
+        snapshot.ChunkCount.Should().Be(0);
+    }
 }

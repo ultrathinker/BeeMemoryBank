@@ -35,6 +35,24 @@ public sealed class SyncContactStatusTests : IAsyncLifetime
         }
     }
 
+    private sealed class NoBackgroundSyncFactory : BmbWebApplicationFactory
+    {
+        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.ConfigureServices(services =>
+            {
+                for (var i = services.Count - 1; i >= 0; i--)
+                {
+                    var d = services[i];
+                    if (d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) &&
+                        (d.ImplementationType == typeof(SyncScheduler) || d.ImplementationFactory is Func<IServiceProvider, SyncScheduler>))
+                        services.RemoveAt(i);
+                }
+            });
+        }
+    }
+
     private readonly DoorToB _toB = new();
     private BmbWebApplicationFactory _a = null!;
     private BmbWebApplicationFactory _b = null!;
@@ -45,13 +63,13 @@ public sealed class SyncContactStatusTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _a = new BmbWebApplicationFactory();
+        _a = new NoBackgroundSyncFactory();
         _a.RouteOutboundHttpThrough(_toB);
         await _a.InitializeNodeAsync("NodeA", Password);
         _clientA = _a.CreateClient();
         (await _clientA.PostAsJsonAsync("/api/session/unlock", new { password = Password })).EnsureSuccessStatusCode();
 
-        _b = new BmbWebApplicationFactory();
+        _b = new NoBackgroundSyncFactory();
         await _b.JoinNodeAsync(_clientA, "NodeB", Password);
         _clientB = _b.CreateClient();
         (await _clientB.PostAsJsonAsync("/api/session/unlock", new { password = Password })).EnsureSuccessStatusCode();

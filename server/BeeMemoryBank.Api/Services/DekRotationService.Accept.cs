@@ -72,11 +72,12 @@ public partial class DekRotationService
     /// </summary>
     private async Task AcceptCommitHoldingLockAsync(string commitEventId, string masterPassword, int? initiatorUserId, IDisposable? heldKeyOperation = null)
     {
+        var rotation = NextRotation();
+        var completed = false;
         try
         {
             // The node-local key-operation lock (2.12): no rotation while an identity re-key runs here or an offline re-key holds its lock.
             string? refusal = null;
-            bool runPostCompaction = false;
             using (var keyOperation = heldKeyOperation ?? TryEnterKeyOperation(out refusal))
             {
                 if (keyOperation is null)
@@ -84,48 +85,25 @@ public partial class DekRotationService
                     _progress.Update(DekRotationFlowStep.Failed, err: refusal, msg: refusal);
                     throw new ConflictException(refusal!);
                 }
-                await HeavyOperationLock.Instance.WaitAsync();
+                _maintenance.Enter("DEK rotation in progress\u2026");
                 try
                 {
-                    _maintenance.Enter("DEK rotation in progress\u2026");
-                    try
-                    {
-                        // False: the DEK is swapped but the new metadata key is not published yet (spec 4.4). The rotation is not
-                        // complete then: no Completed, no completion record, no compaction until the publication holds.
-                        runPostCompaction = await AcceptCommitCoreAsync(commitEventId, masterPassword, initiatorUserId);
-                    }
-                    finally
-                    {
-                        _maintenance.Exit();
-                    }
+                    // False: the DEK is swapped but the new metadata key is not published yet (spec 4.4). The rotation is not
+                    // complete then: no Completed, no completion record, no compaction until the publication holds.
+                    completed = await AcceptCommitCoreAsync(commitEventId, masterPassword, initiatorUserId);
                 }
                 finally
                 {
-                    HeavyOperationLock.Instance.Release();
+                    _maintenance.Exit();
                 }
 
-                if (runPostCompaction)
-                    PublishCompleted();
-
-                // SemaphoreSlim is non-reentrant; otherwise compaction silently no-ops and we lose
-                // the post-rotation log compaction. Rotation tx already committed; DB is consistent
-                // for normal use even though we are now out of maintenance mode.
-                if (runPostCompaction)
-                {
-                    try
-                    {
-                        using var compactionScope = _scopeFactory.CreateScope();
-                        var compactionService = compactionScope.ServiceProvider.GetRequiredService<CompactionService>();
-                        await compactionService.ExecuteAsync(reason: "dek-rotation");
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "DEK rotation: post-rotation compaction failed (non-fatal)");
-                    }
-                }
+                // The log compaction takes the heavy-operation lock itself, which the rewrap has given back. The rotation
+                // transaction committed; the database is consistent for normal use although maintenance mode is off.
+                if (completed)
+                    await RunPostRotationCompactionAsync();
             }
 
-            if (runPostCompaction)
+            if (completed)
             {
                 _ = Task.Run(async () =>
                 {
@@ -146,6 +124,10 @@ public partial class DekRotationService
         {
             _executeLock.Release();
         }
+
+        // Only now: whoever acts on "Completed" finds the node usable and the rotation's locks free.
+        if (completed)
+            PublishCompleted(rotation);
     }
 
     private int _publishSubscribed;
@@ -227,9 +209,10 @@ public partial class DekRotationService
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }
 
-        var compact = false;
+        var finished = false;
         if (!await _executeLock.WaitAsync(TimeSpan.FromSeconds(30)))
             return; // an accept is running; it finishes inline or leaves the record for the next try
+        long rotation = 0;
         try
         {
             if (DekRotationCompletionRecord.Read(_connFactory) is not { } record) return;
@@ -249,9 +232,15 @@ public partial class DekRotationService
                 }
             }
 
+            // Numbered only now that there is something to finish: a finisher that comes second and finds nothing leaves the first one's
+            // "Completed" to be reported.
+            rotation = NextRotation();
+            // Said before the record goes: after a restart nothing else has set a step, and the page would read "Idle" for as long
+            // as the clean-up that follows takes.
+            _progress.Update(DekRotationFlowStep.Completing, 98, "The key is rotated; finishing and cleaning up the event log...",
+                eventId: record.CommitEventId);
             await CompleteRotationAsync(scope, record);
-            PublishCompleted();
-            compact = true;
+            finished = true;
         }
         catch (Exception ex)
         {
@@ -262,16 +251,22 @@ public partial class DekRotationService
             _executeLock.Release();
         }
 
-        if (compact) await RunPostRotationCompactionAsync();
+        if (!finished) return;
+        await RunPostRotationCompactionAsync();
+        PublishCompleted(rotation);
     }
+
+    /// <summary>Test seam only: runs inside the clean-up after a rotation, before its compaction (a long clean-up).</summary>
+    internal Func<Task>? BeforePostRotationCompactionForTests { get; set; }
 
     /// <summary>The compaction a rotation runs after it (its events were the last to describe the retired DEK). Failure is not fatal.</summary>
     private async Task RunPostRotationCompactionAsync()
     {
         try
         {
+            if (BeforePostRotationCompactionForTests is { } slow) await slow();
             using var compactionScope = _scopeFactory.CreateScope();
-            await compactionScope.ServiceProvider.GetRequiredService<CompactionService>().ExecuteAsync(reason: "dek-rotation");
+            await compactionScope.ServiceProvider.GetRequiredService<CompactionService>().ExecuteIfDueAsync("dek-rotation");
         }
         catch (Exception ex)
         {
@@ -342,6 +337,7 @@ public partial class DekRotationService
 
     private async Task<bool> AcceptCommitCoreAsync(string commitEventId, string masterPassword, int? initiatorUserId)
     {
+        using var heavy = await HoldHeavyAsync();
         using var scope = _scopeFactory.CreateScope();
         var stateRepo = scope.ServiceProvider.GetRequiredService<IDekRotationStateRepository>();
         var nodeRepo = scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>();
@@ -355,7 +351,7 @@ public partial class DekRotationService
         SyncEvent commitEvent;
         {
             var eventLogRepo = scope.ServiceProvider.GetRequiredService<IEventLogRepository>();
-            var rawEvent = await eventLogRepo.GetByIdAsync(commitEventId);
+            var rawEvent = Guid.TryParse(commitEventId, out var commitId) ? await eventLogRepo.GetByIdAsync(commitId) : null;
 
             if (rawEvent == null)
                 throw new InvalidOperationException($"Commit event {commitEventId} not found.");
@@ -386,6 +382,15 @@ public partial class DekRotationService
             var refusal = $"DEK rotation {commitEventId} is already {existingState.State.ToString().ToLowerInvariant()}; it cannot be accepted again.";
             _progress.Update(DekRotationFlowStep.Failed, err: refusal, msg: refusal);
             throw new ConflictException(refusal);
+        }
+
+        // A commit left behind by a later rotation: opening its envelope would move the vault back to a key it has left.
+        if (payload.NewDekEpoch < identity.DekEpoch)
+        {
+            const string superseded = "This rotation was overtaken by a later key change; it cannot be accepted any more.";
+            _progress.Update(DekRotationFlowStep.Failed, err: superseded, msg: superseded);
+            await stateRepo.UpdateStateAsync(commitEventId, DekRotationState.Cancelled, superseded);
+            throw new ConflictException(superseded);
         }
 
         // Two rotations must not overlap on the metadata key: the marker of the first names the one key whose publication is
@@ -491,7 +496,9 @@ public partial class DekRotationService
         catch (Exception ex)
         {
             _progress.Update(DekRotationFlowStep.Failed, err: ex.Message, msg: "DEK rotation failed: " + ex.Message);
-            await stateRepo.UpdateStateAsync(commitEventId, DekRotationState.Failed, ex.Message);
+            // A temporary failure leaves the commit pending, to be accepted again.
+            if (!RotationFailures.IsTemporary(ex))
+                await stateRepo.UpdateStateAsync(commitEventId, DekRotationState.Failed, ex.Message);
             _logger.LogError(ex, "DEK rotation pre-validation failed for commit event {CommitEventId}", commitEventId);
             // Clear partial key material on the pre-validation failure path. The destructive-
             // section finally (line ~700) only runs if we actually entered destructive code —
@@ -589,10 +596,10 @@ public partial class DekRotationService
             }
             return true;
         }
-        catch (DekRotationPreconditionException ex) when (!rewrapped)
+        catch (Exception ex) when (!rewrapped && (ex is DekRotationPreconditionException || RotationFailures.IsTemporary(ex)))
         {
             // The mandatory pre-rewrap hooks refused (they passed at propose, but e.g. chat.db is
-            // briefly locked now). Nothing was changed — the rewrap transaction never opened and
+            // briefly locked now), a write lock was held too long, or the disk is full. Nothing was changed — the rewrap transaction never opened and
             // the session is still on the old DEK. The COMMIT, however, is already public and
             // peers may have applied it, so this must NOT become Failed: the row stays Committing
             // and the same commit is accepted again (master password required) once the cause is
@@ -603,10 +610,12 @@ public partial class DekRotationService
             _logger.LogError(ex, "DEK rotation accept deferred for commit event {CommitEventId}; it stays pending for a retried accept", commitEventId);
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!rewrapped)
         {
             _progress.Update(DekRotationFlowStep.Failed, err: ex.Message, msg: "DEK rotation failed.");
-            await stateRepo.UpdateStateAsync(commitEventId, DekRotationState.Failed, ex.Message);
+            // A failure after the transaction committed (the row says so) is not a failed rotation.
+            if ((await stateRepo.GetAsync(commitEventId))?.State != DekRotationState.Applied)
+                await stateRepo.UpdateStateAsync(commitEventId, DekRotationState.Failed, ex.Message);
             // On failure we do NOT swap DEK, so the old DEK remains active.
             // We DO exit maintenance mode so the node is usable (with old DEK).
             // Re-try requires a new Propose+Accept cycle.

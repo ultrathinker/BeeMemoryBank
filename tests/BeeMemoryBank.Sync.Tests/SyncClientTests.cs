@@ -895,7 +895,7 @@ public class SyncClientTests : IAsyncLifetime
             CreatedAt = DateTime.UtcNow
         };
         await _node.EventLogRepo.AppendAsync(evt);
-        return (await _node.EventLogRepo.GetByIdAsync(evt.EventId.ToString()))!;
+        return (await _node.EventLogRepo.GetByIdAsync(evt.EventId))!;
     }
 
     private static HttpResponseMessage JsonResponse(string json) => new(System.Net.HttpStatusCode.OK)

@@ -5,6 +5,7 @@ using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Storage.Boot;
 using BeeMemoryBank.Storage.Sealed;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Vault.Upgrade;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Sync.Metadata;
 using Dapper;
@@ -140,7 +141,12 @@ public sealed class SealMigrationService
 
         var needed = (long)(3.5 * (SizeWithWal(VaultPath) + SizeWithWal(ChatPath)));
         if ((_host.FreeBytes(_dataPath) ?? FreeBytes()) is { } free && free < needed)
-            Block(SealBlockers.FreeSpace, $"Not enough free space on this disk: encrypting needs about {needed / (1024 * 1024)} MB.");
+        {
+            var kept = PreUpdateCopy.SizeOfCopies(_dataPath);
+            Block(SealBlockers.FreeSpace, $"Not enough free space on this disk: encrypting needs about {needed / (1024 * 1024)} MB."
+                + (kept == 0 ? "" : $" The copies of the database taken before updates (folder {PreUpdateCopyLayout.Folder} of the data folder) take "
+                    + $"{Math.Max(1, kept / (1024 * 1024))} MB of it; encrypting erases them anyway, so removing that folder makes room."));
+        }
 
         var engine = EngineProblem();
         if (engine is not null) Block(SealBlockers.Engine, engine);
@@ -260,8 +266,7 @@ public sealed class SealMigrationService
         var token = _cancel.Token;
         var swapped = false;
         List<string> targets = [];
-        IDisposable? writeGate = null;
-        IDisposable? syncPause = null;
+        ExclusiveVaultHold? exclusive = null;
         var quiesce = new List<IDisposable>();   // the connection barrier of the live files, held from the copy to the swap
         var maintenanceEntered = false;
         var gateSealed = false;
@@ -273,11 +278,22 @@ public sealed class SealMigrationService
                 throw new SealMigrationException(preflight.Blockers[0].Code, preflight.Blockers[0].Message);
             Step("preflight");
 
-            // 1. Maintenance mode, the sync loop off, no event write in flight, the databases folded into their main files.
+            // 1. Maintenance mode, then the vault to itself (ExclusiveVault: heavy operations, the sync loop, local writes, event writes),
+            // the databases folded into their main files.
             _maintenance.Enter("Encrypting the database...");
             maintenanceEntered = true;
-            if (_scheduler is not null) syncPause = await _scheduler.PauseAsync(token);
-            writeGate = await EventWriteGate.Instance.QuiesceAsync(token);
+            using (var scope = _scopes.CreateScope())
+            {
+                try
+                {
+                    exclusive = await ExclusiveVault.EnterAsync(
+                        BeeMemoryBank.Vault.Metadata.VaultExclusion.Options(scope.ServiceProvider) with { Scheduler = _scheduler }, token);
+                }
+                catch (ExclusiveVaultBusyException)
+                {
+                    throw new SealMigrationException(SealFailures.Io, "This node is busy with other work. Try again in a minute; nothing has been changed.");
+                }
+            }
             await _host.PrepareVaultAsync(token);   // a vault older than the sentinel gets its sentinel now, so the checkpoint folds it into the main file
             Set(new SealProgress(SealProgress.Running, 8, "checkpoint"));
             await CheckpointLiveAsync(token);
@@ -315,13 +331,14 @@ public sealed class SealMigrationService
                 // 5. Page-encrypted copies of the live databases. The source is the plain file itself: nothing new is written in clear.
                 targets = [Target(VaultPath)];
                 Set(new SealProgress(SealProgress.Running, 25, "encrypt-vault"));
-                SealTo(VaultPath, Target(VaultPath), vaultKey);
+                var vaultRebuiltFts = new HashSet<string>(SealTo(VaultPath, Target(VaultPath), vaultKey), StringComparer.Ordinal);
+                HashSet<string>? chatRebuiltFts = null;
                 Step("vacuum-vault");
                 if (files.Contains(VaultStoreFiles.Chat))
                 {
                     targets.Add(Target(ChatPath));
                     Set(new SealProgress(SealProgress.Running, 40, "encrypt-chat"));
-                    SealTo(ChatPath, Target(ChatPath), chatKey);
+                    chatRebuiltFts = new HashSet<string>(SealTo(ChatPath, Target(ChatPath), chatKey), StringComparer.Ordinal);
                     Step("vacuum-chat");
                 }
                 token.ThrowIfCancellationRequested();
@@ -338,7 +355,8 @@ public sealed class SealMigrationService
                 // 7. Verification (10.5): everything the targets hold is compared with the live files before the journal says so.
                 Set(new SealProgress(SealProgress.Running, 65, "verify"));
                 await SealVerifier.VerifyAsync(new SealVerifyInput(VaultPath, Target(VaultPath), files.Contains(VaultStoreFiles.Chat) ? ChatPath : null,
-                    files.Contains(VaultStoreFiles.Chat) ? Target(ChatPath) : null, Target(BootPath), dbk, 1, candidateDeks), token);
+                    files.Contains(VaultStoreFiles.Chat) ? Target(ChatPath) : null, Target(BootPath), dbk, 1, candidateDeks,
+                    vaultRebuiltFts, chatRebuiltFts), token);
                 Step("verified-check");
             }
             catch (Exception ex) when (ex is not SealKill)
@@ -386,8 +404,7 @@ public sealed class SealMigrationService
                 Step("swapped");
 
                 // 10. The gate guards a sealed node now (closed: nothing has opened it yet).
-                writeGate.Dispose();
-                writeGate = null;
+                exclusive.ReleaseWrites();   // the open below runs the open steps, which write
                 _gate.SwitchToSealed();
                 gateSealed = true;
             }
@@ -443,8 +460,7 @@ public sealed class SealMigrationService
         finally
         {
             foreach (var q in quiesce) q.Dispose();
-            writeGate?.Dispose();
-            syncPause?.Dispose();
+            exclusive?.Dispose();
             if (maintenanceEntered && !(swapped && !gateSealed)) _maintenance.Exit();   // a swap that did not finish keeps the node out of service until the restart
             _cancel?.Dispose();
             _cancel = null;
@@ -542,14 +558,19 @@ public sealed class SealMigrationService
         }
     }
 
-    /// <summary>Spec 10.4 step 5: <c>VACUUM INTO</c> a copy under the page key, from a plain connection of the live file.</summary>
-    private static void SealTo(string source, string target, byte[] pageKey)
+    /// <summary>Spec 10.4 step 5: <c>VACUUM INTO</c> a copy under the page key, from a plain connection of the live file.
+    /// Returns the names of any FTS5 indexes rebuilt on the copy.</summary>
+    internal static IReadOnlyList<string> SealTo(string source, string target, byte[] pageKey)
     {
         SecureFileWipe.TryWipe(target);   // a target of an earlier attempt
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = source, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
         connection.Open();
         connection.Execute("PRAGMA busy_timeout = 30000");
         connection.Execute("VACUUM INTO " + SqlCipherScheme.VacuumIntoTarget(target, pageKey));
+        // tbl_article and tbl_folder use TEXT PRIMARY KEY, so VACUUM INTO may renumber
+        // implicit rowids that external-content FTS5 tables join against.
+        using var targetConn = SealedSqlite.OpenKeyed(target, pageKey, readOnly: false);
+        return Fts5IndexVerifier.VerifyAndRebuild(targetConn);
     }
 
     private static void Flush(string path)

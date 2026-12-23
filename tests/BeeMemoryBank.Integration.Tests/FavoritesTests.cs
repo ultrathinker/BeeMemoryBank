@@ -302,8 +302,7 @@ public class FavoritesTests : IAsyncLifetime
 
         // Move the user's allow-list off /Open and onto another folder. The favorite row stays in
         // tbl_favorite, but the list must stop leaking the title of an article they can no longer
-        // open. (Simply deleting the entry would not test this: with no entries left the user has
-        // no allow-list at all, which means full access, not none.)
+        // open.
         using (var scope = _factory.Services.CreateScope())
         {
             var folderRepo = scope.ServiceProvider.GetRequiredService<IFolderRepository>();

@@ -81,6 +81,25 @@ public class OsAutoUnlockServiceTests : TestFixture
         freshSession.GetMasterDek().Should().Equal(originalDek);
     }
 
+    /// <summary>A door sealed while the key is being replaced would lead to the key that is leaving.</summary>
+    [Fact]
+    public async Task Enable_IsRefused_WhileAKeyOperationRuns()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await Session.UnlockAsync("correctPassword");
+        var svc = new OsAutoUnlockService(_keySlotRepo, Session, _tempDataDir, vault: Factory);
+
+        using (KeyOperationLock.TryEnter(Factory.DatabaseId, "a key rotation"))
+        {
+            var act = async () => await svc.EnableAsync();
+            (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*a key rotation*");
+        }
+        (await _keySlotRepo.GetAllAsync()).Should().NotContain(s => s.SlotType == "os_auto_unlock");
+
+        await svc.EnableAsync();
+        (await _keySlotRepo.GetAllAsync()).Should().Contain(s => s.SlotType == "os_auto_unlock");
+    }
+
     [Fact]
     public async Task Enable_DoesNotWriteRawSecretAsPlaintextToDisk()
     {

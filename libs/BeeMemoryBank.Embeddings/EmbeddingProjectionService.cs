@@ -82,9 +82,9 @@ public class EmbeddingProjectionService(
 
         if (regenerating)
         {
-            // Re-flag everything for re-embedding. Chunk rows are replaced wholesale by
-            // ProjectArticleAsync as each article is reprocessed, so they need no separate purge.
-            await articleRepo.MarkAllEmbeddingsPendingUnscopedAsync();
+            // Every vector was computed in the discarded matrix's space. The new matrix makes them all behind by itself
+            // (tbl_search_state names the matrix); the cache is dropped so that no search scores against them meanwhile.
+            articleRepo.InvalidateVectorCache();
         }
     }
 
@@ -123,9 +123,8 @@ public class EmbeddingProjectionService(
         if (!session.IsUnlocked)
             throw new SessionLockedException("Session is locked.");
 
-        // Never embed a protected article's body — it's an opaque passphrase-encrypted blob. Clear
-        // the pending flag with an empty projection so the background processor stops retrying it;
-        // it simply won't appear in semantic search (by design).
+        // Never embed a protected article's body — it's an opaque passphrase-encrypted blob. Store an empty
+        // projection and no chunks; it simply won't appear in semantic search (by design).
         if (Crypto.ProtectedContentCodec.IsProtected(plaintext))
         {
             await articleRepo.UpdateEmbeddingUnscopedAsync(article.Id, [], ModelVersion);

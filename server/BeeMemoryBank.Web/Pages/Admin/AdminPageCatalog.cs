@@ -51,6 +51,9 @@ public static class AdminRoutes
     public const string Offboarding = "/Admin/Offboarding";
     public static string OffboardingOf(Guid processId) => Offboarding + "?id=" + processId.ToString("D");
 
+    /// <summary>What to look through on this server during a removal, and its identity fingerprint.</summary>
+    public const string ServerCheck = "/Admin/ServerCheck";
+
     public const string Agents = "/Admin/Agents";
     public const string AiChat = "/Admin/AiChat";
     public const string Dream = "/Admin/Dream";
@@ -124,6 +127,8 @@ public static class AdminPageCatalog
             "The key this node signs with, and how to give it a new one."),
         new(AdminRoutes.Offboarding, Security, "person-x", "People being removed",
             "Superadmins whose rights are being taken away, step by step."),
+        new(AdminRoutes.ServerCheck, Security, "clipboard-check", "Server check",
+            "What a departing superadmin could have left on this server, and its fingerprint.", Listed: false),
 
         new(AdminRoutes.Agents, SearchAndAi, "robot", "Agents",
             "Keys for AI assistants: see them and switch them off."),
@@ -137,7 +142,7 @@ public static class AdminPageCatalog
             "Check and rebuild the tag graph."),
 
         new(AdminRoutes.SoftwareUpdates, SoftwareAndAppearance, "arrow-up-circle", "Software Updates",
-            "Your version, and updates."),
+            "Your version, and the copy of the database made before an update."),
         new(AdminRoutes.Branding, SoftwareAndAppearance, "type", "Branding",
             "The name shown at the top of the page."),
 

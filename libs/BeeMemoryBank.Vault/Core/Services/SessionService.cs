@@ -48,6 +48,7 @@ public class SessionService(
     // auto-retry, mobile + web simultaneously) both reach the lazy-rewrap branch and both
     // call UpdateSlotKeyAsync — wasted Argon2 work + last-writer-wins UPDATE on tbl_key_slot.
     private readonly SemaphoreSlim _unlockSemaphore = new(1, 1);
+    private int _locking;   // under _lock: locks under way
 
     // Serializes recovery-key attempts among themselves (one at a time keeps the Argon2id memory they take
     // bounded) but NOT against unlock: that endpoint is anonymous, and a flood of guesses at it must queue
@@ -108,15 +109,25 @@ public class SessionService(
     public async Task<bool> UnlockAsync(string password)
     {
         await _unlockSemaphore.WaitAsync();
+        _unlocking = true;
         try
         {
             return (await UnlockCoreAsync(password)).Unlocked;
         }
         finally
         {
+            _unlocking = false;
             _unlockSemaphore.Release();
         }
     }
+
+    private volatile bool _unlocking;
+
+    /// <summary>
+    /// True while a sign-in or an unlock is opening the closed database, which takes long after an update (the copy, the migrations). Not
+    /// for the short opening another action makes for itself.
+    /// </summary>
+    public bool IsBeingOpenedByAnUnlock => _unlocking && gate is { State: VaultState.Opening };
 
     /// <summary>
     /// Unlocks the vault for <c>/api/session/login</c> and reports which <c>tbl_key_slot.slot_id</c>
@@ -126,12 +137,14 @@ public class SessionService(
     public async Task<(bool Unlocked, int? OpenedSlotId)> OpenSessionForLoginAsync(string password)
     {
         await _unlockSemaphore.WaitAsync();
+        _unlocking = true;
         try
         {
             return await UnlockCoreAsync(password);
         }
         finally
         {
+            _unlocking = false;
             _unlockSemaphore.Release();
         }
     }
@@ -207,21 +220,39 @@ public class SessionService(
     private async Task<(bool Unlocked, int? OpenedSlotId)> UnlockCoreAsync(string password)
     {
         LastMigrationResult = null;
+        long locksBefore;
+        lock (_lock) locksBefore = _locks;
+
+        // Somebody else has the database open for a moment (a password reset with a recovery key, a node reset): said before the password is
+        // looked at. The check at the install covers one that opens, or gives its open back, while the key is being derived.
+        if (gate is { IsSealed: true, State: VaultState.Opening }) throw new VaultBusyException(BusyWithAnotherAction);
 
         var derived = await TryDeriveCoreAsync(password, recoveryOnly: false, leaveOpen: true);
         if (derived == null) return (false, null);
+        if (AfterDeriveForTests is { } pause) await pause();
         var dek = derived.Dek;
         var kek = derived.TakeKek();
         var openedSlotId = derived.Slot.SlotId;
         Task? completing;
+        var installed = false;
+        var busy = false;
+        byte[]? current = null;
         // The KEK is zeroed on every path from here on: also when the bookkeeping of a sealed open below throws.
         try
         {
             lock (_lock)
             {
-                if (_masterDek != null) Array.Clear(_masterDek);
-                _masterDek = dek;
-                LoadPersistedRetiredDeksLocked();
+                var held = TryInstallKeyLocked(dek, derived.OpenedByGate, locksBefore);
+                installed = ReferenceEquals(held, dek);
+                current = (byte[]?)held?.Clone();   // this key, or the one a rotation installed since this password's door was read
+                busy = held is null && _locking == 0 && _locks == locksBefore;   // refused although no lock came: the database's doing
+            }
+            // Locked while this unlock ran (longer than a lock waits for one), or being locked now: the lock has the last word.
+            if (current is null)
+            {
+                if (derived.OpenedByGate) await gate!.CloseAsync("locked");
+                if (busy) throw new VaultBusyException(BusyWithAnotherAction);
+                return (false, null);
             }
 
             // A sealed database the door just opened: the state moves to Importing at once (requests are served), the inbox import runs in the
@@ -232,7 +263,7 @@ public class SessionService(
 
             // A copy of the DEK for the upgrade: the session's own buffer is zeroed by a Lock() that may run meanwhile, and a door must never be
             // sealed to whatever is left in it.
-            var upgradeDek = (byte[])dek.Clone();
+            var upgradeDek = current;
             try
             {
                 if (scopeFactory != null)
@@ -252,6 +283,8 @@ public class SessionService(
         finally
         {
             if (kek != null) CryptographicOperations.ZeroMemory(kek);
+            if (!installed) CryptographicOperations.ZeroMemory(dek);
+            if (current is not null) CryptographicOperations.ZeroMemory(current);
         }
         await HealMissingSentinelAsync();
         TriggerPostUnlockCatchUp(completing);
@@ -819,6 +852,8 @@ public class SessionService(
         {
             if (IsUnlocked) return true;
 
+            long locksBefore;
+            lock (_lock) locksBefore = _locks;
             var openedByGate = false;
             if (gate is { IsSealed: true } && !gate.IsUsable)
             {
@@ -848,14 +883,17 @@ public class SessionService(
             }
 
             var own = (byte[])masterDek.Clone();
-            lock (_lock)
+            byte[]? held;
+            lock (_lock) held = TryInstallKeyLocked(own, openedByGate, locksBefore);
+            if (held is null)
             {
-                if (_masterDek != null) Array.Clear(_masterDek);
-                _masterDek = own;
-                LoadPersistedRetiredDeksLocked();
+                CryptographicOperations.ZeroMemory(own);
+                if (openedByGate) await gate!.CloseAsync("locked");
+                return false;
             }
             if (openedByGate)
                 await RecordSealedUnlockAsync(new Derived(own, door, true, new MasterKeyStore(), null));
+            if (!ReferenceEquals(held, own)) CryptographicOperations.ZeroMemory(own);   // a newer key stayed
             var completing = openedByGate ? CompleteOpen() : null;
             TriggerPostUnlockCatchUp(completing);
             return true;
@@ -917,11 +955,41 @@ public class SessionService(
     {
         lock (_lock)
         {
-            if (_masterDek != null) Array.Clear(_masterDek);
-            _masterDek = masterDek;
-            LoadPersistedRetiredDeksLocked();
+            // This key came without opening anything, so a database that is still "opening" is somebody else's.
+            if (!ReferenceEquals(TryInstallKeyLocked(masterDek, openedByGate: false), masterDek))
+            {
+                if (!ReferenceEquals(masterDek, _masterDek)) CryptographicOperations.ZeroMemory(masterDek);
+                return;
+            }
         }
         TriggerPostUnlockCatchUp();
+    }
+
+    private const string BusyWithAnotherAction = "This node is busy with another operation. Try again in a moment.";
+
+    /// <summary>
+    /// The one check of whether an unlock may put its key into the session, and the one place it does. Returns the key the session holds after the
+    /// call: <paramref name="dek"/> itself, which the session then owns, or a newer one that stays (an unlock that read its door before a rotation
+    /// committed must not put the old key back). Null, with nothing changed, when no key may enter now: while a lock is under way, after a lock that
+    /// came since the caller began (<paramref name="locksSeen"/>), and over a sealed database that is closed, closing, or being opened by somebody
+    /// else - "opening" is good enough only when this unlock opened it (<paramref name="openedByGate"/>). Otherwise the key would stay in memory
+    /// behind a closed database, with the session saying it is unlocked. Call under <c>_lock</c>.
+    /// </summary>
+    private byte[]? TryInstallKeyLocked(byte[] dek, bool openedByGate, long? locksSeen = null)
+    {
+        if (_locking > 0 || (locksSeen is { } seen && seen != _locks)) return null;
+        if (gate is { IsSealed: true, State: var state }   // read once: the gate moves on its own
+            && (state is VaultState.Closed or VaultState.Closing || (state == VaultState.Opening && !openedByGate)))
+            return null;
+        if (_masterDek != null)
+        {
+            if (ReferenceEquals(_masterDek, dek)) return _masterDek;
+            if (_retiredDeks.Concat(_persistedRetiredDeks).Any(old => old.AsSpan().SequenceEqual(dek))) return _masterDek;
+            Array.Clear(_masterDek);
+        }
+        _masterDek = dek;
+        LoadPersistedRetiredDeksLocked();
+        return _masterDek;
     }
 
     /// <summary>
@@ -982,7 +1050,11 @@ public class SessionService(
                 try
                 {
                     var dekApplier = s.ServiceProvider.GetService<IDekRotationApplier>();
-                    if (dekApplier != null) await dekApplier.RetryPendingAutoAcceptsAsync();
+                    if (dekApplier != null)
+                    {
+                        await dekApplier.RetryPendingAutoAcceptsAsync();
+                        await dekApplier.RetryFailedAutoAcceptsAsync();
+                    }
                 }
                 catch { /* logged inside the applier */ }
                 // A DEK rotation this node started and could not finish publishing the new metadata key for (a crash, a failed
@@ -1072,6 +1144,22 @@ public class SessionService(
             catch { /* best effort; retried at the next unlock */ }
         }));
 
+        // A password-protected article keeps no readable earlier text (see ProtectedHistoryCleanup). Needs the DEK.
+        TrackPostUnlockCatchUp(Task.Run(async () =>
+        {
+            await AfterOpenAsync();
+            try
+            {
+                using var s = capturedScopeFactory.CreateScope();
+                var history = s.ServiceProvider.GetService<BeeMemoryBank.Core.Interfaces.IConflictVersionRepository>();
+                if (history != null) await ProtectedHistoryCleanup.RunAsync(history, this);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning("Cleaning the history of protected articles failed ({Type}); it is tried again at the next unlock.", ex.GetType().Name);
+            }
+        }));
+
         // Same pattern for stuck network-restore events. EventApplier auto-accepts
         // restore via fire-and-forget Task.Run — if that Task throws (network blip
         // mid-download, locked session at apply time, process crash before startup
@@ -1140,7 +1228,10 @@ public class SessionService(
         }));
     }
 
-    public void SwapMasterDek(byte[] newMasterDek)
+    /// <summary>Replaces the session's key with the one a rotation committed, and takes ownership of the buffer.</summary>
+    /// <returns>False, with the buffer wiped, when the session is locked or being locked: a rotation that commits behind a lock does not
+    /// open it again (the next unlock finds the new key).</returns>
+    public bool SwapMasterDek(byte[] newMasterDek)
     {
         // DEK rotation race: the outgoing DEK goes to a small retired cache (capped, evicted
         // FIFO), not a timed "drain then Array.Clear" — a timed drain is racy under load (slow
@@ -1152,6 +1243,11 @@ public class SessionService(
         byte[]? oldDek;
         lock (_lock)
         {
+            if (_masterDek is null || _locking > 0)
+            {
+                CryptographicOperations.ZeroMemory(newMasterDek);
+                return false;
+            }
             oldDek = _masterDek;
             _masterDek = newMasterDek;
             _pendingClearDek = null; // legacy field — we don't use a single drained slot anymore.
@@ -1167,6 +1263,7 @@ public class SessionService(
                 }
             }
         }
+        return true;
     }
 
     /// <summary>
@@ -1227,6 +1324,40 @@ public class SessionService(
     /// </summary>
     public void Lock()
     {
+        // An unlock in progress finishes first, so that it cannot install its key behind this lock. Bounded: a lock is never refused.
+        var entered = _unlockSemaphore.Wait(LockWaitsForUnlock);
+        lock (_lock)
+        {
+            _locking++;
+            _locks++;
+        }
+        try
+        {
+            ClearKeys();
+            // Outside the lock: subscriber code (see Locked's doc comment) shouldn't run while we're
+            // holding our own internal lock — it has no reason to touch _masterDek et al., and
+            // invoking arbitrary handlers from inside a lock risks reentrancy/deadlock for no benefit.
+            Locked?.Invoke();
+            CloseSealedDatabase();
+        }
+        finally
+        {
+            lock (_lock) _locking--;
+            if (entered) _unlockSemaphore.Release();
+        }
+    }
+
+    /// <summary>How long a lock waits for an unlock in progress before it goes on anyway (a test shortens it).</summary>
+    internal TimeSpan LockWaitsForUnlock { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How many locks there have been: an unlock that a lock did not wait for sees that one came, and installs nothing.</summary>
+    private long _locks;
+
+    /// <summary>Test seam only: runs in an unlock by password between deriving the key and installing it.</summary>
+    internal Func<Task>? AfterDeriveForTests { get; set; }
+
+    private void ClearKeys()
+    {
         lock (_lock)
         {
             if (_masterDek != null)
@@ -1248,11 +1379,6 @@ public class SessionService(
                 _pendingClearDek = null;
             }
         }
-        // Outside the lock: subscriber code (see Locked's doc comment) shouldn't run while we're
-        // holding our own internal lock — it has no reason to touch _masterDek et al., and
-        // invoking arbitrary handlers from inside a lock risks reentrancy/deadlock for no benefit.
-        Locked?.Invoke();
-        CloseSealedDatabase();
     }
 
     /// <summary>

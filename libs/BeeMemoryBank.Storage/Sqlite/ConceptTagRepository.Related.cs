@@ -14,21 +14,32 @@ public partial class ConceptTagRepository
     {
         limit = RelatedArticle.ClampLimit(limit);
 
-        // Vectors first, with no connection held open: the first call after a change rebuilds the snapshot.
-        // Without the meaning part (the vault is locked) the snapshot is not touched, not even to build it.
-        var neighbours = includeMeaning
+        // A protected article has no searchable meaning vector; check the row so a stale vector in a
+        // warm cache is never compared before the background worker clears it.
+        using var conn = OpenConnection();
+        var subjectProtected = includeMeaning
+            ? await conn.ExecuteScalarAsync<int?>(
+                "SELECT protected FROM tbl_article WHERE id = @articleId AND status = 'A'",
+                new { articleId })
+            : null;
+        var useMeaning = includeMeaning && subjectProtected == 0;
+
+        // Without the meaning part (locked vault, or protected/inactive subject) the snapshot is not
+        // touched, not even to build it.
+        var neighbours = useMeaning
             ? VectorCache.GetOrRebuild()
                 .GetNeighbours(articleId, RelatedArticleRanker.NeighbourPool, RelatedArticleRanker.NeighbourMinZ)
             : [];
 
-        using var conn = OpenConnection();
-        var byId = (await LoadTagCandidatesAsync(conn, articleId)).ToDictionary(c => c.Id);
+        var (tagCandidates, protectedTagIds) = await LoadTagCandidatesWithProtectionAsync(conn, articleId);
+        var byId = tagCandidates.ToDictionary(c => c.Id);
 
         if (neighbours.Count > 0)
         {
             // Neighbours that share no rare tag are not loaded yet: read their title and folder, then apply the
-            // caller's folder filter, so a note they may not see never fills a slot of the list or shows its
-            // title. The pool is wider than the list for exactly that reason.
+            // caller's folder filter and exclude protected articles, so neither a note they may not see nor a
+            // just-protected article fills a slot of the list or shows a stale semantic link. The pool is wider
+            // than the list for exactly that reason.
             var unknown = neighbours.Where(n => !byId.ContainsKey(n.Id)).Select(n => n.Id).ToList();
             var visible = await LoadVisibleArticlesAsync(conn, unknown);
 
@@ -36,6 +47,7 @@ public partial class ConceptTagRepository
             foreach (var (id, similarity, z) in neighbours)
             {
                 if (kept >= RelatedArticleRanker.NeighbourKeep) break;
+                if (protectedTagIds.Contains(id)) continue;
                 if (byId.TryGetValue(id, out var known))
                     byId[id] = known with { Similarity = similarity, Z = z };
                 else if (visible.TryGetValue(id, out var row))
@@ -52,7 +64,7 @@ public partial class ConceptTagRepository
     public async Task<(int Count, int SharedTagTotal)> GetRelatedTagSummaryAsync(Guid articleId)
     {
         using var conn = OpenConnection();
-        var candidates = await LoadTagCandidatesAsync(conn, articleId);
+        var (candidates, _) = await LoadTagCandidatesWithProtectionAsync(conn, articleId);
         return (candidates.Count, candidates.Sum(c => c.Tags.Count));
     }
 
@@ -60,7 +72,7 @@ public partial class ConceptTagRepository
     /// The active articles the caller may see that share at least one rare tag with <paramref name="articleId"/>,
     /// each with the rare tags it shares and their weights. Commonplace tags are not read at all.
     /// </summary>
-    private async Task<List<RelatedCandidate>> LoadTagCandidatesAsync(IDbConnection conn, Guid articleId)
+    private async Task<(List<RelatedCandidate> Candidates, HashSet<Guid> ProtectedIds)> LoadTagCandidatesWithProtectionAsync(IDbConnection conn, Guid articleId)
     {
         var activeArticles = await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM tbl_article WHERE status = 'A'");
 
@@ -82,11 +94,12 @@ public partial class ConceptTagRepository
             var weight = RelatedArticleRanker.TagWeight(activeArticles, t.Df);
             if (weight > 0) weights[t.TagId] = (t.Name, weight);
         }
-        if (weights.Count == 0) return [];
+        if (weights.Count == 0) return ([], []);
 
         // At most (tags x commonplace limit) rows: every tag read here is rare by construction.
         var rows = await conn.QueryAsync<RelatedTagHitRow>(
-            @"SELECT act.concept_tag_id AS TagId, a.id AS ArticleId, a.title AS Title, COALESCE(f.path, '/') AS TreePath
+            @"SELECT act.concept_tag_id AS TagId, a.id AS ArticleId, a.title AS Title, COALESCE(f.path, '/') AS TreePath,
+                     a.protected AS Protected
               FROM tbl_article_concept_tag act
               JOIN tbl_article a ON a.id = act.article_id AND a.status = 'A'
               LEFT JOIN tbl_folder f ON f.id = a.folder_id
@@ -94,19 +107,23 @@ public partial class ConceptTagRepository
             new { tagIds = weights.Keys.ToList(), articleId });
 
         var scope = _holder.Scope;
-        return rows
+        var protectedIds = new HashSet<Guid>();
+        var candidates = rows
             .Where(r => scope.IsSuperadmin || !scope.IsAccessDenied(r.TreePath))
             .GroupBy(r => r.ArticleId)
             .Select(g =>
             {
                 var first = g.First();
-                var shared = g.Select(r => r.TagId).Distinct().Select(id => weights[id]).ToList();
-                return new RelatedCandidate(Guid.Parse(g.Key), first.Title, first.TreePath, shared, null, 0f);
+                var id = Guid.Parse(g.Key);
+                if (first.Protected != 0) protectedIds.Add(id);
+                var shared = g.Select(r => r.TagId).Distinct().Select(tid => weights[tid]).ToList();
+                return new RelatedCandidate(id, first.Title, first.TreePath, shared, null, 0f);
             })
             .ToList();
+        return (candidates, protectedIds);
     }
 
-    /// <summary>Title and folder path of the given active articles, minus those the caller may not see.</summary>
+    /// <summary>Title and folder path of the given active, unprotected articles, minus those the caller may not see.</summary>
     private async Task<Dictionary<Guid, (string Title, string TreePath)>> LoadVisibleArticlesAsync(IDbConnection conn, List<Guid> ids)
     {
         var result = new Dictionary<Guid, (string Title, string TreePath)>();
@@ -117,7 +134,7 @@ public partial class ConceptTagRepository
             @"SELECT a.id AS Id, a.title AS Title, COALESCE(f.path, '/') AS TreePath
               FROM tbl_article a
               LEFT JOIN tbl_folder f ON f.id = a.folder_id
-              WHERE a.id IN @ids AND a.status = 'A'",
+              WHERE a.id IN @ids AND a.status = 'A' AND a.protected = 0",
             new { ids });
 
         var scope = _holder.Scope;
@@ -140,5 +157,6 @@ public partial class ConceptTagRepository
         public string ArticleId { get; set; } = "";
         public string Title { get; set; } = "";
         public string TreePath { get; set; } = "";
+        public int Protected { get; set; }
     }
 }

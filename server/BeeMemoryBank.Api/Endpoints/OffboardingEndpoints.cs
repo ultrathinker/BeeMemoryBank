@@ -20,6 +20,10 @@ public static class OffboardingEndpoints
 
         group.MapGet("/", async (OffboardingService service, CancellationToken ct) => Results.Ok(await service.ListAsync(ct)));
 
+        // What an administrator looks through on a shared server before telling the accounts node it is clean.
+        group.MapGet("/server-check", async (OffboardingService service, CancellationToken ct) =>
+            await service.ServerCheckAsync(ct) is { } report ? Results.Ok(report) : Results.NotFound(new ErrorResponse("This node is not set up.")));
+
         group.MapGet("/{id:guid}", async (Guid id, OffboardingService service, CancellationToken ct) =>
             await service.GetAsync(id, ct) is { } view ? Results.Ok(view) : Results.NotFound(new ErrorResponse("There is no such removal.")));
 
@@ -32,7 +36,7 @@ public static class OffboardingEndpoints
                     new OffboardingStartRequest(req.UserId, req.Target?.Trim().ToLowerInvariant() ?? "", req.Role, rules, req.AllowOpenRole, req.Password ?? ""),
                     actor, ctx.RequestAborted);
                 return Results.Accepted($"/api/offboarding/{id:D}", await service.GetAsync(id));
-            }));
+            })).RequireNetworkStanding();
 
         group.MapPost("/{id:guid}/continue", async (Guid id, ContinueOffboardingRequest? req, OffboardingService service, IUserRepository users, HttpContext ctx) =>
             await RunAsync(async () =>
@@ -40,7 +44,7 @@ public static class OffboardingEndpoints
                 var actor = string.IsNullOrEmpty(req?.Password) ? 0 : await ActorAsync(ctx, users, req.ActingUser);
                 await service.ContinueAsync(id, req?.Password, actor, ctx.RequestAborted);
                 return await service.GetAsync(id) is { } view ? Results.Ok(view) : Results.NotFound(new ErrorResponse("There is no such removal."));
-            }));
+            })).RequireNetworkStanding();
 
         group.MapPost("/{id:guid}/review", async (Guid id, ResolveOffboardingReviewRequest req, OffboardingService service, IUserRepository users, HttpContext ctx) =>
             await RunAsync(async () =>
@@ -50,13 +54,23 @@ public static class OffboardingEndpoints
                     string.IsNullOrEmpty(d.Target) ? null : new OffboardingSuperadminTarget(d.Target.Trim().ToLowerInvariant(), d.Role, ToRules(d.FolderRules), d.AllowOpenRole))).ToList();
                 await service.ResolveReviewAsync(id, decisions, req.AcceptDefaults, actor, req.Password, ctx.RequestAborted);
                 return await service.GetAsync(id) is { } view ? Results.Ok(view) : Results.NotFound(new ErrorResponse("There is no such removal."));
-            }));
+            })).RequireNetworkStanding();
 
         group.MapPost("/{id:guid}/nodes/{nodeId:guid}/revoke", async (Guid id, Guid nodeId, OffboardingService service, IUserRepository users, HttpContext ctx) =>
             await RunAsync(async () =>
             {
                 var actor = await ActorAsync(ctx, users, null, allowMachineLocal: true);
                 await service.RevokeNodeAsync(id, nodeId, actor, ctx.RequestAborted);
+                return await service.GetAsync(id) is { } view ? Results.Ok(view) : Results.NotFound(new ErrorResponse("There is no such removal."));
+            })).RequireNetworkStanding();
+
+        // The administrator's check of one shared server (step 5 waits for every one): its identity fingerprint, read on that server.
+        group.MapPost("/{id:guid}/servers/{nodeId:guid}/clean", async (Guid id, Guid nodeId, ConfirmOffboardingServerRequest req, OffboardingService service,
+            IUserRepository users, HttpContext ctx) =>
+            await RunAsync(async () =>
+            {
+                var actor = await ActorAsync(ctx, users, req.ActingUser);
+                await service.ConfirmServerAsync(id, nodeId, req.Fingerprint ?? "", actor, ctx.RequestAborted);
                 return await service.GetAsync(id) is { } view ? Results.Ok(view) : Results.NotFound(new ErrorResponse("There is no such removal."));
             }));
 
@@ -66,7 +80,7 @@ public static class OffboardingEndpoints
                 var actor = await ActorAsync(ctx, users, req.ActingUser);
                 await service.TakeOverAsync(id, req.Password ?? "", actor, ctx.RequestAborted);
                 return await service.GetAsync(id) is { } view ? Results.Ok(view) : Results.NotFound(new ErrorResponse("There is no such removal."));
-            }));
+            })).RequireNetworkStanding();
     }
 
     /// <summary>Folder rules of a demotion from the request shape the Users page already sends.</summary>

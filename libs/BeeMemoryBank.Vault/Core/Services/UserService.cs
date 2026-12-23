@@ -2,6 +2,7 @@ using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Vault.Sealed;
 using BeeMemoryBank.Vault.SharedDoors;
 using Microsoft.Extensions.Logging;
@@ -27,7 +28,8 @@ public partial class UserService(
     ISharedDoorsStateRepository? sharedDoorsStateRepo = null,
     ISuperadminDoorsNotifier? doorsNotifier = null,
     Microsoft.Extensions.Logging.ILogger<UserService>? logger = null,
-    ILazySlotRewrapService? lazyRewrap = null)
+    ILazySlotRewrapService? lazyRewrap = null,
+    IEnumerable<IPersonRemovedHook>? personRemoved = null)
 {
     // Step B (docs/design/step-b-spec.md 3.6, 4.3): every key slot this service creates or deletes is a door of a sealed node. The
     // pending door is written before the sealed insert commits, the copies of a deleted slot's door are retired before the delete, and
@@ -186,30 +188,79 @@ public partial class UserService(
     }
 
     /// <summary>
-    /// Runs one password verification against a fixed dummy hash and discards the result, so a
-    /// caller cannot tell "this account does not exist" from "wrong password" by how long the
-    /// answer took. The hash is a real Argon2id record over a random password nobody holds,
-    /// generated once per process — using a constant literal would make the work identical but is
-    /// no cheaper, and generating it lazily keeps this file free of a checked-in credential-shaped
-    /// blob that future readers would have to reason about.
+    /// Runs one Argon2id derivation and discards the result, so a caller cannot tell "this account
+    /// does not exist" from "wrong password" by how long the answer took. Once warm-up has run,
+    /// verifies against a real Argon2id record over a random password nobody holds (generated once
+    /// per process, avoiding a checked-in credential-shaped blob). Before warm-up finishes (or if
+    /// warm-up failed), derives directly against <see cref="DummySalt"/> without waiting on a lock
+    /// or triggering warm-up.
     /// </summary>
     public static void BurnPasswordVerification(string password)
     {
-        _ = VerifyPassword(password, GetDummyPasswordHash());
+        var ready = Volatile.Read(ref _dummyPasswordHash);
+        if (ready != null)
+        {
+            _ = VerifyPassword(password, ready);
+            return;
+        }
+
+        // Warm-up has not finished yet (or failed under a saturated KDF gate). Run exactly one
+        // Argon2id derivation directly against the process-wide dummy salt without waiting on any
+        // lock and without queueing behind warm-up.
+        var derived = KeyDerivation.DeriveKek(password, DummySalt);
+        Array.Clear(derived);
     }
+
+    /// <summary>True once the unknown-user dummy Argon2id hash has been computed in this process.</summary>
+    public static bool IsDummyPasswordHashReady => Volatile.Read(ref _dummyPasswordHash) != null;
+
+    /// <summary>Test seam invoked inside <see cref="WarmUpDummyPasswordHash"/> before computing the dummy hash.</summary>
+    internal static Action? BeforeDummyHashForTests { get; set; }
+
+    /// <summary>Resets the cached dummy hash so tests can observe the cold-start warm-up path deterministically.</summary>
+    internal static void ResetDummyPasswordHashForTests()
+    {
+        Volatile.Write(ref _dummyPasswordHash, null);
+        Volatile.Write(ref _dummyWarmUpRunning, 0);
+        BeforeDummyHashForTests = null;
+    }
+
+    /// <summary>
+    /// Precomputes the dummy Argon2id hash used by <see cref="BurnPasswordVerification"/> so the
+    /// steady-state path runs <see cref="VerifyPassword"/> directly. Never holds a lock across
+    /// Argon2id (concurrent callers burn one derivation on <see cref="DummySalt"/> without waiting),
+    /// is safe to call before unlock, and never throws when the KDF gate is saturated (the next call
+    /// to <see cref="WarmUpDummyPasswordHash"/> retries).
+    /// </summary>
+    public static void WarmUpDummyPasswordHash()
+    {
+        if (Volatile.Read(ref _dummyPasswordHash) != null) return;
+        if (Interlocked.CompareExchange(ref _dummyWarmUpRunning, 1, 0) != 0) return;
+        try
+        {
+            if (Volatile.Read(ref _dummyPasswordHash) != null) return;
+            BeforeDummyHashForTests?.Invoke();
+            var created = HashPassword(Convert.ToHexString(SecureRandom.GetBytes(32)));
+            Volatile.Write(ref _dummyPasswordHash, created);
+        }
+        catch (Exception)
+        {
+            // Best-effort warm-up: KdfBusyException or any transient fault is retried on the next call.
+        }
+        finally
+        {
+            Volatile.Write(ref _dummyWarmUpRunning, 0);
+        }
+    }
+
+    // Random salt generated once with zero Argon2id cost so unknown-user logins arriving before
+    // warm-up finishes still pay exactly one derivation without waiting on a lock.
+    private static readonly byte[] DummySalt = SecureRandom.GetBytes(CryptoConstants.SaltSize);
 
     // Not Lazy<T>: Lazy caches an exception, so a first call that met a saturated KDF gate
-    // (KdfBusyException) would poison every later unknown-user login until restart. This retries
-    // until one derivation succeeds; a lost race only costs one extra derivation.
+    // (KdfBusyException) would poison later warm-up attempts until restart.
     private static string? _dummyPasswordHash;
-
-    private static string GetDummyPasswordHash()
-    {
-        var existing = Volatile.Read(ref _dummyPasswordHash);
-        if (existing != null) return existing;
-        var created = HashPassword(Convert.ToHexString(SecureRandom.GetBytes(32)));
-        return Interlocked.CompareExchange(ref _dummyPasswordHash, created, null) ?? created;
-    }
+    private static int _dummyWarmUpRunning;
 
     /// <summary>
     /// Throws unless some OTHER active superadmin would still hold a key slot after this user
@@ -261,7 +312,8 @@ public partial class UserService(
     // between must not be undone by it. The row is therefore written by TryReplacePasswordAsync - the columns a replacement owns, and only while
     // the row still has the role and the key slot this call loaded. Returns false when it no longer does: nothing is written, the slot made here is
     // dropped, and the caller says so.
-    private async Task<bool> ReplacePasswordAsync(User user, string newPassword, byte[]? providedDek = null, CancellationToken ct = default, string? passwordHint = null)
+    private async Task<bool> ReplacePasswordAsync(User user, string newPassword, byte[]? providedDek = null, CancellationToken ct = default, string? passwordHint = null,
+        string setBy = "")
     {
         ValidatePassword(newPassword);
         var loadedRole = user.Role;
@@ -279,6 +331,9 @@ public partial class UserService(
 
         await RewrapOrProvisionKeySlotAsync(user, newPassword, providedDek);
 
+        // An administrator's mark is written first and a person's own mark last: interrupted in between, the account still says an administrator
+        // may know its password.
+        if (setBy.Length > 0) await userRepo.SetPasswordSetterAsync(user.Id, setBy);
         if (!await userRepo.TryReplacePasswordAsync(user.Id, loadedRole, loadedKeySlotId, user.KeySlotId, user.PasswordHash, passwordHint != null, user.PasswordHint))
         {
             if (user.KeySlotId is { } madeHere && madeHere != loadedKeySlotId)
@@ -287,12 +342,17 @@ public partial class UserService(
             return false;
         }
 
+        if (setBy.Length == 0) await userRepo.SetPasswordSetterAsync(user.Id, "");
         await userRepo.BumpSecurityStampAsync(user.Id);
         CallerStateCache.Invalidate(user.Id);
         await RevokeRemoteTokensAsync(user.Id);
         await SlotDoors.RewriteAsync(mirror);
         return true;
     }
+
+    /// <summary>The person id of the administrator who sets somebody else's password; empty when it is the account's own person, or nobody is named.</summary>
+    private async Task<string> SetterAsync(int? setByUserId, int? targetUserId) =>
+        setByUserId is { } by && by != targetUserId && await userRepo.GetByIdAsync(by) is { } actor ? actor.PersonId.ToString("D") : "";
 
     private static InvalidOperationException AccountChangedDuringReplacement() =>
         new("The account changed while the password was being replaced, so nothing was changed. Look at the account again and retry.");
@@ -415,11 +475,18 @@ public partial class UserService(
     /// The hint a person wrote for this password. Null is for internal callers (seeds, tools, tests) that have no
     /// person; every HTTP endpoint, form, the CLI and the phone apps refuse to create a user without one.
     /// </param>
-    public async Task<User> CreateUserAsync(string username, string displayName, string password, string role, bool chatAccess = true, string? passwordHint = null)
+    /// <param name="accessMode">
+    /// <see cref="AccessModes"/> of the account itself. Null means <see cref="AccessModes.Listed"/>: nobody said what the person may see, so
+    /// they see nothing until a rule says so. Ignored for a superadmin, who is not bound by rules.
+    /// </param>
+    public async Task<User> CreateUserAsync(string username, string displayName, string password, string role, bool chatAccess = true, string? passwordHint = null,
+        string? accessMode = null, int? setByUserId = null)
     {
         if (string.IsNullOrWhiteSpace(username))
             throw new ArgumentException("Username is required");
         ValidatePassword(password);
+        if (accessMode is not null && !AccessModes.IsValid(accessMode))
+            throw new ArgumentException($"Access mode must be '{AccessModes.All}' or '{AccessModes.Listed}'.");
 
         role = await CanonicalRoleNameAsync(role);
 
@@ -438,9 +505,12 @@ public partial class UserService(
             PasswordHash = HashPassword(password),
             PasswordHint = passwordHint == null ? null : PasswordHintPolicy.NormalizeAndValidate(passwordHint, password, username),
             Role = role,
+            AccessMode = role == UserRoles.Superadmin ? AccessModes.Listed : accessMode ?? AccessModes.Listed,
             IsActive = true,
             ChatAccess = chatAccess,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = DateTime.UtcNow,
+            PasswordSetBy = await SetterAsync(setByUserId, null),
+            PasswordSetAt = DateTime.UtcNow.ToString("O"),
         };
 
         if (role == UserRoles.Superadmin)
@@ -500,7 +570,9 @@ public partial class UserService(
     }
 
     /// <param name="ct">Stops the reset before it writes anything (see <see cref="ReplacePasswordAsync"/>); never in the middle of the key-slot rewrite.</param>
-    public async Task AdminChangePasswordAsync(int userId, string newPassword, CancellationToken ct = default, string? passwordHint = null)
+    /// <param name="setByUserId">The administrator who chooses the password, when one does: kept with the account.</param>
+    public async Task AdminChangePasswordAsync(int userId, string newPassword, CancellationToken ct = default, string? passwordHint = null,
+        int? setByUserId = null)
     {
         ct.ThrowIfCancellationRequested();
         var user = await userRepo.GetByIdAsync(userId)
@@ -509,9 +581,61 @@ public partial class UserService(
             throw await SharedDoorsGuards.ReplicatedUserRefusalAsync(accountsHomeRepo, nodeIdentityRepo, whitelistRepo);
 
         // Admin reset bumps the stamp — logs out every session for this user (intended).
-        if (!await ReplacePasswordAsync(user, newPassword, ct: ct, passwordHint: passwordHint))
+        if (!await ReplacePasswordAsync(user, newPassword, ct: ct, passwordHint: passwordHint, setBy: await SetterAsync(setByUserId, userId)))
             throw AccountChangedDuringReplacement();
         if (user.Role == UserRoles.Superadmin && user.KeySlotId.HasValue && doorsNotifier != null)
+            await doorsNotifier.NotifyChangedAsync(immediate: true);
+    }
+
+    /// <summary>
+    /// The account's password stops working - sign-in, its door of the vault, its browser sessions and remote tokens - until an administrator sets a
+    /// new one; its recovery keys and AI agents are revoked for good, as whoever knew the password could have made them. The account itself and what it
+    /// may see stay. A superadmin's door goes only while another superadmin holds a sealed door.
+    /// </summary>
+    public async Task RequireNewPasswordAsync(int userId, CancellationToken ct = default, string? actor = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        var user = await userRepo.GetByIdAsync(userId) ?? throw new KeyNotFoundException($"User {userId} not found");
+        if (user.Replicated)
+            throw await SharedDoorsGuards.ReplicatedUserRefusalAsync(accountsHomeRepo, nodeIdentityRepo, whitelistRepo);
+        if (user.IsBeingRemoved)
+            throw new InvalidOperationException("This person is being removed.");
+        if (user.KeySlotId.HasValue)
+            await EnsureAnotherSuperadminHoldsAKeySlotAsync(userId, "lock out");
+
+        using (var conn = RequireFactory().CreateConnection())
+        using (var tx = conn.BeginWriteTransaction())
+        {
+            try
+            {
+                var removing = await PersonDoors.SlotIdsOfAsync(conn, tx, userId);
+                if (removing.Count > 0)
+                {
+                    await SlotDoors.EnsureAPersonDoorRemainsAsync(keySlotRepo, userRepo, removing);
+                    await EnsureAnotherSuperadminHoldsASealedDoorAsync(conn, tx, userId);
+                }
+                foreach (var key in await PersonDoors.RevokeAllOfAsync(conn, tx, userId, keySlotRepo, mirror, ct))
+                    await SlotDoors.AuditRecoveryKeyRevokedAsync(conn, tx, key.SlotId, key.OwnerUserId, key.CreatedAt, actor);
+                tx.Commit();
+            }
+            catch
+            {
+                try { tx.Rollback(); } catch { /* SQLite may have rolled back already; do not mask the real failure */ }
+                await SlotDoors.RewriteAsync(mirror);   // the doors that were retired are copied back
+                throw;
+            }
+        }
+        user.KeySlotId = null;
+        // A hash of a password nobody has: a sign-in costs what a wrong password costs.
+        user.PasswordHash = HashPassword(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        await userRepo.UpdateAsync(user);
+        await userRepo.SetPasswordSetterAsync(userId, "");
+        await userRepo.BumpSecurityStampAsync(userId);
+        CallerStateCache.Invalidate(userId);
+        await RevokeRemoteTokensAsync(userId);
+        await RepublishDeviceBoxAsync();
+        await SlotDoors.RewriteAsync(mirror);
+        if (user.Role == UserRoles.Superadmin && doorsNotifier != null)
             await doorsNotifier.NotifyChangedAsync(immediate: true);
     }
 
@@ -640,8 +764,28 @@ public partial class UserService(
 
         var wasSuperadmin = user.Role == UserRoles.Superadmin;
         await ApplyDeletionAsync(user, actor: actor);
+        await AfterPersonRemovedAsync(user.PersonId);
         if (wasSuperadmin && doorsNotifier != null)
             await doorsNotifier.NotifyChangedAsync(immediate: true);
+    }
+
+    /// <summary>
+    /// What this node keeps beside the vault about the person goes. The account is already deleted or demoted: a failure here is logged, and for a
+    /// removal the tombstone makes the next start try again (<see cref="RemovedPersonEnforcer"/>).
+    /// </summary>
+    private async Task AfterPersonRemovedAsync(Guid personId)
+    {
+        foreach (var hook in personRemoved ?? [])
+        {
+            try
+            {
+                await hook.AfterPersonRemovedAsync(personId, DateTime.UtcNow, settingsToo: true, CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogError("What is kept beside the vault about a removed person could not be deleted ({Failure}).", ex.GetType().Name);
+            }
+        }
     }
 
     /// <returns>
@@ -649,7 +793,8 @@ public partial class UserService(
     /// promotes a slot-less user to superadmin; in every other case it is ignored, and the
     /// caller (audit log) must not claim a password change that did not happen.
     /// </returns>
-    public async Task<bool> UpdateUserAsync(int userId, string displayName, string? role, string? password = null, bool? chatAccess = null, string? passwordHint = null)
+    public async Task<bool> UpdateUserAsync(int userId, string displayName, string? role, string? password = null, bool? chatAccess = null, string? passwordHint = null,
+        int? setByUserId = null)
     {
         var user = await userRepo.GetByIdAsync(userId)
             ?? throw new KeyNotFoundException($"User {userId} not found");
@@ -691,6 +836,11 @@ public partial class UserService(
             // gets a new person id, so the old tombstone never takes the new rights away again (a restore or a join would otherwise apply it).
             if (role == UserRoles.Superadmin && oldRole != UserRoles.Superadmin)
                 await PrepareForPromotionAsync(user);
+
+            // Choosing another role is not choosing the whole vault: a person who saw only what was listed, because of the role they leave,
+            // goes on doing so until somebody opens the vault to them.
+            if (role != UserRoles.Superadmin && (await roleRepo.GetByNameAsync(oldRole))?.AccessMode != AccessModes.All)
+                user.AccessMode = AccessModes.Listed;
 
             user.Role = role;
             roleChanged = true;
@@ -746,7 +896,11 @@ public partial class UserService(
             }
         }
 
+        // As in a password replacement: an administrator's mark is written before the password, a person's own after it.
+        var setter = passwordChanged ? await SetterAsync(setByUserId, userId) : "";
+        if (setter.Length > 0) await userRepo.SetPasswordSetterAsync(userId, setter);
         await userRepo.UpdateAsync(user);
+        if (passwordChanged && setter.Length == 0) await userRepo.SetPasswordSetterAsync(userId, "");
 
         // A role change (promote/demote) is identity-affecting: bump the stamp so the
         // user's existing cookie is revalidated against the new role promptly.

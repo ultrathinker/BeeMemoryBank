@@ -110,6 +110,22 @@ public sealed class NodeKeyHistoryStore(IDbConnectionFactory factory)
                 Now = DateTime.UtcNow.ToString("O"),
             }, tx) > 0;
 
+    /// <summary>Keeps why the key of this row was changed, as its rotation said (node-local, migration 057). An answer already there stays.</summary>
+    public static Task SetReasonAsync(IDbConnection conn, IDbTransaction? tx, Guid nodeId, long counter, string? reason) =>
+        string.IsNullOrWhiteSpace(reason)
+            ? Task.CompletedTask
+            : conn.ExecuteAsync(
+                "UPDATE tbl_node_key_history SET reason = @reason WHERE node_id = @id COLLATE NOCASE AND counter = @counter AND reason IS NULL",
+                new { id = Id(nodeId), counter, reason = reason.Trim() }, tx);
+
+    /// <summary>True when a key change of this node is kept with exactly this reason.</summary>
+    public async Task<bool> HasReasonAsync(Guid nodeId, string reason)
+    {
+        using var conn = factory.CreateConnection();
+        return HasHistory(conn) && await conn.ExecuteScalarAsync<long>(
+            "SELECT COUNT(*) FROM tbl_node_key_history WHERE node_id = @id COLLATE NOCASE AND reason = @reason", new { id = Id(nodeId), reason }) > 0;
+    }
+
     /// <summary>The newest <see cref="NodeKeyTransition.MaxChain"/> links of the node, oldest first (what the handshake returns, plan D4).</summary>
     public async Task<IReadOnlyList<NodeKeyLink>> ChainAsync(Guid nodeId)
     {

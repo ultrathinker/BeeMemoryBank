@@ -60,19 +60,31 @@ public sealed class EnglishStemmer : IStemmer
     // Sorted longest-suffix-first: SuffixStripper tries these in order and stops at the first
     // suffix that both matches and satisfies its guard, so a 4-char match is always preferred
     // over a shorter one that happens to also match the tail of the same word.
+    // Only true inflectional endings (-ed, -es, -s) are marked Inflectional = true for short-stem
+    // query expansion. Derivational and false-friend endings (-ness, -ment, -ing, -ion, -est, -er,
+    // -ly) are excluded so words like "forest" (-> "for"), "string" (-> "str"), "comment" (-> "com"),
+    // "interest" (-> "int"), "vision" (-> "vis"), and "server" (-> "serv") never expand to unrelated
+    // short roots; "server" <-> "servers" still matches via the inflectional -s rule.
     private static readonly SuffixRule[] Rules =
     [
-        new SuffixRule("ness", MinRemainingLength),
-        new SuffixRule("ment", MinRemainingLength),
-        new SuffixRule("ing", MinRemainingLength),
-        new SuffixRule("ion", MinRemainingLength),
-        new SuffixRule("est", MinRemainingLength),
-        new SuffixRule("ed", MinRemainingLength),
-        new SuffixRule("er", MinRemainingLength),
-        new SuffixRule("es", MinRemainingLength, IsSibilantPlural),
-        new SuffixRule("ly", MinRemainingLength),
-        new SuffixRule("s", MinRemainingLength, IsPlainPluralS),
+        new SuffixRule("ness", MinRemainingLength, Inflectional: false),
+        new SuffixRule("ment", MinRemainingLength, Inflectional: false),
+        new SuffixRule("ing", MinRemainingLength, Inflectional: false),
+        new SuffixRule("ion", MinRemainingLength, Inflectional: false),
+        new SuffixRule("est", MinRemainingLength, Inflectional: false),
+        new SuffixRule("ed", MinRemainingLength, Inflectional: true),
+        new SuffixRule("er", MinRemainingLength, Inflectional: false),
+        new SuffixRule("es", MinRemainingLength, IsSibilantPlural, Inflectional: true),
+        new SuffixRule("ly", MinRemainingLength, Inflectional: false),
+        new SuffixRule("s", MinRemainingLength, IsPlainPluralS, Inflectional: true),
     ];
+
+    internal IReadOnlyList<SuffixRule> SuffixRules => Rules;
+
+    internal string InflectionalBase(string normalizedToken) =>
+        string.IsNullOrEmpty(normalizedToken)
+            ? normalizedToken ?? string.Empty
+            : SuffixStripper.StripToFixedPoint(normalizedToken, Rules, inflectionalOnly: true);
 
     /// <inheritdoc />
     public string Stem(string? normalizedToken)

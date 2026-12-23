@@ -8,7 +8,7 @@ public class RoleRepository(DbConnectionFactory factory) : BaseRepository(factor
 {
     private const string SelectCols =
         @"name AS Name, display_name AS DisplayName, description AS Description,
-          is_system AS IsSystem, base_policy AS BasePolicy,
+          is_system AS IsSystem, CASE access_mode WHEN 'all' THEN 'all' ELSE 'listed' END AS AccessMode,
           created_at AS CreatedAt, updated_at AS UpdatedAt";
 
     public async Task<Role?> GetByNameAsync(string name)
@@ -30,8 +30,8 @@ public class RoleRepository(DbConnectionFactory factory) : BaseRepository(factor
     {
         using var conn = OpenConnection();
         await conn.ExecuteAsync(
-            @"INSERT INTO tbl_role (name, display_name, description, is_system, base_policy, created_at, updated_at)
-              VALUES (@Name, @DisplayName, @Description, @IsSystem, @BasePolicy, @CreatedAt, @UpdatedAt)",
+            @"INSERT INTO tbl_role (name, display_name, description, is_system, base_policy, access_mode, created_at, updated_at)
+              VALUES (@Name, @DisplayName, @Description, @IsSystem, @BasePolicy, @AccessMode, @CreatedAt, @UpdatedAt)",
             new
             {
                 role.Name,
@@ -39,22 +39,27 @@ public class RoleRepository(DbConnectionFactory factory) : BaseRepository(factor
                 role.Description,
                 IsSystem = role.IsSystem ? 1 : 0,
                 role.BasePolicy,
+                role.AccessMode,
                 role.CreatedAt,
                 role.UpdatedAt
             });
     }
 
-    public async Task UpdateAsync(string name, string displayName, string? description, string basePolicy)
+    public async Task<bool> UpdateAsync(string name, string displayName, string? description, string basePolicy)
     {
         using var conn = OpenConnection();
-        await conn.ExecuteAsync(
+        // One statement: a role is never opened while it has an allow rule, whatever a concurrent request added a moment ago.
+        return await conn.ExecuteAsync(
             @"UPDATE tbl_role
                  SET display_name = @displayName,
                      description  = @description,
                      base_policy  = @basePolicy,
+                     access_mode  = CASE @basePolicy WHEN 'open' THEN 'all' ELSE 'listed' END,
                      updated_at   = @now
-               WHERE name = @name",
-            new { name, displayName, description, basePolicy, now = DateTime.UtcNow });
+               WHERE name = @name
+                 AND (@basePolicy <> 'open' OR NOT EXISTS (
+                        SELECT 1 FROM tbl_role_folder_acl_entry e WHERE e.role_name = @name AND e.effect = 'allow'))",
+            new { name, displayName, description, basePolicy, now = DateTime.UtcNow }) > 0;
     }
 
     public async Task<bool> DeleteAsync(string name)

@@ -43,6 +43,7 @@ public class SnapshotJoinClientTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
+        BeeMemoryBank.Api.Middleware.RateLimitMiddleware.ResetForTests();
         _nodeA = new BmbWebApplicationFactory();
         await _nodeA.InitializeNodeAsync("NodeA", MasterPassword);
         _clientA = _nodeA.CreateClient();

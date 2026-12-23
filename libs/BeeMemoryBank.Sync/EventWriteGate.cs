@@ -16,6 +16,12 @@ public sealed class EventWriteGate
 {
     public static EventWriteGate Instance { get; } = new();
 
+    /// <summary>
+    /// The same kind of gate around sync sessions (<see cref="SyncClient.SyncWithAsync"/>), for every caller of them: an operation that needs
+    /// the bank to itself (<see cref="ExclusiveVault"/>) waits for the sessions in flight and holds new ones off.
+    /// </summary>
+    public static EventWriteGate SyncSessions { get; } = new();
+
     private static readonly AsyncLocal<bool> Inside = new();
 
     private readonly SemaphoreSlim _cutover = new(1, 1);

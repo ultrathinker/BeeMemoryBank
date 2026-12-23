@@ -148,6 +148,7 @@ public sealed class BlindMeteredRouteHookTests : IDisposable
         var recipes = new Dictionary<string, Func<Task<HttpRequestMessage>>>(StringComparer.OrdinalIgnoreCase)
         {
             ["GET /api/sync/events"] = () => Task.FromResult(Peer(HttpMethod.Get, "/api/sync/events?afterSequence=0&limit=10")),
+            ["GET /api/sync/events/{eventId}"] = () => Task.FromResult(Peer(HttpMethod.Get, $"/api/sync/events/{Guid.NewGuid()}")),
             ["POST /api/sync/events"] = () => Task.FromResult(Peer(HttpMethod.Post, "/api/sync/events", Json("[]"))),
             ["POST /api/sync/blobs"] = () => Task.FromResult(Peer(HttpMethod.Post, "/api/sync/blobs", Json("{\"blobs\":[]}"))),
             ["POST /api/sync/blobs/check"] = () => Task.FromResult(Peer(HttpMethod.Post, "/api/sync/blobs/check", Json(hash))),

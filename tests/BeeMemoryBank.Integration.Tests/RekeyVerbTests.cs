@@ -29,29 +29,34 @@ public sealed class RekeyVerbTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        using var factory = new BmbWebApplicationFactory();
-        await factory.InitializeNodeAsync("Owner", Password);
-        var session = factory.Services.GetRequiredService<SessionService>();
-        (await session.UnlockAsync(Password)).Should().BeTrue();
-        using (var scope = factory.Services.CreateScope())
+        var src = Path.Combine(_root, "src");
+        Directory.CreateDirectory(src);
+        using (var factory = new BmbWebApplicationFactory(src) { KeepData = true })
         {
-            var articles = scope.ServiceProvider.GetRequiredService<ArticleService>();
-            _article = (await articles.CreateAsync("Kept", "/Notes", [], "body v1")).Id;
-            await articles.UpdateAsync(_article, plaintext: "body v2");
-            await scope.ServiceProvider.GetRequiredService<CommentService>().CreateAsync(_article, "a comment");
-            await scope.ServiceProvider.GetRequiredService<MediaService>().CreateAsync(
-                "a.bin", "application/octet-stream", RandomNumberGenerator.GetBytes(1024), _article, isAttachment: true);
+            await factory.InitializeNodeAsync("Owner", Password);
+            var session = factory.Services.GetRequiredService<SessionService>();
+            (await session.UnlockAsync(Password)).Should().BeTrue();
+            using (var scope = factory.Services.CreateScope())
+            {
+                var articles = scope.ServiceProvider.GetRequiredService<ArticleService>();
+                _article = (await articles.CreateAsync("Kept", "/Notes", [], "body v1")).Id;
+                await articles.UpdateAsync(_article, plaintext: "body v2");
+                await scope.ServiceProvider.GetRequiredService<CommentService>().CreateAsync(_article, "a comment");
+                await scope.ServiceProvider.GetRequiredService<MediaService>().CreateAsync(
+                    "a.bin", "application/octet-stream", RandomNumberGenerator.GetBytes(1024), _article, isAttachment: true);
+            }
+            await session.PostUnlockCatchUp;
+            using (var conn = factory.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
+            {
+                await conn.ExecuteAsync("PRAGMA wal_checkpoint(TRUNCATE)");
+                var b = await conn.QuerySingleAsync<(byte[] W, byte[] DekIv, byte[] Iv, byte[] Ct)>(
+                    "SELECT b.encrypted_dek, b.dek_iv, b.iv, bl.data FROM tbl_article_body b JOIN tbl_blob bl ON bl.hash = b.ciphertext_hash WHERE b.article_id = @a COLLATE NOCASE",
+                    new { a = _article.ToString() });
+                var dek = session.GetMasterDek();
+                _bodyPlain = EnvelopeFraming.Article.DecryptBody(_article, b.W, EnvelopeFraming.Article.UnwrapDek(_article, b.W, b.DekIv, dek), b.Ct, b.Iv);
+            }
         }
-        using (var conn = factory.Services.GetRequiredService<DbConnectionFactory>().CreateConnection())
-        {
-            await conn.ExecuteAsync("PRAGMA wal_checkpoint(TRUNCATE)");
-            var b = await conn.QuerySingleAsync<(byte[] W, byte[] DekIv, byte[] Iv, byte[] Ct)>(
-                "SELECT b.encrypted_dek, b.dek_iv, b.iv, bl.data FROM tbl_article_body b JOIN tbl_blob bl ON bl.hash = b.ciphertext_hash WHERE b.article_id = @a COLLATE NOCASE",
-                new { a = _article.ToString() });
-            var dek = session.GetMasterDek();
-            _bodyPlain = EnvelopeFraming.Article.DecryptBody(_article, b.W, EnvelopeFraming.Article.UnwrapDek(_article, b.W, b.DekIv, dek), b.Ct, b.Iv);
-        }
-        var chat = Path.Combine(factory.DataPath, RekeyRunner.ChatDb);
+        var chat = Path.Combine(src, RekeyRunner.ChatDb);
         if (File.Exists(chat))
         {
             using var c = new SqliteConnection($"Data Source={chat};Pooling=False");
@@ -62,7 +67,7 @@ public sealed class RekeyVerbTests : IAsyncLifetime
 
         // The node, stopped: a copy of its data directory without the transient SQLite side files.
         _d = Path.Combine(_root, "vault");
-        CopyTree(factory.DataPath, _d);
+        CopyTree(src, _d);
         // Files of the §5 carry-over list, as a real data directory has them.
         await File.WriteAllTextAsync(Path.Combine(_d, ".internal-key"), "internal");
         Directory.CreateDirectory(Path.Combine(_d, "certs"));
@@ -118,7 +123,7 @@ public sealed class RekeyVerbTests : IAsyncLifetime
             await db.ExecuteAsync("UPDATE tbl_agent SET encrypted_dek = NULL, dek_iv = NULL");
             await db.ExecuteAsync("DELETE FROM tbl_node_data_key WHERE key_name LIKE 'retired-master-dek:%'");
             await db.ExecuteAsync("UPDATE tbl_dek_rotation_state SET chain_encrypted_new_dek = NULL, chain_iv = NULL");
-            foreach (var t in new[] { "tbl_recovery_box", "tbl_recovery_box_check", "tbl_recovery_box_pending_retire", "tbl_dek_retired_link" })
+            foreach (var t in new[] { "tbl_recovery_box", "tbl_recovery_box_check", "tbl_recovery_box_pending_retire", "tbl_recovery_box_covered", "tbl_dek_retired_link" })
                 await db.ExecuteAsync($"DELETE FROM {t}");
             var id = await db.QuerySingleAsync<(string NodeId, byte[] Pk, byte[]? Iv, long V)>(
                 "SELECT node_id, ed25519_private_key, ed25519_private_key_iv, ed25519_private_key_v FROM tbl_node_identity LIMIT 1");

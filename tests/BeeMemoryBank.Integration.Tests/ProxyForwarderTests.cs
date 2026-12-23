@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BeeMemoryBank.Core.Models;
+using Microsoft.AspNetCore.Http;
 
 using ProxyMethodRule = WebApp::BeeMemoryBank.Web.Services.ProxyMethodRule;
 using ProxyRouteFlags = WebApp::BeeMemoryBank.Web.Services.ProxyRouteFlags;
@@ -382,7 +383,11 @@ public class ProxyForwarderTests
 
         var page = await _fx.Admin.GetAsync("/RekeyReport");
         page.StatusCode.Should().Be(HttpStatusCode.OK);
-        (await page.Content.ReadAsStringAsync()).Should().Contain("Re-pair every blind node now").And.Contain("rekey-report.js");
+        var html = await page.Content.ReadAsStringAsync();
+        html.Should().Contain("Re-pair every blind node now").And.Contain("rekey-report.js");
+        var list = html[html.IndexOf("What you need to do now", StringComparison.Ordinal)..];
+        list[list.IndexOf("<li", StringComparison.Ordinal)..list.IndexOf("</li>", StringComparison.Ordinal)]
+            .Should().Contain("new identity key", "the old vault holds the old one: changing it comes before pairing anything");
     }
 
     [Fact]
@@ -601,5 +606,74 @@ public class ProxyForwarderTests
             body.Should().NotContain("superadmin only",
                 $"{method} /api-proxy/{prefix} is open to any authenticated user at the Web layer");
         }
+    }
+
+    // Mutating proxy routes that predate the antiforgery guardrail and are not yet covered by RequireAntiforgery.
+    // Every NEW mutating route must carry ProxyRouteFlags.RequireAntiforgery (or be consciously listed here with a reason).
+    private static readonly HashSet<string> LegacyMutatingWithoutAntiforgery = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "folders",
+        "article",
+        "media/upload",
+        "media",
+        "import/obsidian",
+        "import/bee",
+        "downloads",
+        "concept-tags",
+        "favorites",
+        "comments",
+        "agents",
+        "sync/invisible",
+        "admin/search/embeddings-enabled",
+        "admin/search/embeddings/backfill",
+        "chat/models",
+        "chat/keys",
+        "chat/settings/fallbacks",
+        "chat/settings/chat-enabled",
+        "chat/settings/defaults",
+        "chat/settings/auto-approve",
+        "chat/conversations",
+        "chat/home-pinned",
+        "remote-accounts",
+    };
+
+    [Fact]
+    public void Table_EveryDestructiveOrNewMutatingRoute_RequiresAntiforgery()
+    {
+        var missing = new List<string>();
+        foreach (var (prefix, entry) in ProxyRouteTable.Entries)
+        {
+            var hasMutating = entry.Methods.Any(m =>
+                !HttpMethods.IsGet(m.Method) && !HttpMethods.IsHead(m.Method));
+            if (!hasMutating) continue;
+            if (entry.Flags.HasFlag(ProxyRouteFlags.RequireAntiforgery)) continue;
+            if (LegacyMutatingWithoutAntiforgery.Contains(prefix)) continue;
+            missing.Add(prefix);
+        }
+
+        missing.Should().BeEmpty(
+            "every new or sensitive mutating proxy route must carry ProxyRouteFlags.RequireAntiforgery");
+    }
+
+    [Theory]
+    [InlineData("POST", "/api-proxy/hard-delete/folder")]
+    [InlineData("POST", "/api-proxy/users")]
+    [InlineData("POST", "/api-proxy/offboarding/start")]
+    [InlineData("POST", "/api-proxy/snapshots")]
+    [InlineData("POST", "/api-proxy/keys/add-recovery")]
+    [InlineData("POST", "/api-proxy/roles")]
+    [InlineData("POST", "/api-proxy/restrictions/user/1")]
+    [InlineData("POST", "/api-proxy/users/me/change-password")]
+    public async Task DestructiveRoutes_WithoutAntiforgeryToken_AreRefusedAndNotForwarded(string method, string path)
+    {
+        var before = _fx.ApiCalls.ForwardedCount;
+        using var req = new HttpRequestMessage(new HttpMethod(method), path)
+        {
+            Content = JsonContent.Create(new { })
+        };
+        using var resp = await _fx.Admin.SendAsync(req);
+
+        resp.StatusCode.Should().Be(HttpStatusCode.BadRequest, $"{method} {path} must require the anti-forgery token");
+        _fx.ApiCalls.ForwardedCount.Should().Be(before, $"{method} {path} must not be forwarded without the token");
     }
 }

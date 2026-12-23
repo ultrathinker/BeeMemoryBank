@@ -14,6 +14,7 @@ GET /api/blind/seed/{seedId:guid}
 GET /api/blind/status
 GET /api/sync/delivery-status
 GET /api/sync/events
+GET /api/sync/events/{eventId}
 GET /api/sync/identity
 GET /api/sync/invisible
 GET /api/sync/my-standing

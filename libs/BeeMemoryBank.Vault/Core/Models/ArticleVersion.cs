@@ -13,4 +13,6 @@ public class ArticleVersion
     public byte[] DekIV { get; set; } = [];
     public string? UpdatedBy { get; set; }
     public DateTime CreatedAt { get; set; }
+    /// <summary>A <see cref="ReplacedKind"/> for a text an edit from another node took the place of; null for a local edit.</summary>
+    public string? ReplacedKind { get; set; }
 }

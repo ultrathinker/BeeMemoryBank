@@ -329,13 +329,37 @@ public class ObsidianImportServiceTests : IAsyncLifetime
 
         var foldersBefore = await FolderRepo.CountAsync();
         using var zipStream = new MemoryStream(archive);
+        var (streamed, probeError) = ZipBombFixtures.MeasureActualEntryBytes(archive, "liar.md");
 
-        var act = () => ImportService.ImportAsync(zipStream, CancellationToken.None);
-        (await act.Should().ThrowAsync<ZipExtractionLimitException>())
-            .WithMessage("*liar.md*");
+        if (streamed > ZipEntryReader.DefaultMaxEntryBytes)
+        {
+            // .NET <= 10.0.15 streams all 65 MB despite the forged 1 KB header; ZipEntryReader must stop it.
+            var act = () => ImportService.ImportAsync(zipStream, CancellationToken.None);
+            (await act.Should().ThrowAsync<ZipExtractionLimitException>())
+                .WithMessage("*liar.md*");
 
-        (await ArticleService.ListAsync()).Should().BeEmpty();
-        (await FolderRepo.CountAsync()).Should().Be(foldersBefore);
+            (await ArticleService.ListAsync()).Should().BeEmpty();
+            (await FolderRepo.CountAsync()).Should().Be(foldersBefore);
+        }
+        else if (probeError is InvalidDataException)
+        {
+            // .NET 11+ rejects the forged header with CRC32 mismatch; nothing may be imported.
+            var act = () => ImportService.ImportAsync(zipStream, CancellationToken.None);
+            await act.Should().ThrowAsync<InvalidDataException>();
+
+            (await ArticleService.ListAsync()).Should().BeEmpty();
+            (await FolderRepo.CountAsync()).Should().Be(foldersBefore);
+        }
+        else
+        {
+            // .NET 10.0.16 caps stored entries at the central-directory Length itself, so the
+            // importer cannot receive more than declared bytes.
+            streamed.Should().Be(declared);
+            var report = await ImportService.ImportAsync(zipStream, CancellationToken.None);
+            var articles = await ArticleService.ListAsync(report.RootFolderPath);
+            var content = await ArticleService.GetContentAsync(articles.Should().ContainSingle().Subject.Id);
+            Encoding.UTF8.GetByteCount(content).Should().BeLessThanOrEqualTo((int)declared);
+        }
     }
 
     [Fact]

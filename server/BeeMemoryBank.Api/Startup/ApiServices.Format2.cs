@@ -16,7 +16,8 @@ public static partial class ApiServices
         if (role.IsBlind) return;
         services.AddScoped<IBlindPackageV2Writer>(sp => BlindPackageV2Builder.Create(sp,
             (identity, payload) => new SessionSnapshotKeyOperations(
-                sp.GetRequiredService<BeeMemoryBank.Core.Services.SessionService>(), sp.GetService<IExternalNodeKey>())
+                sp.GetRequiredService<BeeMemoryBank.Core.Services.SessionService>(), sp.GetService<IExternalNodeKey>(),
+                reloadIdentity: () => sp.GetRequiredService<INodeIdentityRepository>().GetAsync().GetAwaiter().GetResult())
                 .SignWithIdentity(identity, payload),
             Path.Combine(dataPath, "blind-replica"), SnapshotStaging.DirIn(dataPath),
             ct => sp.GetService<IReplicaProducerAuthority>() is { } authority ? authority.IsSuperadminAsync(ct) : Task.FromResult(false)));

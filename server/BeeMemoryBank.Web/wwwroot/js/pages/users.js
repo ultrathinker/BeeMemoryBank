@@ -41,10 +41,14 @@
     // Resolves { ok, error }; the dialog that asked writes the error next to the button.
     async function postJson(url, body, method, btn) {
         var outcome = { ok: false, error: 'This is already in progress.' };
+        var tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
         outcome.ok = await bmbBusy.run(btn || null, function () {
             return bmbBusy.request(url, {
                 method: method || 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'RequestVerificationToken': tokenInput ? tokenInput.value : ''
+                },
                 body: JSON.stringify(body)
             });
         }, { quiet: true, error: function (err) { outcome.error = err.message; } });
@@ -56,6 +60,9 @@
         var warning = document.getElementById('add-superadmin-warning');
         var roleEl = document.getElementById('add-role');
         if (warning && roleEl) warning.style.display = roleEl.value === 'superadmin' ? '' : 'none';
+        // What a person may see is a question only for the built-in user role: a superadmin sees everything, and a custom role says it itself.
+        var accessRow = document.getElementById('add-access-row');
+        if (accessRow && roleEl) accessRow.style.display = roleEl.value === 'user' ? '' : 'none';
     }
 
     function openAddUser() {
@@ -65,6 +72,8 @@
         document.getElementById('add-password').value = '';
         document.getElementById('add-password-hint').value = '';
         document.getElementById('add-role').value = 'user';
+        var access = document.getElementById('add-access');
+        if (access) access.value = 'listed';
         updateAddSuperadminWarning();
         document.getElementById('dlg-add-user')?.show();
         setTimeout(function () { document.getElementById('add-username')?.focus(); }, 100);
@@ -85,7 +94,10 @@
         if (!passwordHint) { showDlgError('add-user-error', 'A password hint is required: it is what the sign-in page shows if this person forgets the password.'); return; }
 
         var btn = document.getElementById('btn-add-user-submit');
-        var result = await postJson('/api-proxy/users', { username: username, displayName: displayName, password: password, role: role, passwordHint: passwordHint }, 'POST', btn);
+        // The role of a custom role's holder says what they see; the built-in user role asks. Nothing chosen is the listed folders.
+        var accessEl = document.getElementById('add-access');
+        var accessMode = role === 'user' ? ((accessEl && accessEl.value) || 'listed') : role === 'superadmin' ? 'listed' : 'all';
+        var result = await postJson('/api-proxy/users', { username: username, displayName: displayName, password: password, role: role, passwordHint: passwordHint, accessMode: accessMode }, 'POST', btn);
         if (result.ok) {
             window.location = '?msg=' + encodeURIComponent("User '" + username + "' created");
         } else {
@@ -122,6 +134,7 @@
     }
 
     var editUserOriginalRole = null;
+    var editUserAccess = null;      // what the account itself says about the whole vault (/access)
     var rolesByName = {};
 
     // The role of the person being edited is a superadmin's or it is not. The Edit dialog does not move anybody across that line, either way: a superadmin's role is
@@ -135,12 +148,24 @@
         var roleEl = document.getElementById('edit-role');
         var name = roleEl ? roleEl.value : '';
         var role = rolesByName[name];
-        if (!role || role.isSystem) { hint.style.display = 'none'; return; }
-        hint.textContent = "Folder access comes from the '" + role.displayName + "' role (" +
-            role.ruleCount + (role.ruleCount === 1 ? ' rule' : ' rules') +
-            (role.basePolicy === 'closed' ? ', hidden by default' : '') +
-            '). Edit it on the Roles page.';
-        hint.style.display = '';
+        var previous = rolesByName[editUserOriginalRole];
+        // An open role does not open the vault to an account that is limited itself, or that leaves a role that lists folders.
+        var staysListed = !!role && role.basePolicy === 'open' &&
+            ((!!editUserAccess && editUserAccess.accessMode === 'listed') ||
+             (!!previous && previous.basePolicy === 'closed' && name !== editUserOriginalRole));
+        var text = '';
+        if (role && !role.isSystem) {
+            text = "Folder access comes from the '" + role.displayName + "' role (" +
+                role.ruleCount + (role.ruleCount === 1 ? ' rule' : ' rules') +
+                (role.basePolicy === 'closed' ? ', only listed folders' : '') +
+                '). Edit it on the Roles page.';
+        }
+        if (staysListed) {
+            text += (text ? ' ' : '') + 'This account is limited to listed folders, and an open role does not change that. ' +
+                'To let them see the whole vault, open it in Folder access.';
+        }
+        hint.textContent = text;
+        hint.style.display = text ? '' : 'none';
     }
 
     var editRoleEl = document.getElementById('edit-role');
@@ -202,7 +227,17 @@
         if (fixed) fixed.style.display = role === 'superadmin' ? '' : 'none';
         if (choice) choice.style.display = role === 'superadmin' ? 'none' : '';
         if (role !== 'superadmin') document.getElementById('edit-role').value = role;
+        editUserAccess = null;
         updateRoleHint();
+        if (role !== 'superadmin') {
+            fetch('/api-proxy/restrictions/user/' + encodeURIComponent(userId) + '/access')
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (access) {
+                    if (document.getElementById('edit-user-id').value !== userId) return;
+                    editUserAccess = access;
+                    updateRoleHint();
+                }).catch(function () {});
+        }
         var cb = document.getElementById('edit-chat-access');
         var hint = document.getElementById('edit-chat-access-hint');
         if (cb) {

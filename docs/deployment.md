@@ -20,6 +20,37 @@
 | `BMB_TRUSTED_PROXIES` | API, Web | **Set this whenever a reverse proxy (including Docker port publishing) sits in front of the node.** Comma- or whitespace-separated IP addresses and/or CIDR networks whose `X-Forwarded-For` header is believed — e.g. `172.16.0.0/12` for the Docker bridge range. Without it every per-IP rate limit keys on the proxy's own address, so all clients share one bucket: a single anonymous caller can exhaust the sync-challenge budget and stall synchronization for the whole mesh, or the login budget for every user at once. Only one hop is trusted (`ForwardLimit = 1`), and an unparsable entry is logged and ignored rather than failing startup. Trust here is transitive — anything that can reach the port from a listed address can claim any client IP — so name the proxy or its network and nothing wider. Both processes announce what they ended up trusting on startup — `[forwarded-headers] Trusting X-Forwarded-For from: …`, or a line saying nothing is configured — so check the log after changing this rather than assuming it took. |
 | `BMB_TRUST_LOOPBACK_FORWARDED_HEADERS` | API, Web | Optional, `true`/unset. Believe `X-Forwarded-For` from loopback. For a proxy sharing the host with the node (the desktop app sets this itself). Independent of `BMB_TRUSTED_PROXIES`; either or both may be set. Not sufficient under Docker — published-port traffic arrives on the bridge interface, never on loopback. |
 
+## Upgrading to 2.13.0
+
+2.13.0 is a release of repairs. The database schema goes to 58 (migrations 052 to 055, 057 and 058). Everything is
+additive, and there is nothing to confirm or re-issue afterwards.
+
+### Before you update
+
+1. **Take a snapshot of every full node** (Admin → Snapshots, `bmb snapshot create`) and keep it offline.
+2. Leave room for one more copy of the database: from this version on, a full node copies it to `pre-update/` in the
+   data folder before a newer version changes it, and keeps the last two. A copy of an encrypted node opens with the
+   password of its time, and what was purged since stays in it until two further updates push it out.
+3. A node that comes from a version before 2.12 reads [Upgrading to 2.12.0](#upgrading-to-2120) first.
+
+### Update every node
+
+Update servers, desktops, phones and blind copies **together**. Nodes of both versions keep syncing meanwhile, but some
+repairs hold only once every device has them: a device on 2.12 still purges a folder by its path, and an attachment that
+waits for its article is lost when such a device imports a snapshot.
+
+### After the update
+
+- Every node rebuilds its keyword index and recomputes its vectors once, in the background. Until it is done, a search
+  says that the index is catching up.
+- Look through **Admin → Users**: each account now says whether it sees the whole vault or only the listed folders.
+  Nobody's access has changed; accounts without any rule see the whole vault, as before.
+- MCP clients that stored the number in `version` keep working if they send it back as they got it: it is an opaque
+  string now.
+- **Docker**: the full node runs as uid 1654. The first start hands the data volume over to that user; if the file
+  system does not allow it, the container stays root and says so in its log.
+- Exports made by earlier versions may still lie in `bmb-downloads` in the system's temporary folder; they can be removed.
+
 ## Upgrading to 2.12.0
 
 2.12.0 ("People leave") changes how doors, recovery keys and removals work, adds shared server nodes and the node
@@ -253,8 +284,27 @@ Released versions are on GitHub's container registry: `ghcr.io/ultrathinker/beem
 
 By default the data is in the Docker volume `bmb-data` (scoped to the compose project: `docker volume ls` shows
 `<folder>_bmb-data`). `BMB_DATA_PATH=./data` (or an absolute path) in `.env` keeps it in a host folder instead; set it
-before the first start. Either way the container runs as root, as the image built from source always did, so a host
-folder ends up owned by root.
+before the first start. The node runs as an unprivileged user inside the container (`app`, uid 1654), not as root. The entrypoint starts as
+root only to hand the data folder over to that user: a volume or host folder written by an older image belongs to root
+and keeps working after `docker compose pull && docker compose up -d`, with no step of yours. A host folder therefore
+ends up owned by uid 1654 (read it with `sudo`, as before). The entrypoint changes owners without following links, and
+reads and writes the folder only as that user.
+
+The node runs as root, as older images did, in two cases only, and says so in its log: the file system does not let the
+owner of the data folder be changed and uid 1654 cannot use it, or the container has no capability to switch users
+(all capabilities dropped). A file or folder that uid 1654 cannot use does not bring root back: the node starts
+unprivileged and names it (`docker logs`); give it to that user on the host (`sudo chown -R 1654:1654 <folder>`).
+
+A link where the internal key belongs (`.internal-key`) is not followed: the start uses a key held in memory and says so.
+A link where the database, the lock files or the copies before an update belong stops the node or is left alone, with a
+message that names it: remove the link yourself. A container you start with your own `user:` is left as it is; the data
+folder must then belong to that user. `docker exec … dotnet /app/cli/bmb.dll` needs no `--user`: started as root, the
+command goes on as the node's user, or, where the entrypoint could not record it (your own `user:`, a read-only root file
+system), as the owner of the data folder.
+
+With a read-only root file system (`read_only: true`), give `/tmp` a tmpfs. A node that is already set up starts and works;
+setting up, joining or restoring a node needs a writable root file system, because one of its lock files lies beside the
+data folder.
 
 **One node per data folder.** The Api and the blind node lock the data folder (`.instance.lock` inside it) for as long as they run, and a
 second one on the same folder refuses to start (after waiting up to 15 seconds for a predecessor that is still shutting down):
@@ -272,12 +322,15 @@ new one, so keep the folder name or pass `-p <old project name>`.
 Behind your own reverse proxy: copy `docker-compose.reverse-proxy.yml` and replace its `build:` block with
 `image: ghcr.io/ultrathinker/beememorybank:${BMB_VERSION:-latest}`; nothing else changes.
 
-Updating: make a snapshot (Admin → Snapshots), then `docker compose pull && docker compose up -d`. Data migrations only go
-forward, so going back to an older tag means restoring that snapshot. A node on a version before 2.6 updates to 2.6.1 first and
-to this version after that (this version refuses an older database and leaves it unchanged). **Upgrading a network to
-2.12.0 has its own checklist** — update every node, sign in once as every superadmin, review device ownership, re-issue
-personal recovery keys, and no downgrade afterwards: see [Upgrading to 2.12.0](#upgrading-to-2120). The in-app "Apply update" button belongs to a
-source deployment with its own update script (`scripts/bmb-self-update.sh`); with the image, update with `docker compose pull`.
+Updating: `docker compose pull && docker compose up -d`. Data migrations only go forward: before a newer version
+changes the database, the node copies it, and going back means putting that copy back and running the older tag (see
+[The copy before an update](#the-copy-before-an-update-and-going-back)). The copy is on the same disk as the node, so
+keep a snapshot of your own too (Admin → Snapshots). A node on a version before 2.6 updates to 2.6.1 first and to this
+version after that (this version refuses an older database and leaves it unchanged). **Upgrading a network to 2.12.0 has
+its own checklist** — update every node, sign in once as every superadmin, review device ownership, re-issue personal
+recovery keys, and no downgrade afterwards: see [Upgrading to 2.12.0](#upgrading-to-2120). An install from the source
+code is updated by building the new code and restarting it; where `scripts/bmb-self-update.sh` watches the data folder,
+`POST /api/admin/update/apply` asks it to.
 
 The images are built by `.github/workflows/docker-publish.yml` when a release is published (the maintainer's approval of
 the draft release), smoke-tested on each architecture before anything is tagged, and carry a GitHub build provenance
@@ -465,7 +518,7 @@ Two different things can be backed up:
 | `beememorybank.boot.db` | **Encrypted nodes only.** The *boot store*: a small plain SQLite file with what a locked node needs before anybody unlocks it. It holds copies of the ways in (the wrapped master keys of the key slots and of auto-unlock agents, with their salts), the wrapped database key, the node's id, name and public key, the list of peers (names, addresses, flags), and the changes and attachments peers sent while the node was locked. It holds no article, title, user name, password or open key. The encrypted database cannot be opened without it, so **a backup of an encrypted node always contains both**. |
 | `beememorybank.hints.json` | **Encrypted nodes only, derived.** The pre-unlock copy of the password hints: the hint text in clear and an HMAC of each user name, so the sign-in page can show a hint while the encrypted database is closed. It is rewritten from the database at every unlock and lock. **Never in a backup:** a restored or copied vault rebuilds it at the first unlock. |
 | `snapshots/`, `media/`, `search-index-segments/`, `baselines/` | Encrypted already, on every node. Copy them in the same run as the databases when you restore a whole set. |
-| `server-auto-unlock.key`, `server-auto-unlock.enabled`, `os-auto-unlock.dat` | Only when the owner switched an auto-unlock on. **Never in a backup** (see *Start Unlocked After a Restart* below). |
+| `server-auto-unlock.key` (and `.key.next` during a renewal), `server-auto-unlock.enabled`, `os-auto-unlock.dat` | Only when the owner switched an auto-unlock on. **Never in a backup** (see *Start Unlocked After a Restart* below). |
 | `seal-journal.json`, `*.seal-new`, `*.seal-old*` | Only while *Encrypt this node* runs or after it was interrupted. Part of the set when present. |
 
 ### Stop, copy, start
@@ -485,8 +538,8 @@ docker compose start bmb
 ```
 
 A volume backup (`bmb-data`) is the same: stop the container, back the volume up, start the container. The two `--exclude`
-lines are part of the recipe: **a backup that carries the key that opens it is a plain copy** (see below). The update takes its own
-pre-update copy for you, with the writes held for a few seconds, so an update does not need these steps.
+lines are part of the recipe: **a backup that carries the key that opens it is a plain copy** (see below). The copy the node takes
+before an update (below) is for going back a version; it is not a backup.
 
 ### Restoring a set
 
@@ -506,6 +559,75 @@ restore of the product (snapshot restore, network restore, the restore wizard) t
 
 If the boot store is lost and the database is not, the database cannot be opened. Restore a snapshot (it opens with the master
 password and does not depend on the boot store), join again from a peer, or restore from a blind copy.
+
+## The Copy Before an Update, and Going Back
+
+Migrations only go forward: a database a newer version has changed is refused by the older one. So the first start of a
+newer version of a full node (a server, Docker, the Windows and macOS apps) copies the database before its first change
+into the `pre-update` folder of the data folder:
+
+```
+<data>/pre-update/20261222T180000000Z-schema-051-to-055/
+    beememorybank.db
+    beememorybank.boot.db      (encrypted nodes only; the database does not open without it)
+```
+
+The folder name gives the time (UTC) and the schema number before and after.
+
+- **When.** Only when the new version has something to change in an existing database: not on a new node, not at the next
+  start, not for a version that changes nothing (the older one opens its database as it is). An update that stops part of
+  the way does not replace the copy with a half-changed database.
+- **What.** The database engine writes it (`VACUUM INTO`), so it is complete by itself, with no `-wal`. On an encrypted
+  node it is encrypted like the original and opens with the password of that moment. `chat.db`, `media/` and `snapshots/`
+  are not in it and stay where they are.
+- **Who can read it.** The node's user only. It holds everything the database held then, including what was deleted since:
+  keep it as carefully as the database. Resetting a node removes the copies. Encrypting an open node erases its plain
+  copies (encrypting has no way back).
+- **How many.** The last two.
+- **When it cannot be made** (it needs about the size of the database, and as much again left free for the update itself,
+  at least 64 MB; or the write fails), the update goes on, nothing half-written stays, and the Admin page and the node's
+  log say so.
+- **How long it takes.** A large database takes a while to copy and migrate. An open node does it when it starts; the
+  desktop app waits as long as the copy keeps growing. An encrypted node does it when it is first unlocked: the Sign In
+  page stops waiting after 45 seconds, says that the node may still be opening its database, and the node goes on. Sign in
+  again in a minute; if it never opens, its log says why. A reverse proxy in front of the node needs no longer timeout for
+  this.
+- Phones and blind copies take none.
+
+### Going back to the previous version
+
+The node returns to the moment of the copy: **what was written after it is not in it.** If other devices have synced with
+this node since the update, do not put the copy back — they are ahead of it; join again or restore from the network
+instead (see [snapshot-restore.md](snapshot-restore.md)). The 2.12.0 rule still applies to updates from before 2.12.
+
+1. Stop the node.
+2. Put every database file of the data folder aside: `beememorybank.db`, `beememorybank.db-wal`, `beememorybank.db-shm`
+   and, on an encrypted node, `beememorybank.boot.db`, `beememorybank.boot.db-wal`, `beememorybank.boot.db-shm`. Keep them
+   until you are sure. **A newer `-wal` left beside an older database destroys it.**
+3. Copy the files of the newest `pre-update` folder into the data folder.
+4. Install the previous version, start it and unlock. On an encrypted node run `bmb vault verify`.
+
+**Docker** (the commands run in the current image with the node stopped, on the same volume or folder):
+
+```bash
+docker compose stop bmb
+docker compose run --rm --no-deps --entrypoint bash bmb -c '
+  cd /app/data && mkdir going-back &&
+  find . -maxdepth 1 \( -name "beememorybank.db*" -o -name "beememorybank.boot.db*" \) -exec mv -t going-back {} + &&
+  cp "$(ls -d pre-update/*-schema-* | tail -1)"/beememorybank* .'
+# .env: BMB_VERSION=<the previous version>   (built from source: check out its tag)
+docker compose up -d                        #   ... and add --build
+```
+
+`going-back/` holds the newer database. Remove it when you no longer want it; on an open node it is an unencrypted copy,
+and encrypting the node asks you to deal with it first.
+
+**A server run from the source code:** stop it, do steps 2 and 3 in `BMB_DATA_PATH`, check out the previous tag, build
+and start.
+
+**Windows and macOS apps:** quit the app, then do steps 2 and 3 in the folder of the storage
+(`%LOCALAPPDATA%\BeeMemoryBankData\vaults\<id>\`; on macOS `~/Library/Application Support/BeeMemoryBankData/vaults/<id>/`),
+install the previous release with its installer, and do not accept the update it offers until you want it again.
 
 ## Start Unlocked After a Restart (Servers)
 
@@ -527,7 +649,8 @@ use the option too, with the same warnings.
 `bmb vault auto-unlock enable`. It asks twice. First a warning with *Cancel* as the default; then the master password and the
 phrase `START UNLOCKED`, typed exactly. The API route behind it is `POST /api/keys/server-auto-unlock/enable` with
 `{ "password": "…", "confirmation": "START UNLOCKED" }`; `GET …/status` and `POST …/disable` sit beside it. An audit line
-(`server_auto_unlock_enabled`, no names) is written.
+(`server_auto_unlock_enabled`, no names) is written. While the option is on and its key file works, turning it on again is refused
+(`already_on`); turn it off first.
 
 **What it consists of.** Three things, all three must agree before the node reads or uses anything:
 
@@ -559,7 +682,8 @@ secrets:
 ```
 
 This is the same example, commented out, as in `docker-compose.yml`, `docker-compose.image.yml` and `.env.example`. The key
-file must not be readable by other users (the shipped image runs as root, so `0400` is enough). Put the file in place **first**, then
+file must not be readable by other users (`0400` is enough: the shipped image runs the node as an unprivileged user, and a file
+that user cannot read is copied into the container's memory at start, with the same permission bits). Put the file in place **first**, then
 switch the option on: the node takes the secret for the new slot from that file and writes nothing there. When the file is the
 operator's, turning the option off never deletes it: remove it yourself. A key file the node created itself is wiped and deleted when the option is
 turned off.
@@ -583,7 +707,10 @@ again if you want it*). This holds **even when the key file is still mounted**.
 
 A DEK rotation keeps the option on (2.12): the server slot is sealed to the new master key inside the rotation, and the enable record
 follows it (it names the old and the new slot while the rotation commits, so a crash leaves the server armed; the next unlock settles
-it). Only a slot in the format of an older release that was never used since the update (a v1 slot) is deleted by a rotation, which
+it). When a superadmin's removal changes the master key, a node whose key file it made itself also writes a new secret into that file
+(a file named by `BMB_AUTO_UNLOCK_KEY_FILE` is left alone). The new secret waits in `server-auto-unlock.key.next` until the new door is in place, so a
+crash in between leaves a server that still opens itself; the excludes above cover that file too. If it cannot be moved into the key file the node
+opens all the same, the card says so and the move is tried again. Only a slot in the format of an older release that was never used since the update (a v1 slot) is deleted by a rotation, which
 switches the option off as before (the record and a node-created key file are removed at once). A node reset switches it off too. A key file that appears by itself, or a `BMB_AUTO_UNLOCK_KEY_FILE` pointing at a file,
 does nothing without the slot and the matching record; no environment variable, setting, flag or installer option turns the
 option on.
@@ -619,10 +746,6 @@ stays in the holding area, is retried every minute, and holds back the ones afte
 
 The holding area is bounded: at 2 GiB of changes and attachments (`BMB_SEALED_INBOX_MAX_MB`), or when less than 1 GiB is free on
 the data drive, the node answers *507 Insufficient Storage* and the peer tries again later.
-
-While the node holds itself still for a file copy (the update's pre-update copy, a few seconds), pushes from peers are answered
-*503 vault_sealed_busy* with `Retry-After: 5`; nothing is stored, the peer's position does not move, and the same push is stored
-once when the copy is done.
 
 ## Deployment Procedure (Docker)
 
@@ -793,6 +916,7 @@ Key tables include:
 | `tbl_removed_person` | The tombstones of removed people (person id, outcome, time; no names, no folders); replicated and monotonic — a restore merges them, never drops them |
 | `tbl_folder` | First-class folders with Lamport timestamps |
 | `tbl_folder_acl_entry` | Per-folder access control entries (allow/deny per user+folder) |
+| `tbl_folder_acl_path`, `tbl_role_folder_acl_path` | Rules whose folder was deleted for good, kept by path: they forbid and never grant (node-local) |
 | `tbl_media` | Uploaded images (encrypted, same envelope pattern) |
 | `tbl_audit_log` | Operation audit trail (covers DEK rotation + snapshot create/restore/upload/download/delete + user CRUD and demotion + admin password reset + agent create/delete + recovery key issue/revoke + node join; pruned by `AuditLogPruningHostedService` after 90 days) |
 | `tbl_hard_delete_audit` | Per-entity hard-delete record with `lamport_ts`. Survives event-log compaction; gates against late `article_update`/`folder_*` events from peers that didn't see the hard-delete |

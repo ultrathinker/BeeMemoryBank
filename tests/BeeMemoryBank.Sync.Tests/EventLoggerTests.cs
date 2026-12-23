@@ -1,4 +1,9 @@
+using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
+using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
+using Dapper;
 
 namespace BeeMemoryBank.Sync.Tests;
 
@@ -80,5 +85,81 @@ public class EventLoggerTests : SyncTestFixture
         var a1 = await ArticleService.CreateAsync("A1", "/", [], "x");
         var a2 = await ArticleService.CreateAsync("A2", "/", [], "y");
         a2.LamportTs.Should().BeGreaterThan(a1.LamportTs);
+    }
+
+    [Fact]
+    public async Task LogWhitelistUpdateAsync_RetriesOnceWithFreshIdentity_WhenMasterDekRotatesBeforeSign()
+    {
+        var stale = (await NodeRepo.GetAsync())!;
+        var oldDek = Session.GetMasterDek();
+        var seed = NodeIdentityVault.GetDecryptedPrivateKey(
+            stale.Ed25519PrivateKey, stale.Ed25519PrivateKeyIV, stale.Ed25519PrivateKeyV, stale.NodeId, oldDek);
+        Array.Clear(oldDek);
+
+        var newDek = MasterKeyManager.GenerateMasterDek();
+        var (rewrapped, newIv) = NodeIdentityVault.EncryptPrivateKey(seed, newDek, stale.NodeId);
+        Array.Clear(seed);
+
+        var rotated = false;
+        var wrappingRepo = new RotatingOnFirstReadNodeIdentityRepo(NodeRepo, () =>
+        {
+            if (rotated) return;
+            rotated = true;
+            using var conn = Factory.CreateConnection();
+            var updated = conn.Execute(
+                "UPDATE tbl_node_identity SET ed25519_private_key = @k, ed25519_private_key_iv = @iv WHERE node_id = @id COLLATE NOCASE",
+                new { k = rewrapped, iv = newIv, id = stale.NodeId.ToString("D") });
+            updated.Should().Be(1);
+            Session.UnlockWithDek((byte[])newDek.Clone());
+        });
+
+        var logger = new EventLogger(wrappingRepo, EventLogRepo, Clock, new NullActorProvider(),
+            new SyncTrigger(), Session, new BlobRepository(Factory), ProtocolPolicy, KeyRing);
+
+        var peerId = Guid.NewGuid();
+        try
+        {
+            await logger.LogWhitelistUpdateAsync(peerId, "https://peer.example", "Peer");
+        }
+        finally
+        {
+            Array.Clear(newDek);
+        }
+
+        rotated.Should().BeTrue();
+        var evt = (await EventLogRepo.GetAfterSequenceAsync(0)).Should().ContainSingle(e => e.EventType == EventTypes.WhitelistUpdate).Subject;
+        Ed25519Signer.Verify(stale.Ed25519PublicKey, EventSignature.BuildPayload(evt), evt.Signature).Should().BeTrue();
+    }
+
+    private sealed class RotatingOnFirstReadNodeIdentityRepo(INodeIdentityRepository inner, Action onFirstRead) : INodeIdentityRepository
+    {
+        public async Task<NodeIdentity?> GetAsync()
+        {
+            var identity = await inner.GetAsync();
+            onFirstRead();
+            return identity;
+        }
+        public Task CreateAsync(NodeIdentity identity) => inner.CreateAsync(identity);
+        public Task StoreSentinelAsync(byte[] sentinelValue) => inner.StoreSentinelAsync(sentinelValue);
+        public Task<bool> StoreSentinelIfMissingAsync(byte[] sentinelValue) => inner.StoreSentinelIfMissingAsync(sentinelValue);
+        public Task<byte[]?> GetSentinelAsync() => inner.GetSentinelAsync();
+        public Task MarkInitialSyncCompletedAsync() => inner.MarkInitialSyncCompletedAsync();
+        public Task UpgradePrivateKeyToV1Async(Guid nodeId, byte[] wrappedPrivateKey, byte[] iv) => inner.UpgradePrivateKeyToV1Async(nodeId, wrappedPrivateKey, iv);
+        public Task<(int ExpireHours, bool SlidingExpiration)> GetSessionSettingsAsync() => inner.GetSessionSettingsAsync();
+        public Task SetSessionSettingsAsync(int expireHours, bool slidingExpiration) => inner.SetSessionSettingsAsync(expireHours, slidingExpiration);
+        public Task<(DateTime ChangedAt, string ByNode)?> GetMasterPasswordNoticeAsync() => inner.GetMasterPasswordNoticeAsync();
+        public Task SetMasterPasswordNoticeAsync(DateTime changedAt, string byNode) => inner.SetMasterPasswordNoticeAsync(changedAt, byNode);
+        public Task ClearMasterPasswordNoticeAsync() => inner.ClearMasterPasswordNoticeAsync();
+        public Task<DateTime?> GetMasterPasswordChangedLocallyAtAsync() => inner.GetMasterPasswordChangedLocallyAtAsync();
+        public Task SetMasterPasswordChangedLocallyAtAsync(DateTime at) => inner.SetMasterPasswordChangedLocallyAtAsync(at);
+        public Task<string?> GetBrandNameAsync() => inner.GetBrandNameAsync();
+        public Task SetBrandNameAsync(string? brandName) => inner.SetBrandNameAsync(brandName);
+        public Task SetCanGenerateEmbeddingsAsync(bool enabled) => inner.SetCanGenerateEmbeddingsAsync(enabled);
+        public Task<bool> GetRecoveryKeyRequiredAsync() => inner.GetRecoveryKeyRequiredAsync();
+        public Task SetRecoveryKeyRequiredAsync(bool required) => inner.SetRecoveryKeyRequiredAsync(required);
+        public Task<DateTime?> GetRecoveryKeyAcknowledgedAtAsync() => inner.GetRecoveryKeyAcknowledgedAtAsync();
+        public Task SetRecoveryKeyAcknowledgedAtAsync(DateTime acknowledgedAt) => inner.SetRecoveryKeyAcknowledgedAtAsync(acknowledgedAt);
+        public Task<DateTime?> GetRecoveryKeyNoticeDismissedAtAsync() => inner.GetRecoveryKeyNoticeDismissedAtAsync();
+        public Task SetRecoveryKeyNoticeDismissedAtAsync(DateTime dismissedAt) => inner.SetRecoveryKeyNoticeDismissedAtAsync(dismissedAt);
     }
 }

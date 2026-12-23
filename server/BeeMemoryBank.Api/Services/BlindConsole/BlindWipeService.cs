@@ -108,67 +108,72 @@ public sealed class BlindWipeService(
                 $"a backup job did not stop within {DrainTimeout.TotalSeconds:0} s — nothing was wiped; try again");
         tokens.Clear();
 
-        // One barrier for every OTHER writer, taken in one documented order
-        // Maintenance below stops HTTP callers only:
+        // One barrier for every OTHER writer, taken in the one order of ExclusiveVault. Maintenance stops HTTP callers only, so:
         //
-        //   1. the event-write gate — holds new event writes off (EventApplier, the log trimmer)
-        //      and waits for the ones already running; this flow is the owner, so its own writes
-        //      pass;
-        //   2. the sync loop — paused, its cycle in flight waited out: a pull writes sync positions
-        //      outside the gate, and one landing after the wipe would resurrect mesh state on a node
-        //      the operator just disconnected;
-        //   3. the heavy-operation lock — the other flows that bulk-rewrite tbl_event take it
-        //      (compaction, snapshot restore, DEK rotation) and must not be inside this database;
+        //   1. the heavy-operation lock: the other flows that bulk-rewrite tbl_event take it (compaction, snapshot restore, DEK
+        //      rotation) and must not be inside this database;
+        //   2. the sync loop is paused and every sync session finished: a pull writes sync positions outside the event gate (one
+        //      landing after the wipe would resurrect mesh state on a node the operator just disconnected), and a cycle in the middle
+        //      of a page needs that gate for its next event;
+        //   3. the authoring barrier (a blind node authors nothing), then the event-write gate, which holds new event writes off
+        //      (EventApplier, the log trimmer) and waits for the ones already running; this flow is the owner, so its own writes pass;
         //   4. the database connections themselves — new ones wait, open ones are waited for, and a
         //      connection still open after the wait fails the wipe before anything is deleted
         //      instead of racing the deletes (the same gate the reseed cutover uses).
-        using (await EventWriteGate.Instance.QuiesceAsync(ct))
+        IDisposable? joinBarrier = null;
+        ExclusiveVaultHold? exclusive = null;
+        var inMaintenance = false;
+        try
         {
-            EventWriteGate.EnterOwnerFlow();
             maintenance.Enter("Wiping the blind node…");
+            inMaintenance = true;
             // (No session to lock: a blind node never holds a master key, so there is no session to clear.)
-            await HeavyOperationLock.Instance.WaitAsync(ct);
-            IDisposable? joinBarrier = null;
             try
             {
-                // 0. a join that waits for a full node (a probe, a redemption, a status question) is cancelled and awaited, and no new one starts until the wipe is over: it would
-                //    otherwise come back from the full node after the deletes and write its record and its pairing state into the node the wipe has just emptied.
-                if (join is not null)
-                {
-                    try
-                    {
-                        joinBarrier = await join.QuiesceAsync(DrainTimeout, ct);
-                    }
-                    catch (TimeoutException)
-                    {
-                        throw new BlindWipeRefusedException(
-                            $"a join did not stop within {DrainTimeout.TotalSeconds:0} s — nothing was wiped; try again");
-                    }
-                }
-                using var syncPaused = await syncScheduler.PauseAsync(ct);
-                using var drained = connFactory.BeginQuiesce();
+                exclusive = await ExclusiveVault.EnterAsync(new ExclusiveVaultOptions { Scheduler = syncScheduler, Wait = DrainTimeout }, ct);
+            }
+            catch (ExclusiveVaultBusyException ex)
+            {
+                throw new BlindWipeRefusedException($"{ex.Step} did not finish within {DrainTimeout.TotalSeconds:0} s — nothing was wiped; try again");
+            }
+            using var ownerFlow = EventWriteGate.EnterOwnerFlow();
+
+            // 0. a join that waits for a full node (a probe, a redemption, a status question) is cancelled and awaited, and no new one starts until the wipe is over: it would
+            //    otherwise come back from the full node after the deletes and write its record and its pairing state into the node the wipe has just emptied.
+            if (join is not null)
+            {
                 try
                 {
-                    await connFactory.WaitDrainedAsync(DrainTimeout, ct);
+                    joinBarrier = await join.QuiesceAsync(DrainTimeout, ct);
                 }
                 catch (TimeoutException)
                 {
                     throw new BlindWipeRefusedException(
-                        $"a database connection stayed in use for {DrainTimeout.TotalSeconds:0} s — nothing was wiped; try again");
+                        $"a join did not stop within {DrainTimeout.TotalSeconds:0} s — nothing was wiped; try again");
                 }
-
-                WipeVaultDatabase();
-                DeleteBlindFiles();
-                FolderAccessService.InvalidateAll();
-                await RecreateIdentityAsync(identity.DisplayName);
             }
-            finally
+            using var drained = connFactory.BeginQuiesce();
+            try
             {
-                joinBarrier?.Dispose();
-                jobs.EndWipe();
-                HeavyOperationLock.Instance.Release();
-                maintenance.Exit();
+                await connFactory.WaitDrainedAsync(DrainTimeout, ct);
             }
+            catch (TimeoutException)
+            {
+                throw new BlindWipeRefusedException(
+                    $"a database connection stayed in use for {DrainTimeout.TotalSeconds:0} s — nothing was wiped; try again");
+            }
+
+            WipeVaultDatabase();
+            DeleteBlindFiles();
+            FolderAccessService.InvalidateAll();
+            await RecreateIdentityAsync(identity.DisplayName);
+        }
+        finally
+        {
+            joinBarrier?.Dispose();
+            jobs.EndWipe();
+            exclusive?.Dispose();
+            if (inMaintenance) maintenance.Exit();
         }
     }
 
@@ -218,7 +223,7 @@ public sealed class BlindWipeService(
         Exec(conn, "PRAGMA foreign_keys = OFF");
         try
         {
-            using (var tx = conn.BeginTransaction())
+            using (var tx = conn.BeginWriteTransaction())
             {
                 // Live schema, not a hand list — same reasoning as NodeResetService: a hand list
                 // can omit a table a later migration adds, and the omitted table is exactly what

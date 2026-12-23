@@ -1,0 +1,51 @@
+{
+  "_comment": "How the BMB test suite is cut into shards and where each part runs. No machine data here: machines live in a private machines file (see machines.example.json).",
+  "projects_glob": "tests/*/*.Tests.csproj",
+  "solution": "BeeMemoryBank.slnx",
+  "build_exclude": ["^mobile/", "\\.Windows\\.csproj$"],
+  "configuration": "Debug",
+  "defaults": {
+    "threads": 2,
+    "hang_timeout": "300s",
+    "hang_dump": "none",
+    "timeout_factor": 4,
+    "timeout_min": 900
+  },
+  "projects": {
+    "BeeMemoryBank.Integration.Tests": {"threads": 1},
+    "BeeMemoryBank.Platforms.Apple.Tests": {"prefer_os": ["macos"]},
+    "BeeMemoryBank.BlindDesktop.MacOS.Tests": {"prefer_os": ["macos"]},
+    "BeeMemoryBank.MacFullPackage.Tests": {"prefer_os": ["macos"]},
+    "BeeMemoryBank.BlindIos.Tests": {"prefer_os": ["macos"]},
+    "BeeMemoryBank.FullIos.Tests": {"prefer_os": ["macos"]},
+    "BeeMemoryBank.BlindDesktop.Tests": {"prefer_os": ["windows", "macos"]},
+    "BeeMemoryBank.Desktop.Tests": {"prefer_os": ["windows", "macos"]}
+  },
+  "needs": [
+    {"cap": "node", "classes": "^(AdminPagesScriptTests|BusyHelperBehaviorTests|Dream[A-Za-z0-9]*|NetworkMapModelTests|SiteSpaNavigationTests|UsersPageScriptTests|BlindConsoleTests)$",
+     "_why": "these run page scripts with Node.js; with node the run sets BMB_REQUIRE_NODE=1, without it they would only skip"}
+  ],
+  "every_os": {"classes": "^(FullNodeBaselineTests|BlindNodeBaselineTests|BlindRouteMatrixTests|BaselineStoreTests|MigrationManifestTests|ClearFieldGoldenTests|KeySlotWritersInventoryTests|PeerAddressWritersInventoryTests|ExceptionTextSitesInventoryTests|KeyStringSitesTests|BootStoreTests|VaultBoundaryListTests)$",
+    "_why": "goldens and inventories can depend on the OS (the full node's DI container differs on Linux: no OS secret store): with machines of several OSes, these run once on each"},
+  "locks": [
+    {"name": "mdns", "classes": "Mdns|LanDirectSync|LanChannel", "_why": "real multicast on the LAN: one at a time per machine, never in a container"}
+  ],
+  "env": {
+    "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+    "DOTNET_NOLOGO": "1",
+    "DOTNET_CLI_UI_LANGUAGE": "en",
+    "VSLANG": "1033",
+    "DOTNET_hostBuilder__reloadConfigOnChange": "false",
+    "DOTNET_USE_POLLING_FILE_WATCHER": "1",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "_culture": "the same culture as GitHub's ubuntu runners (invariant): some tests hard-code invariant formats such as '42 %'; under en_US they read '42%'"
+  },
+  "env_with_node": {"BMB_REQUIRE_NODE": "1"},
+  "git_blob_lists": ["tests/BeeMemoryBank.Storage.Tests/LegacyChain/blobs.txt"],
+  "shard": {"per_slot": 6, "min_secs": 30, "max_secs": 150, "unknown_test_secs": 0.5},
+  "known_env_failures": [
+    {"match": "^BeeMemoryBank\\.BlindMobile\\.Tests\\.", "message": "build the|must exist at|build .*first|maui-android workload",
+     "reason": "reads the Android apps' build output (mobile/*/bin|obj Release net10.0-android): needs the Android workload and a Release build of the apps, which a test build does not make"}
+  ]
+}

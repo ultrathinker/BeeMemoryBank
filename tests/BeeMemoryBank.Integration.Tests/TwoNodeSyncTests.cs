@@ -140,8 +140,10 @@ public class TwoNodeSyncTests : IAsyncLifetime
             var resp = await _clientA.SendAsync(req);
             resp.EnsureSuccessStatusCode();
             var result = await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOpts);
-            // Behavior is unchanged: the event is still skipped-and-continue, never applied.
-            result.GetProperty("skipped").GetInt32().Should().Be(1);
+            // Never applied. "Skipped" (send it again) while its budget lasts, "dropped" (not again) with the attempt that uses it up.
+            var last = i == SyncEventQuarantine.QuarantineThreshold - 1;
+            result.GetProperty("skipped").GetInt32().Should().Be(last ? 0 : 1);
+            result.GetProperty("dropped").GetInt32().Should().Be(last ? 1 : 0);
             result.GetProperty("applied").GetInt32().Should().Be(0);
         }
 

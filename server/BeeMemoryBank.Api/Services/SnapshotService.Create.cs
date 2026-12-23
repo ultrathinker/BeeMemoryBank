@@ -25,6 +25,9 @@ public partial class SnapshotService
     /// <summary>Test seam (BMB-304): the free memory the container steps are measured against instead of what the runtime says; a test sets a ceiling here.</summary>
     internal long? FreeMemoryOverride { get; set; }
 
+    /// <summary>Tests only: the free space the check before a snapshot is made sees, instead of the drive's.</summary>
+    internal long? FreeDiskOverride { get; set; }
+
     /// <summary>The fingerprint of the master DEK a join snapshot is sealed under, or null while the vault is locked (the join cache key).</summary>
     public string? JoinKeyFingerprint() => _keys?.GetJoinKeyFingerprint();
 
@@ -55,6 +58,8 @@ public partial class SnapshotService
     /// A file there is invisible to listing, retention and delete, which only read the snapshots directory.</param>
     /// <param name="sealForJoin">After activation (docs/design/step-a-spec.md 11): the database entry is a BMBCH1 container under the master DEK
     /// ("dbCipher": "bmbch1" in the manifest) instead of plain SQLite. Refuses while the vault is locked; wins over <paramref name="encryptDb"/>.</param>
+    /// <param name="forJoin">The snapshot a new node starts from: it also says what its data already reflects (this node's pull
+    /// positions in the signed manifest; the purge trace, the replay shield and the covered events in the database).</param>
     /// <remarks>
     /// On a sealed node (docs/design/step-b-spec.md 8.1, 8.3) the working copy is a <c>VACUUM INTO</c> of the keyed vault, so it is encrypted with the
     /// vault's page key at every moment; it is filtered through keyed connections, and its database entry is a container built from its plain image
@@ -68,7 +73,8 @@ public partial class SnapshotService
         SnapshotAdditions? additions = null,
         string? outputDirectory = null,
         bool sealForJoin = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forJoin = false)
     {
         // A sealed node never writes a plain image (spec 8.1): the only container writer it has for a join is sealForJoin.
         if (_connFactory.IsSealed && !encryptDb && !sealForJoin)
@@ -92,7 +98,7 @@ public partial class SnapshotService
                 // a disk-space refusal to a "continue without a backup?" admin prompt and every
                 // other refusal to a plain failure — the exception type is the contract; never rely
                 // on message text.
-                if (tempDriveInfo.AvailableFreeSpace < requiredBytes)
+                if ((FreeDiskOverride ?? tempDriveInfo.AvailableFreeSpace) < requiredBytes)
                     throw new InsufficientDiskSpaceException(
                         $"Insufficient disk space for snapshot: need ~{requiredBytes / (1024 * 1024)}MB in {tempDriveInfo.Name}, have {tempDriveInfo.AvailableFreeSpace / (1024 * 1024)}MB");
                 // The database entry of an encrypted snapshot is one AES-GCM message, held in memory as one buffer (BMB-304): ask for that room now, before
@@ -105,7 +111,7 @@ public partial class SnapshotService
                     MemoryBudget.RequireFree(image + Bmbdb2Container.OverheadV2 + MemoryBudget.Slack,
                         $"Making the snapshot of a {Math.Max(1, image / (1024 * 1024))} MB database", FreeMemoryOverride);
                 }
-                if (snapshotsDriveInfo.AvailableFreeSpace < requiredBytes)
+                if ((FreeDiskOverride ?? snapshotsDriveInfo.AvailableFreeSpace) < requiredBytes)
                     throw new InsufficientDiskSpaceException(
                         $"Insufficient disk space for snapshot: need ~{requiredBytes / (1024 * 1024)}MB in {snapshotsDriveInfo.Name}, have {snapshotsDriveInfo.AvailableFreeSpace / (1024 * 1024)}MB");
             }
@@ -127,6 +133,12 @@ public partial class SnapshotService
                 cmd.CommandText = $"VACUUM INTO '{tempDb.Replace("'", "''")}'";
                 cmd.ExecuteNonQuery();
             }
+            using (var staged = OpenStaged(tempDb))
+                Fts5IndexVerifier.VerifyAndRebuild(staged);
+
+            // Read from the copy, so that positions and covered events are of the same moment as the data: an event that
+            // arrives while the snapshot is made is in neither, and the joiner gets it.
+            var positions = forJoin ? PrepareJoinState(tempDb) : null;
 
             // Every change to the copy comes BEFORE its final compaction. A row updated or deleted
             // afterwards would only be gone from queries: SQLite leaves the old bytes in free and
@@ -134,7 +146,7 @@ public partial class SnapshotService
             // nulled embedding projection was still readable in the raw package).
             additions?.AdjustDb(tempDb);
             if (filterSecrets)
-                FilterSecretsFrom(tempDb, additions?.KeepTables);
+                FilterSecretsFrom(tempDb, forJoin ? [.. additions?.KeepTables ?? [], .. SnapshotTableImport.JoinState] : additions?.KeepTables);
             else if (additions != null)
                 CompactInPlace(tempDb);
 
@@ -273,6 +285,9 @@ public partial class SnapshotService
             // (SaveUploadedAsync) requires this field to find the originator in whitelist.
             if (producerNodeId != null)
                 manifestDict["producerNodeId"] = producerNodeId.ToString();
+
+            if (positions != null)
+                manifestDict["positions"] = positions;
 
             if (cpSequenceNum != null)
             {

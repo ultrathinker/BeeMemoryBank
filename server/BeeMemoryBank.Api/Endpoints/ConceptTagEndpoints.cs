@@ -1,9 +1,9 @@
 using BeeMemoryBank.Api.Helpers;
 using BeeMemoryBank.Api.Models;
+using BeeMemoryBank.Api.Services;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
-using Microsoft.Extensions.Caching.Memory;
 using BeeMemoryBank.Core.Exceptions;
 
 namespace BeeMemoryBank.Api.Endpoints;
@@ -29,30 +29,24 @@ public static class ConceptTagEndpoints
         }).RequireInternalKey().WithTags("ConceptTags");
 
         // GET /api/concept-tags/graph — get concept tag connections for graph visualization
-        app.MapGet("/api/concept-tags/graph", async (HttpContext ctx, IConceptTagRepository conceptTagRepo, IMemoryCache cache) =>
+        app.MapGet("/api/concept-tags/graph", async (IConceptTagRepository conceptTagRepo, CallerScopeHolder scopeHolder, ScopedMemoryCache cache) =>
         {
-
-            var userKey = ctx.User.Identity?.Name ?? "anon";
-            var cacheKey = $"concept_graph_{userKey}";
-            if (!cache.TryGetValue(cacheKey, out List<ConceptGraphEdge>? edges) || edges == null)
-            {
-                edges = await conceptTagRepo.GetGraphDataAsync();
-                cache.Set(cacheKey, edges, TimeSpan.FromMinutes(5));
-            }
+            var edges = await cache.GetOrCreateAsync(
+                scopeHolder.Scope,
+                "concept_graph",
+                TimeSpan.FromMinutes(5),
+                () => conceptTagRepo.GetGraphDataAsync());
             return Results.Ok(edges.Select(e => new { source = e.Source, target = e.Target, weight = e.Weight }));
         }).RequireInternalKey().WithTags("ConceptTags");
 
         // GET /api/concept-tags/graph/home — home graph view with base + pulse node groups
-        app.MapGet("/api/concept-tags/graph/home", async (HttpContext ctx, IConceptTagRepository conceptTagRepo, IMemoryCache cache) =>
+        app.MapGet("/api/concept-tags/graph/home", async (IConceptTagRepository conceptTagRepo, CallerScopeHolder scopeHolder, ScopedMemoryCache cache) =>
         {
-
-            var userKey = ctx.User.Identity?.Name ?? "anon";
-            var cacheKey = $"concept_graph_home_{userKey}";
-            if (!cache.TryGetValue(cacheKey, out ConceptTagGraphData? data) || data == null)
-            {
-                data = await conceptTagRepo.GetHomeGraphAsync();
-                cache.Set(cacheKey, data, TimeSpan.FromMinutes(5));
-            }
+            var data = await cache.GetOrCreateAsync(
+                scopeHolder.Scope,
+                "concept_graph_home",
+                TimeSpan.FromMinutes(5),
+                () => conceptTagRepo.GetHomeGraphAsync());
             return Results.Ok(new
             {
                 nodes = data.Nodes.Select(n => new { name = n.Name, articleCount = n.ArticleCount, group = n.Group, totalNeighbors = n.TotalNeighbors }),
@@ -143,7 +137,9 @@ public static class ConceptTagEndpoints
             // tag set read back inside it. A bare repository write stores them here and tells no
             // peer — and the next article_update arriving from any other node carries that node's
             // tag-less view, which ApplyArticleUpdateCore then applies, wiping them locally too.
-            await articleService.UpdateAsync(id, tags: req.ConceptTags);
+            if (!ArticleEndpoints.TryReadIfMatch(ctx, out var expectedVersion, out var badHeader))
+                return badHeader!;
+            await articleService.UpdateAsync(id, tags: req.ConceptTags, expectedVersion: expectedVersion);
             var conceptTags = await conceptTagRepo.GetByArticleIdAsync(id);
             return Results.Ok(new { conceptTags });
         }).RequireInternalKey().WithTags("ConceptTags");

@@ -7,7 +7,7 @@ namespace BeeMemoryBank.Cli.Commands;
 /// <c>bmb rekey --data D [--password-stdin] [--progress-json]</c> (rekey-offline.md §8.4): the offline content re-key,
 /// with the node stopped. Exit codes: 0 done, 2 the pre-flight refused (nothing was created), 3 failed before the swap
 /// (the old vault is in use), 4 the swap is pending (the next start finishes it). With <c>--progress-json</c> every
-/// event is one JSON line on stdout, and the last one is <c>{"result":...,"report":...}</c>.
+/// event is one JSON line on stdout, and the last one is <c>{"next":...,"result":...,"report":...,"message":...}</c>.
 /// </summary>
 public static class RekeyCommand
 {
@@ -41,11 +41,26 @@ public static class RekeyCommand
             Sealed = sealedSource.Options,
         }, ct);
 
-        if (progressJson)
-            Console.Out.WriteLine(JsonSerializer.Serialize(new { result = outcome.Result, report = outcome.ReportPath, message = outcome.Message }));
-        else
-            await (outcome.Exit == RekeyExit.Done ? Console.Out : Console.Error).WriteLineAsync(outcome.Message);
+        WriteOutcome(outcome, progressJson, Console.Out, Console.Error);
         return (int)outcome.Exit;
+    }
+
+    /// <summary>The first thing to do after a re-key: whoever holds a copy of the old vault holds this node's old identity key too.</summary>
+    public const string NextStep =
+        "First, start this node and give it a new identity key (Admin > Identity key, or bmb node rekey), before you pair or join anything: " +
+        "a copy of the old vault holds the old one.";
+
+    /// <summary>The end of the command: what to do next, if the vault has its new key, and what happened.</summary>
+    public static void WriteOutcome(RekeyOutcome outcome, bool progressJson, TextWriter stdout, TextWriter stderr)
+    {
+        var next = outcome.Exit is RekeyExit.Done or RekeyExit.SwapPending ? NextStep : null;
+        if (progressJson)
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new { next, result = outcome.Result, report = outcome.ReportPath, message = outcome.Message }));
+            return;
+        }
+        if (next is not null) stdout.WriteLine(next);
+        (outcome.Exit == RekeyExit.Done ? stdout : stderr).WriteLine(outcome.Message);
     }
 
     private static string? PromptNoEcho(string prompt)

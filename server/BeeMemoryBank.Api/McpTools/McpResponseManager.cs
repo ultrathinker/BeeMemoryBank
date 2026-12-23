@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BeeMemoryBank.Api.Helpers;
+using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
 using Microsoft.AspNetCore.Http;
@@ -121,6 +122,17 @@ public class McpResponseManager(string dataPath, IHttpContextAccessor httpContex
         return true;
     }
 
+    private readonly McpRequestMemory _requests = new();
+
+    /// <summary>
+    /// Runs a write once per (caller, tool, <paramref name="requestId"/>) within ten minutes: a repeat gets the first answer. Without a
+    /// requestId the write simply runs.
+    /// </summary>
+    /// <param name="arguments">What the call asks for; the same id with something else is refused.</param>
+    /// <param name="write">The write: its answer, and whether it wrote (an answer of a refusal is not remembered).</param>
+    public Task<string> OnceAsync(string tool, string? requestId, object arguments, Func<Task<(string Answer, bool Wrote)>> write) =>
+        _requests.OnceAsync(CurrentCallerKey, tool, requestId, arguments, write);
+
     public string ProcessResponse(string response)
     {
         var limit = MaxTokens;
@@ -156,7 +168,8 @@ public class McpResponseManager(string dataPath, IHttpContextAccessor httpContex
         // 90% of budget for content, 10% for warning
         var targetBytes = (int)(limit * 3.0 * 0.9);
         var charPos = TokenEstimator.FindCharPositionForByteLimit(response, targetBytes);
-        var truncated = response[..charPos].TrimEnd() + "\n... [TRUNCATED]";
+        // Nothing is trimmed: the next chunk starts exactly where this one ends.
+        var truncated = response[..charPos] + "\n... [TRUNCATED]";
         var remainingTokens = TokenEstimator.EstimateTokens(response[charPos..]);
 
         var warning = $"\n⚠️ TRUNCATED: Response too large (~{tokens} tokens, limit {limit}). " +
@@ -268,7 +281,7 @@ public class McpResponseManager(string dataPath, IHttpContextAccessor httpContex
 
         var targetBytes = (int)(effectiveLimit * 3.0 * 0.9);
         var charPos = TokenEstimator.FindCharPositionForByteLimit(remaining, targetBytes);
-        var truncated = remaining[..charPos].TrimEnd() + "\n... [TRUNCATED]";
+        var truncated = remaining[..charPos] + "\n... [TRUNCATED]";
         var newOffset = offset + charPos;
         var remainingTokens = TokenEstimator.EstimateTokens(remaining[charPos..]);
 
@@ -333,6 +346,112 @@ public class McpResponseManager(string dataPath, IHttpContextAccessor httpContex
         finally
         {
             Array.Clear(masterDek);
+        }
+    }
+
+    private static readonly byte[] CursorAadPrefix = "bmb-mcp-log-cursor-v1"u8.ToArray();
+
+    private static byte[] CursorAadFor(string owner, string filterBinding) =>
+        [.. CursorAadPrefix, .. Encoding.UTF8.GetBytes($"|{owner}|{filterBinding}")];
+
+    /// <summary>
+    /// Seals a log-pagination sequence cursor under the node's master DEK, bound via AAD to the
+    /// current caller and the active query filters, using the same encryption primitive as
+    /// <c>bee_continue</c>. Never exposes raw row numbers to callers. The sequence number is
+    /// formatted to a fixed width so the sealed cursor length never leaks its magnitude.
+    /// </summary>
+    internal bool TrySealCursor(long sequenceNum, string filterBinding, out string? cursor) =>
+        TrySealCursor(sequenceNum, filterBinding, session.GetMasterDek, out cursor);
+
+    internal bool TrySealCursor(long sequenceNum, string filterBinding, Func<byte[]> getMasterDek, out string? cursor)
+    {
+        cursor = null;
+        if (sequenceNum < 0 || !session.IsUnlocked)
+            return false;
+
+        byte[]? masterDek = null;
+        try
+        {
+            masterDek = getMasterDek();
+            var payload = sequenceNum.ToString("D19", System.Globalization.CultureInfo.InvariantCulture);
+            var (ciphertext, iv) = ArticleEncryptor.Encrypt(payload, masterDek, CursorAadFor(CurrentCallerKey, filterBinding));
+            var raw = new byte[1 + iv.Length + ciphertext.Length];
+            raw[0] = (byte)iv.Length;
+            iv.CopyTo(raw, 1);
+            ciphertext.CopyTo(raw, 1 + iv.Length);
+            cursor = Convert.ToBase64String(raw).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            return true;
+        }
+        catch (SessionLockedException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (masterDek is not null)
+                Array.Clear(masterDek);
+        }
+    }
+
+    /// <summary>
+    /// Opens an opaque log-pagination cursor sealed by <see cref="TrySealCursor"/>. Returns a uniform
+    /// refusal for malformed, tampered, cross-caller, cross-filter or post-rotation cursors so the
+    /// endpoint never acts as an oracle.
+    /// </summary>
+    internal (bool Ok, long SequenceNum, string? Error) TryOpenCursor(string cursor, string filterBinding) =>
+        TryOpenCursor(cursor, filterBinding, session.GetMasterDek);
+
+    internal (bool Ok, long SequenceNum, string? Error) TryOpenCursor(string cursor, string filterBinding, Func<byte[]> getMasterDek)
+    {
+        if (!session.IsUnlocked)
+            return (false, 0, "Vault is locked. Unlock it, then call bee_get_log again.");
+
+        const string invalid = "Invalid or expired cursor for this query. Restart without cursor.";
+        byte[] raw;
+        try
+        {
+            var b64 = cursor.Replace('-', '+').Replace('_', '/');
+            var pad = b64.Length % 4;
+            if (pad == 2) b64 += "==";
+            else if (pad == 3) b64 += "=";
+            else if (pad == 1) return (false, 0, invalid);
+            raw = Convert.FromBase64String(b64);
+        }
+        catch (FormatException)
+        {
+            return (false, 0, invalid);
+        }
+
+        if (raw.Length < 2)
+            return (false, 0, invalid);
+        var ivLen = raw[0];
+        if (ivLen == 0 || 1 + ivLen >= raw.Length)
+            return (false, 0, invalid);
+
+        var iv = raw.AsSpan(1, ivLen).ToArray();
+        var ciphertext = raw.AsSpan(1 + ivLen).ToArray();
+        byte[]? masterDek = null;
+        try
+        {
+            masterDek = getMasterDek();
+            var text = ArticleEncryptor.Decrypt(ciphertext, iv, masterDek, CursorAadFor(CurrentCallerKey, filterBinding));
+            return text.Length == 19
+                   && long.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seq)
+                ? (true, seq, null)
+                : (false, 0, invalid);
+        }
+        catch (SessionLockedException)
+        {
+            return (false, 0, "Vault is locked. Unlock it, then call bee_get_log again.");
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException or ArgumentException)
+        {
+            return (false, 0, invalid);
+        }
+        finally
+        {
+            if (masterDek is not null)
+                Array.Clear(masterDek);
         }
     }
 
