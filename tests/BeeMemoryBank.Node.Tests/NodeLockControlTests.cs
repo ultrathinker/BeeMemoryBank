@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -205,7 +204,8 @@ public class NodeLockControlTests : IAsyncLifetime
     [Fact]
     public async Task WhenNothingListensWhereTheApiWas_503_Quickly_WithAFixedText()
     {
-        using var client = await StartFrontAsync($"http://127.0.0.1:{FreePort()}");
+        using var nobody = new DeadPort();
+        using var client = await StartFrontAsync(nobody.Url);
 
         var clock = Stopwatch.StartNew();
         var response = await client.SendAsync(LockRequest());
@@ -249,7 +249,8 @@ public class NodeLockControlTests : IAsyncLifetime
         using var badFront = await StartFrontAsync(badApi);
         var slowApi = await StartApiStubAsync(delay: TimeSpan.FromSeconds(30));
         using var slowFront = await StartFrontAsync(slowApi, apiTimeout: TimeSpan.FromMilliseconds(200));
-        using var deadFront = await StartFrontAsync($"http://127.0.0.1:{FreePort()}");
+        using var nobody = new DeadPort();
+        using var deadFront = await StartFrontAsync(nobody.Url);
 
         var seen = new List<string>();
         foreach (var (client, key, ip) in new[]
@@ -290,15 +291,6 @@ public class NodeLockControlTests : IAsyncLifetime
     {
         FluentActions.Invoking(() => new NodeLockControl("http://127.0.0.1:1", "")).Should().Throw<ArgumentException>();
         FluentActions.Invoking(() => new NodeLockControl(" ", "key")).Should().Throw<ArgumentException>();
-    }
-
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
     }
 
     private sealed class RemoteIpFromHeader : IStartupFilter

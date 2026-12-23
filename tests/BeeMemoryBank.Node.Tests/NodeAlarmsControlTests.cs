@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -209,7 +208,8 @@ public class NodeAlarmsControlTests : IAsyncLifetime
     [Fact]
     public async Task WhenNothingListensWhereTheApiWas_503()
     {
-        using var client = await StartFrontAsync($"http://127.0.0.1:{FreePort()}");
+        using var nobody = new DeadPort();
+        using var client = await StartFrontAsync(nobody.Url);
 
         var response = await client.SendAsync(AlarmsRequest());
 
@@ -224,7 +224,8 @@ public class NodeAlarmsControlTests : IAsyncLifetime
         using var okFront = await StartFrontAsync(okApi);
         var badApi = await StartApiStubAsync(StatusCodes.Status500InternalServerError);
         using var badFront = await StartFrontAsync(badApi);
-        using var deadFront = await StartFrontAsync($"http://127.0.0.1:{FreePort()}");
+        using var nobody = new DeadPort();
+        using var deadFront = await StartFrontAsync(nobody.Url);
 
         var seen = new List<string>();
         foreach (var (client, key, ip) in new[]
@@ -256,15 +257,6 @@ public class NodeAlarmsControlTests : IAsyncLifetime
     {
         FluentActions.Invoking(() => new NodeAlarmsControl("http://127.0.0.1:1", "")).Should().Throw<ArgumentException>();
         FluentActions.Invoking(() => new NodeAlarmsControl(" ", "key")).Should().Throw<ArgumentException>();
-    }
-
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
     }
 
     private sealed class RemoteIpFromHeader : IStartupFilter

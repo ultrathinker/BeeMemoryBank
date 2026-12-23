@@ -19,7 +19,8 @@ jobs:
   test-shards:
     name: Test shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A shard takes 45 to 52 minutes on a usual runner and over 60 on a slow one.
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
