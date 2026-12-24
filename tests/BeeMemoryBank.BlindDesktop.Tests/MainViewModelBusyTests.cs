@@ -44,7 +44,7 @@ public sealed class MainViewModelBusyTests
         await WaitFor(() => !vm.IsBusy);
         await WaitFor(() => vm.Detail?.Id == entry.Id);
         vm.ShowAdd.Should().BeFalse("the new account is shown, waiting for its owner");
-        vm.Detail!.AwaitingOwner.Should().BeTrue();
+        await WaitFor(() => vm.Detail?.AwaitingOwner == true);   // the page is put up first and filled a moment later, on the thread of the refresh
         vm.Dispose();
     }
 

@@ -30,13 +30,13 @@ public sealed class MainViewModelStoreTests
             });
 
         await vm.RefreshAsync();
-        await WaitFor(() => vm.Detail!.Panel!.StoreText.Contains("Changes since: 7", StringComparison.Ordinal));
+        await WaitFor(() => vm.Detail?.Panel?.StoreText.Contains("Changes since: 7", StringComparison.Ordinal) == true);
         lock (asked) asked.Should().OnlyContain(id => id == first.Id);
 
         vm.SelectedRow = vm.Rows[1];
         await WaitFor(() => vm.Detail?.Id == second.Id);
         await WaitFor(() => { lock (asked) return asked.Contains(second.Id); });
-        await WaitFor(() => vm.Detail!.Panel!.StoreText.Contains("Changes since: 3", StringComparison.Ordinal));
+        await WaitFor(() => vm.Detail?.Panel?.StoreText.Contains("Changes since: 3", StringComparison.Ordinal) == true);
         vm.Dispose();
     }
 }

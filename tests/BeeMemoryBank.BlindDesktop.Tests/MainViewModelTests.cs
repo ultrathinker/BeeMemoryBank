@@ -103,7 +103,7 @@ public sealed class MainViewModelTests
         rig.Vm.SelectedRow = rig.Vm.Rows[1];
 
         await WaitFor(() => rig.Vm.Detail?.Id == second.Id);
-        rig.Vm.Detail!.Name.Should().Be("Paris");
+        await WaitFor(() => rig.Vm.Detail?.Name == "Paris");   // the page is put up first and filled a moment later, on the thread of the refresh
         rig.Vm.SelectedRow!.Id.Should().Be(second.Id);
     }
 
