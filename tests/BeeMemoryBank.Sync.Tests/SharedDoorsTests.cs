@@ -264,12 +264,16 @@ public class SharedDoorsTests : SyncTestFixture, IAsyncLifetime
         await pub.NotifyChangedAsync(immediate: false);
         await pub.NotifyChangedAsync(immediate: false);
         await pub.NotifyChangedAsync(immediate: false);
-        await Task.Delay(350);
-
-        var events = (await EventLogRepo.GetAllAfterSequenceAsync(0, 100))
+        async Task<List<SyncEvent>> DoorEvents() => (await EventLogRepo.GetAllAfterSequenceAsync(0, 100))
             .Where(e => e.EventType == EventTypes.SuperadminDoorsSet)
             .ToList();
-        events.Should().HaveCount(2);
+
+        // Waited for, however long a busy machine takes; then a little longer, for a second publish that must not come.
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while ((await DoorEvents()).Count < 2 && DateTime.UtcNow < deadline) await Task.Delay(50);
+        await Task.Delay(350);
+
+        (await DoorEvents()).Should().HaveCount(2);
     }
 
     private static SyncEvent SignEvent(

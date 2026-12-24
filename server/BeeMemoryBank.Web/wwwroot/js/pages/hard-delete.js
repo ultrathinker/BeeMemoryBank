@@ -288,6 +288,7 @@
     const restoreTargetName = document.getElementById('restore-target-name');
     const restoreArticleNote = document.getElementById('restore-article-note');
     const restoreFolderNote = document.getElementById('restore-folder-note');
+    const restoreFolderInput = document.getElementById('restore-folder-input');
     const btnRestoreCancel = document.getElementById('btn-restore-cancel');
     const btnRestoreConfirm = document.getElementById('btn-restore-confirm');
     let restoreItem = null;
@@ -301,6 +302,12 @@
         if (restoreTargetName) restoreTargetName.textContent = '[RESTORED] ' + item.title;
         if (restoreArticleNote) restoreArticleNote.style.display = item.type === 'article' ? 'inline' : 'none';
         if (restoreFolderNote) restoreFolderNote.style.display = item.type === 'folder' ? 'inline' : 'none';
+        if (restoreFolderInput) {
+            // The folder of the deletion is gone: the path kept in the trash is offered, and may be changed.
+            const asks = item.type === 'article' && !item.restoreFolder;
+            restoreFolderInput.style.display = asks ? 'block' : 'none';
+            restoreFolderInput.value = asks ? item.path : '';
+        }
         dlgRestore?.show();
     }
 
@@ -310,9 +317,10 @@
         btnRestoreConfirm.addEventListener('click', async () => {
             if (!restoreItem) return;
             const item = restoreItem;
+            const chosen = item.type === 'article' && !item.restoreFolder ? (restoreFolderInput?.value || '').trim() : '';
             const url = item.type === 'folder'
                 ? `/api-proxy/hard-delete/restore/folder/${item.id}`
-                : `/api-proxy/hard-delete/restore/article/${item.id}`;
+                : `/api-proxy/hard-delete/restore/article/${item.id}` + (chosen ? `?folder=${encodeURIComponent(chosen)}` : '');
             // A long operation (BMB-311): a folder comes back with everything in it; a refusal is written in the dialog, next to the button.
             await bmbBusy.run(btnRestoreConfirm, async function () {
                 const afInput = document.querySelector('input[name="__RequestVerificationToken"]');

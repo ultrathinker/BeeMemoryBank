@@ -8,6 +8,7 @@ using BeeMemoryBank.BlindDesktop.Platform;
 using BeeMemoryBank.BlindMobile.Services.Blind;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services.BlindPhone;
+using BeeMemoryBank.TestSupport;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -59,25 +60,42 @@ public sealed class DesktopEndToEndTests
         Directory.CreateDirectory(work);
         using var log = new E2ELog(Path.Combine(work, "e2e.log"));
 
-        var container = $"bmb-e2e-desk-{runId}-blind";
+        var baseContainer = $"bmb-e2e-desk-{runId}-blind";
+        var container = baseContainer;
         var volumes = new[] { $"bmb-e2e-desk-{runId}-data", $"bmb-e2e-desk-{runId}-backups" };
-        var blindPort = FreePort();
-        var consolePort = FreePort();
+        var blindPort = 0;
         FullNode? nodeA = null, nodeB = null;
         BlindDesktopRuntime? app = null;
         try
         {
             // 1. the listener (Docker blind node) and the PC (full node A), paired
-            log.Step("starting container " + container + " from " + image);
-            var run = Shell.Run("docker", "run", "-d", "--name", container, "--hostname", "bmb-blind",
-                "-p", $"127.0.0.1:{blindPort}:5610", "-p", $"127.0.0.1:{consolePort}:5611",
-                "-v", volumes[0] + ":/app/data", "-v", volumes[1] + ":/backups",
-                "-e", "ASPNETCORE_ENVIRONMENT=Production", "-e", $"BMB_PUBLIC_ADDRESS=https://127.0.0.1:{blindPort}", image);
+            var dockerAttempt = 0;
+            var run = PortBinding.Bind(port =>
+            {
+                dockerAttempt++;
+                var consolePort = PortBinding.PickFreePort();
+                if (consolePort == port) throw new SocketException((int)SocketError.AddressAlreadyInUse);
+                var candidate = dockerAttempt == 1 ? baseContainer : $"{baseContainer}-{dockerAttempt}";
+                log.Step("starting container " + candidate + " from " + image);
+                var result = Shell.Run("docker", "run", "-d", "--name", candidate, "--hostname", "bmb-blind",
+                    "-p", $"127.0.0.1:{port}:5610", "-p", $"127.0.0.1:{consolePort}:5611",
+                    "-v", volumes[0] + ":/app/data", "-v", volumes[1] + ":/backups",
+                    "-e", "ASPNETCORE_ENVIRONMENT=Production", "-e", $"BMB_PUBLIC_ADDRESS=https://127.0.0.1:{port}", image);
+                if (result.ExitCode != 0 && IsPortInUseError(result.Error))
+                {
+                    // Docker keeps the container it could not start.
+                    Shell.Run("docker", "rm", "-f", candidate);
+                    throw new SocketException((int)SocketError.AddressAlreadyInUse);
+                }
+                container = candidate;
+                blindPort = port;
+                return result;
+            });
             log.Check("blind node container starts", run.ExitCode == 0, run.Error);
             await log.WaitFor("blind node healthy", TimeSpan.FromMinutes(3),
                 () => Shell.Run("docker", "inspect", "-f", "{{.State.Health.Status}}", container).Output.Trim() == "healthy");
 
-            nodeA = await FullNode.StartAsync(fullExe, Path.Combine(work, "fullA"), FreePort(), log, "A");
+            nodeA = await FullNode.StartAsync(fullExe, Path.Combine(work, "fullA"), log, "A");
             await nodeA.InitializeAsync();
             for (var i = 0; i < 3; i++) await nodeA.WriteArticleAsync($"desktop e2e {i}", $"body {i} " + new string('x', 3000));
             var pairCode = Regex.Match(Shell.Run("docker", "exec", container, "bmb", "blind", "pair-code").Output, @"BMBBLIND1\.[A-Za-z0-9_=.\-]+").Value;
@@ -160,7 +178,7 @@ public sealed class DesktopEndToEndTests
             log.Check("Save to... wrote the whole backup", copied == backup.Size && new FileInfo(saved).Length == backup.Size, $"{copied} bytes");
             log.Check("the saved file is a finished backup", AndroidBackupRestore.LooksLikeBackup(saved));
 
-            nodeB = await FullNode.StartAsync(fullExe, Path.Combine(work, "fullB"), FreePort(), log, "B");
+            nodeB = await FullNode.StartAsync(fullExe, Path.Combine(work, "fullB"), log, "B");
             await nodeB.RestoreFromBackupAsync(saved, Password);
             await nodeB.UnlockAsync();
             var titles = await nodeB.ArticleTitlesAsync();
@@ -230,6 +248,13 @@ public sealed class DesktopEndToEndTests
         }
     }
 
+    private static bool IsPortInUseError(string error) =>
+        error.Contains("port is already allocated", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("only one usage of each socket address", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("an attempt was made to access a socket", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("ports are not available", StringComparison.OrdinalIgnoreCase);
+
     private static int BlindArticleCount(string container)
     {
         var match = Regex.Match(Shell.Run("docker", "exec", container, "bmb", "blind", "status").Output, @"(\d+) articles");
@@ -251,15 +276,6 @@ public sealed class DesktopEndToEndTests
         {
             return -1; // being replaced by a replica switch
         }
-    }
-
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
     }
 
     /// <summary>The real Windows seams with a test autostart registration.</summary>
@@ -342,34 +358,59 @@ public sealed class DesktopEndToEndTests
         private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(2) };
         public string Url { get; private init; } = "";
 
-        public static async Task<FullNode> StartAsync(string exe, string data, int port, E2ELog log, string name)
+        public static async Task<FullNode> StartAsync(string exe, string data, E2ELog log, string name)
         {
             Directory.CreateDirectory(data);
-            var node = new FullNode { Url = $"http://127.0.0.1:{port}" };
-            var start = new ProcessStartInfo(exe)
+            const int attempts = 5;
+            for (var attempt = 1; ; attempt++)
             {
-                WorkingDirectory = Path.GetDirectoryName(exe)!,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            foreach (var (key, value) in new Dictionary<string, string>
-                     {
-                         ["BMB_DATA_PATH"] = data, ["ASPNETCORE_URLS"] = node.Url, ["BMB_INTERNAL_KEY"] = InternalKey,
-                         ["ASPNETCORE_ENVIRONMENT"] = "Production", ["BMB_MDNS_ENABLED"] = "false", ["BMB_SYNC_INTERVAL_SECONDS"] = "5",
-                     })
-                start.Environment[key] = value;
-            node._process = Process.Start(start)!;
-            var nodeLog = new StreamWriter(Path.Combine(data, "..", $"full-node-{name}.log")) { AutoFlush = true };
-            node._process.OutputDataReceived += (_, e) => { if (e.Data is not null) lock (nodeLog) nodeLog.WriteLine(e.Data); };
-            node._process.ErrorDataReceived += (_, e) => { if (e.Data is not null) lock (nodeLog) nodeLog.WriteLine(e.Data); };
-            node._process.BeginOutputReadLine();
-            node._process.BeginErrorReadLine();
-            log.Say($"full node {name} started (pid {node._process.Id}) at {node.Url}");
-            await log.WaitFor($"full node {name} answers /health", TimeSpan.FromMinutes(2),
-                () => node.Send(HttpMethod.Get, "/health", null).Result.Status == HttpStatusCode.OK);
-            return node;
+                var port = PortBinding.PickFreePort();
+                var node = new FullNode { Url = $"http://127.0.0.1:{port}" };
+                var start = new ProcessStartInfo(exe)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(exe)!,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                foreach (var (key, value) in new Dictionary<string, string>
+                         {
+                             ["BMB_DATA_PATH"] = data, ["ASPNETCORE_URLS"] = node.Url, ["BMB_INTERNAL_KEY"] = InternalKey,
+                             ["ASPNETCORE_ENVIRONMENT"] = "Production", ["BMB_MDNS_ENABLED"] = "false", ["BMB_SYNC_INTERVAL_SECONDS"] = "5",
+                         })
+                    start.Environment[key] = value;
+                var outputLines = new System.Text.StringBuilder();
+                var logPath = Path.Combine(data, "..", attempt == 1 ? $"full-node-{name}.log" : $"full-node-{name}-{attempt}.log");
+                var nodeLog = new StreamWriter(logPath) { AutoFlush = true };
+                node._process = Process.Start(start)!;
+                node._process.OutputDataReceived += (_, e) => { if (e.Data is not null) lock (nodeLog) { nodeLog.WriteLine(e.Data); outputLines.AppendLine(e.Data); } };
+                node._process.ErrorDataReceived += (_, e) => { if (e.Data is not null) lock (nodeLog) { nodeLog.WriteLine(e.Data); outputLines.AppendLine(e.Data); } };
+                node._process.BeginOutputReadLine();
+                node._process.BeginErrorReadLine();
+                log.Say($"full node {name} started (pid {node._process.Id}) at {node.Url}");
+                var portTaken = false;
+                await log.WaitFor($"full node {name} answers /health", TimeSpan.FromMinutes(2), () =>
+                {
+                    if (node._process.HasExited)
+                    {
+                        string text;
+                        lock (nodeLog) text = outputLines.ToString();
+                        portTaken = text.Contains("Failed to bind to address", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains("EADDRINUSE", StringComparison.OrdinalIgnoreCase);
+                        return portTaken;
+                    }
+                    return node.Send(HttpMethod.Get, "/health", null).Result.Status == HttpStatusCode.OK;
+                });
+                if (!portTaken) return node;
+                node._process.Dispose();
+                node._process = null;
+                node._http.Dispose();
+                nodeLog.Dispose();
+                if (attempt >= attempts) throw new IOException($"full node {name} could not bind a port after {attempts} attempts");
+                log.Say($"full node {name} port {port} was taken before bind; retrying");
+            }
         }
 
         public void Stop()

@@ -71,8 +71,7 @@ public class ApplierLogHygieneTests : IAsyncLifetime
             Id = Guid.NewGuid(), Path = CanaryPath, Name = CanaryFolderName,
             CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
         });
-        // A folder delete that outranks B's folder but not an article edited inside it after the
-        // delete takes the "not applied" branch, which logs the folder path.
+        // A folder delete of a folder B has, with an article in it.
         var doomedId = Guid.NewGuid();
         var identityA = (await _nodeA.NodeRepo.GetAsync())!;
         var folderRepo = new BeeMemoryBank.Storage.Sqlite.FolderRepository(_nodeB.Factory, new CallerScopeHolder());
@@ -113,7 +112,7 @@ public class ApplierLogHygieneTests : IAsyncLifetime
         // The lines are still there — they name ids instead.
         log.Should().Contain("skipping").And.Contain("hard-deleted")
             .And.Contain("concept_tag_merge").And.Contain("concept_tag_delete")
-            .And.Contain("FolderDelete");
+            .And.Contain("folder_delete");
     }
 
     private sealed class CapturingFixture : SyncTestFixture

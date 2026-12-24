@@ -28,6 +28,14 @@
             At the end: @(p.Target == "delete" ? "the account is deleted" : "an ordinary user" + (p.TargetRole is null ? "" : " (role " + p.TargetRole + ")")).
         </p>
 
+        @if (!string.IsNullOrEmpty(p.Blocked))
+        {
+            <sl-alert variant="warning" open style="margin-bottom:12px;">
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                @p.Blocked
+            </sl-alert>
+        }
+
         @if (p.CanTakeOver)
         {
             <sl-alert variant="warning" open style="margin-bottom:12px;">

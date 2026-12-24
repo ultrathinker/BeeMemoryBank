@@ -103,8 +103,14 @@ starts its own network); a phone joining an existing network never switches it o
 sync format is named as the reason. The "no other copy" question is answered for the phone — a new vault holds nothing yet, and a
 joined one is also on the computer it came from — so no tick-box is asked.
 
-**A plain copy left by an older build is not converted.** An unlock never encrypts: such a phone is set up again (the notes come
-back from a peer by joining again).
+**The encryption is owed until it is done.** A create or a join leaves a note beside the database before it writes anything. If the
+encryption does not run to its end - iOS took the window away, you left the app to save the recovery key, the app was killed - the
+next unlock, with the password or Face ID / Touch ID, does it before the notes are shown. A join that was cut short is encrypted once
+its data has arrived, and says nothing before that. A network on the old sync format is named once; any other failure is tried again
+at the next unlock. An ordinary unlock of an encrypted phone does nothing new.
+
+**A plain copy left by an older build is not converted.** It carries no such note: that phone is set up again (the notes come back
+from a peer by joining again).
 
 After the encryption, nothing changes in the hand. Face ID / Touch ID quick unlock still opens the sealed vault (its door has a copy in the
 boot store, which opens the closed database; a secret that no longer opens turns quick unlock off as before), and locking
@@ -117,7 +123,7 @@ a node on protocol 4). [sealed-database.md](../sealed-database.md) is the full g
 
 Tabs at the bottom - Notes, Search, Sync, Settings - and the main action of each page at the bottom too (the round **+** for a new note,
 Save, Sync now, Lock now). Folders first, then notes; swipe a note left to move it to the trash; the trash restores a note as a copy
-"[RESTORED] title" at the top level (the rule of every node). A note is shown as Markdown rendered on the phone with raw HTML displayed
+"[RESTORED] title" in the folder it was in, or in one you choose when that folder is gone (the rule of every node). A note is shown as Markdown rendered on the phone with raw HTML displayed
 as text and a Content-Security-Policy that loads nothing: no script, no remote picture, so opening a note tells nobody on the network. A
 link opens in the browser after a question. Notes protected by their own passphrase open after the passphrase and are saved sealed
 again. Light and dark follow the system.
@@ -147,8 +153,12 @@ The simulator build runs on the JIT; a device build is compiled ahead of time wi
 then aborts at launch (found with the blind app, see [docs/blind-node/IOS.md](../blind-node/IOS.md)). A Release build keeps the runtime's
 messages (`UseSystemResourceKeys=false`), so a failed join or sync is explained in words, not as a resource key.
 
-`tests/BeeMemoryBank.FullIos.Tests` runs anywhere: the app's platform-free services (`Services/*.cs`: vault, Face ID logic with an
-in-memory Keychain, auto-lock, notes, sync client, note rendering, the self-check) on real vaults, the boundary
+What the iPhone and Android ordinary apps have in common (the design's controls, the lookup of the strings, the join by code, the
+auto-lock policy, the recovery key's owner, the database encryption) is in `mobile/BeeMemoryBank.Phone.Shared`; where the phones
+differ, each app says how in its `IPhoneLook` or in a style.
+
+`tests/BeeMemoryBank.FullIos.Tests` runs anywhere: the app's platform-free services (`Services/*.cs` and the shared library's: vault,
+Face ID logic with an in-memory Keychain, auto-lock, notes, sync client, note rendering, the self-check) on real vaults, the boundary
 (`docs/full-node/IOS-APP.golden.txt`), and what the app declares to iOS.
 
 `tools/ios-e2e/ios_full_e2e.py` is the end-to-end check on a simulator: it starts a throwaway full node on the Mac (a published

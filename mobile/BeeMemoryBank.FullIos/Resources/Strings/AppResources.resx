@@ -301,13 +301,13 @@ Note text…</value>
     <value>Titles, folders and, with the switch on, the article text. Search by meaning runs on your computers.</value>
   </data>
   <data name="TrashDesc" xml:space="preserve">
-    <value>Articles deleted on any of your devices. Restoring one makes a copy named [RESTORED] at the top level; emptying the trash is done on a computer.</value>
+    <value>Articles deleted on any of your devices. Restoring one makes a copy named [RESTORED] in the folder it was in; emptying the trash is done on a computer.</value>
   </data>
   <data name="RestoredTitle" xml:space="preserve">
     <value>Restored</value>
   </data>
   <data name="RestoredFormat" xml:space="preserve">
-    <value>"[RESTORED] {0}" is at the top of your articles.</value>
+    <value>"[RESTORED] {0}" is back in its folder.</value>
   </data>
   <data name="OpenLinkTitle" xml:space="preserve">
     <value>Open link</value>
@@ -725,7 +725,7 @@ The master password goes only to the computer that showed the code.</value>
     <value>Delete folder?</value>
   </data>
   <data name="DeleteFolderDesc" xml:space="preserve">
-    <value>The folder and its subfolders will be deleted on all your devices. The articles inside will be moved to the root.</value>
+    <value>The folder and its subfolders will be deleted on all your devices. The articles inside are not deleted: they move to the root, and everyone who can see the root will see them.</value>
   </data>
   <data name="AllTags" xml:space="preserve">
     <value>All tags</value>
@@ -756,6 +756,9 @@ The master password goes only to the computer that showed the code.</value>
   </data>
   <data name="AddTag" xml:space="preserve">
     <value>Add</value>
+  </data>
+  <data name="TrashFolderGone" xml:space="preserve">
+    <value>The folder this article was in is gone. Choose a folder to restore it into.</value>
   </data>
   <data name="ChooseFolder" xml:space="preserve">
     <value>Choose folder</value>

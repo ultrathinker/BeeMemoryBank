@@ -109,8 +109,21 @@ public class HardDeleteService(
             return new PagedList<HardDeleteListItem>([], totalCount, page, pageSize);
 
         var items = (await conn.QueryAsync<HardDeleteListItem>(sql, new { pageSize, offset, f })).ToList();
+        await NoteRestoreFoldersAsync(conn, items);
 
         return new PagedList<HardDeleteListItem>(items, totalCount, page, pageSize);
+    }
+
+    private static async Task NoteRestoreFoldersAsync(System.Data.IDbConnection conn, List<HardDeleteListItem> items)
+    {
+        var ids = items.Where(i => i is { Type: "article", Status: "D", Id: not null }).Select(i => i.Id!.Value).ToList();
+        if (ids.Count == 0) return;
+        var folders = (await conn.QueryAsync<(Guid Id, string? Folder)>(
+                $"SELECT a.id, {ArticleRepository.TrashFolderPathSql} FROM tbl_article a WHERE a.id IN @ids", new { ids }))
+            .ToDictionary(r => r.Id, r => r.Folder);
+        for (var i = 0; i < items.Count; i++)
+            if (items[i] is { Type: "article", Id: { } id } && folders.TryGetValue(id, out var folder))
+                items[i] = items[i] with { RestoreFolder = folder };
     }
 
     public async Task<HardDeleteResult> DeleteArticleAsync(Guid articleId, int? userId, int? agentId, CancellationToken ct)
@@ -168,6 +181,7 @@ public class HardDeleteService(
 
         var mediaIds = await PurgeArticlesAsync(conn, trans, plan.Articles);
         var removed = await RemoveFoldersAsync(conn, trans, plan.Folders, RowVersion.Of(lamportTs, identity?.NodeId));
+        await FolderRepository.RecordPurgeAsync(conn, trans, plan.Folders.Select(f => f.Id), RowVersion.Of(lamportTs, identity?.NodeId));
         var articleIds = plan.Articles.Select(a => a.Id).ToList();
         var folderIds = plan.Folders.Select(f => f.Id).ToList();
         var dead = plan.Folders.Where(f => f.Status == "D")
@@ -264,18 +278,22 @@ public class HardDeleteService(
         var rows = await SubtreeFoldersAsync(conn, trans, path);
         var dead = payload.DeadFolders ?? [];
         bool Older(FolderRow r) => !IsNewer(purge, r.LamportTs, r.SourceNodeId);
+        // The event names a row by its id, and a deleted one by the version of its deletion too: a node that has the row under
+        // an id of its own knows it by that, which it shares with the purging node.
+        bool IsNamed(FolderRow r) => listedFolders.Contains(r.Id)
+            || dead.Any(d => d.Path == r.Path && d.LamportTs == r.LamportTs && d.SourceNodeId == r.SourceNodeId);
 
         List<FolderRow> folders;
         if (deletedRow)
         {
-            // Only deleted rows: a live folder of this path is another folder. A node that has a row under an id of its own
-            // knows it by the version of the deletion, which it shares with the purging node.
-            folders = rows.Where(r => r.Status == "D" && (listedFolders.Contains(r.Id)
-                || dead.Any(d => d.Path == r.Path && d.LamportTs == r.LamportTs && d.SourceNodeId == r.SourceNodeId))).ToList();
+            // Only deleted rows: a live folder of this path is another folder.
+            folders = rows.Where(r => r.Status == "D" && IsNamed(r)).ToList();
         }
         else if (payload.FolderStatus == "A")
         {
-            folders = LiveSubtree(rows, path, listedFolders).Where(Older).ToList();
+            // Of the deleted rows only those the event names. Which of them belong to this life of the path is told by the
+            // times of deletions, and every node has its own: only the purging node decides, and it shows what it decided.
+            folders = rows.Where(r => (r.Status == "A" || IsNamed(r)) && Older(r)).ToList();
         }
         else
         {
@@ -284,13 +302,20 @@ public class HardDeleteService(
         }
 
         var candidates = new Dictionary<Guid, ArticleRow>();
+        // A deleted row's live articles left it at its deletion, and of its trash the event's list says what goes: nothing turns
+        // away a late write of an article the purging node never heard of, so taking one here would leave the nodes different.
         if (!deletedRow)
+        {
             foreach (var article in await ArticlesUnderAsync(conn, trans, path))
                 candidates[article.Id] = article;
-        foreach (var folder in folders)
-            foreach (var article in await ArticlesOfFolderAsync(conn, trans, folder.Id))
-                if (!deletedRow || article.Status == "D")
+            foreach (var folder in folders)
+                foreach (var article in await ArticlesOfFolderAsync(conn, trans, folder.Id))
                     candidates[article.Id] = article;
+            // An event that names no folders says nothing of the trash of the deleted ones: that stays.
+            if (payload.FolderStatus == "A")
+                foreach (var article in await TrashedArticlesOfAsync(conn, trans, folders.Where(f => f.Status == "D")))
+                    candidates[article.Id] = article;
+        }
         foreach (var id in listedArticles)
             if (await ArticleByIdAsync(conn, trans, id) is { } article)
                 candidates[id] = article;
@@ -318,6 +343,7 @@ public class HardDeleteService(
         folders = folders.Where(f => f.Status != "A" || !kept.Any(k => IsSameOrUnder(k, f.Path))).ToList();
 
         var removed = await RemoveFoldersAsync(conn, trans, folders, purge);
+        await FolderRepository.RecordPurgeAsync(conn, trans, folders.Select(f => f.Id), purge);
 
         await InsertAuditAsync(conn, trans, new AuditRow(FolderTrace, payload.EntityIdentifier, path, purged.Count, removed.Count,
             mediaIds.Count, purge.LamportTs, sourceNodeId));
@@ -385,7 +411,11 @@ public class HardDeleteService(
     {
         var (lo, hi) = TreePathSql.DescendantRange(path);
         return (await conn.QueryAsync<ArticleRow>(
-            $"SELECT {ArticleColumns} FROM tbl_article WHERE tree_path = @path OR (tree_path >= @lo AND tree_path < @hi)",
+            // A trashed article goes with the folder it was deleted from, wherever that stands now. That of a deleted folder
+            // is taken by the caller, for the rows it takes; one whose folder is unknown is in no folder, and stays.
+            $@"SELECT {ArticleColumns} FROM tbl_article WHERE (status = 'A' AND (tree_path = @path OR (tree_path >= @lo AND tree_path < @hi)))
+               OR (status = 'D' AND lower(trash_folder_id) IN
+                    (SELECT lower(id) FROM tbl_folder WHERE status = 'A' AND (path = @path OR (path >= @lo AND path < @hi))))",
             new { path, lo, hi }, trans)).ToList();
     }
 
@@ -423,16 +453,20 @@ public class HardDeleteService(
         if (root.Status == "A")
         {
             var folders = LiveSubtree(rows, root.Path, new HashSet<Guid>()).ToList();
-            return new PurgePlan(folders, await ArticlesUnderAsync(conn, trans, root.Path));
+            var articles = await ArticlesUnderAsync(conn, trans, root.Path);
+            articles.AddRange(await TrashedArticlesOfAsync(conn, trans, folders.Where(f => f.Status == "D")));
+            return new PurgePlan(folders, articles);
         }
 
         // A deleted folder's articles were moved to the root when it was deleted; only trashed ones can still name it.
         var deleted = DeletedSubtree(rows, root).ToList();
-        var trashed = new List<ArticleRow>();
-        foreach (var folder in deleted)
-            trashed.AddRange((await ArticlesOfFolderAsync(conn, trans, folder.Id)).Where(a => a.Status == "D"));
-        return new PurgePlan(deleted, trashed);
+        return new PurgePlan(deleted, await TrashedArticlesOfAsync(conn, trans, deleted));
     }
+
+    /// <summary>The trashed articles deleted from these folders: a trash row names its folder in <c>trash_folder_id</c>, not in <c>folder_id</c>.</summary>
+    private static async Task<List<ArticleRow>> TrashedArticlesOfAsync(IDbConnection conn, IDbTransaction trans, IEnumerable<FolderRow> folders) =>
+        (await conn.QueryAsync<ArticleRow>($"SELECT {ArticleColumns} FROM tbl_article WHERE status = 'D' AND lower(trash_folder_id) IN @ids",
+            new { ids = folders.Select(f => f.Id.ToString("D")).ToList() }, trans)).ToList();
 
     private static bool IsNewer(RowVersion purge, long lamportTs, Guid? sourceNodeId) =>
         ConflictResolver.IncomingWins(purge, RowVersion.Of(lamportTs, sourceNodeId));
@@ -664,6 +698,7 @@ public class HardDeleteService(
         foreach (var id in mediaIds)
             await conn.ExecuteAsync("DELETE FROM tbl_media WHERE id = @id", new { id }, trans);
         await conn.ExecuteAsync("DELETE FROM tbl_article WHERE id = @articleId", new { articleId }, trans);
+        await FolderRepository.ForgetArticleAsync(conn, trans, articleId);
 
         return mediaIds;
     }

@@ -613,8 +613,9 @@ columns in a plain SQLite file. The node can go one step further and encrypt the
 SQLite schema; `chat.db` is encrypted the same way, under its own key. A node set up since 2.6.2 is encrypted from its first
 day. A node set up by an earlier version that is still plain **encrypts itself** since 2.12: right after the next unlock, once
 the network has metadata encryption on, the same migration runs in the background (`AutoSealService`, one attempt per unlock,
-no button). `bmb vault seal` remains for the command line. Phones encrypt themselves too, right after a create or a join;
-a plain phone copy left by an older build is set up again, not converted.
+no button). `bmb vault seal` remains for the command line. Phones encrypt themselves too, right after a create or a join,
+and at the next sign-in when that was cut short (see "Phones" in [sealed-database.md](sealed-database.md)); a plain phone
+copy left by an older build is set up again, not converted.
 
 ### A fourth key: the database key (DBK)
 

@@ -2,9 +2,7 @@ using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
-using BeeMemoryBank.FullIos.Services;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Services;
 using BeeMemoryBank.Sync;
 using Microsoft.Extensions.DependencyInjection;
@@ -254,7 +252,7 @@ public partial class SecurityPage : ContentPage
     private async void OnNewRecoveryClicked(object? sender, EventArgs e) => await Shell.Current.GoToAsync("recoveryKey");
 
     // No encryption offer here: the database is encrypted by itself right after a create
-    // or a join (SetupPage + PhoneSealing); an unlock never encrypts.
+    // or a join, or at the next sign-in when that was cut short (PhoneEncryption).
 
     // busy-exempt: opens the trash; the restore work runs behind BusyAction there
     private async void OnOpenTrashClicked(object? sender, EventArgs e) => await Shell.Current.GoToAsync("trash");

@@ -5,8 +5,8 @@
      turned on. The card centres when it fits and scrolls when it does not (big text). -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:controls="clr-namespace:BeeMemoryBank.FullIos.Controls"
-             xmlns:loc="clr-namespace:BeeMemoryBank.FullIos.Localization"
+             xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.FullIos.Pages.UnlockPage"
              Title="Locked"
              NavigationPage.HasNavigationBar="False">
@@ -23,7 +23,7 @@
                     <VerticalStackLayout Spacing="14">
                         <VerticalStackLayout Spacing="4">
                             <Label Text="{loc:Translate MasterPasswordLabel}" Style="{StaticResource FieldLabel}" />
-                            <controls:PasswordBox x:Name="PasswordEntry" Placeholder="{loc:Translate UnlockPasswordPlaceholder}"
+                            <shared:PasswordBox x:Name="PasswordEntry" Placeholder="{loc:Translate UnlockPasswordPlaceholder}"
                                                   ReturnType="Go" Completed="OnUnlock" AutomationId="PasswordEntry" />
                         </VerticalStackLayout>
                         <Label x:Name="HintLabel" Style="{StaticResource ItemMeta}" IsVisible="False" />

@@ -5,7 +5,7 @@ namespace BeeMemoryBank.Core.Services;
 
 /// <summary>
 /// Restore logic for soft-deleted articles and folders.
-/// Design decision: restore creates a NEW copy at the root with a [RESTORED] prefix
+/// Design decision: restore creates a NEW copy with a [RESTORED] prefix (an article in the folder it was deleted from, a folder at the root)
 /// — it does not flip the 'deleted' flag on the original. The original stays in the
 /// trash (Superadmin can hard-delete it separately). The copy flows through the
 /// normal create paths, so sync to other nodes and all side effects (embeddings,
@@ -30,12 +30,19 @@ public class RestoreService(
     public record RestoreArticleResult(Guid NewArticleId, string NewTitle);
     public record RestoreFolderResult(string NewFolderPath, int RestoredSubfolderCount);
 
+    /// <summary>The folder the article was deleted from is gone, so where the copy goes has to be said.</summary>
+    public sealed class FolderRequiredException()
+        : InvalidOperationException("The folder this article was deleted from is gone. Choose the folder to restore it into.");
+
     /// <summary>
-    /// Decrypts the soft-deleted article's body, then creates a brand-new article
-    /// in root with title "[RESTORED] {title}", copying concept tags. Comments and
-    /// version history are not copied.
+    /// Decrypts the soft-deleted article's body, then creates a brand-new article with title "[RESTORED] {title}", copying
+    /// concept tags, in the folder the deleted one was in, wherever that folder is now: what was closed to someone stays
+    /// closed to them. When that folder is gone nothing is guessed from the path kept in the trash — the path may have
+    /// become another folder's — and the caller names the folder (<paramref name="intoFolder"/>; one that does not exist is
+    /// made, and the denials kept for its path apply to it). Comments and version history are not copied.
     /// </summary>
-    public async Task<RestoreArticleResult> RestoreArticleAsync(Guid id, CancellationToken ct = default)
+    /// <exception cref="FolderRequiredException">No folder was named and the one of the deletion is gone.</exception>
+    public async Task<RestoreArticleResult> RestoreArticleAsync(Guid id, CancellationToken ct = default, string? intoFolder = null)
     {
         ct.ThrowIfCancellationRequested();
         if (!session.IsUnlocked)
@@ -45,6 +52,9 @@ public class RestoreService(
             ?? throw new KeyNotFoundException($"Article {id} not found.");
         if (article.Status != "D")
             throw new InvalidOperationException("Only soft-deleted articles can be restored.");
+        var folder = string.IsNullOrWhiteSpace(intoFolder)
+            ? article.TrashFolderPath ?? throw new FolderRequiredException()
+            : intoFolder;
 
         string plaintext;
         try
@@ -60,7 +70,7 @@ public class RestoreService(
         var newTitle = RestoredPrefix + article.Title;
         // The last point at which the restore can stop: from here it is one write.
         ct.ThrowIfCancellationRequested();
-        var newArticle = await articleService.CreateAsync(newTitle, "/", tags, plaintext);
+        var newArticle = await articleService.CreateAsync(newTitle, folder, tags, plaintext);
 
         return new RestoreArticleResult(newArticle.Id, newTitle);
     }

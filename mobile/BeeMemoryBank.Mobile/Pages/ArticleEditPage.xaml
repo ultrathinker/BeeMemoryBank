@@ -7,7 +7,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:idk="clr-namespace:Indiko.Maui.Controls.Markdown;assembly=Indiko.Maui.Controls.Markdown"
              xmlns:controls="clr-namespace:BeeMemoryBank.Mobile.Controls"
-             xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+             xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.Mobile.Pages.ArticleEditPage"
              Title="Edit Article"
              Shell.TabBarIsVisible="False">
@@ -62,7 +63,7 @@
             <!-- Tags: the chips with the remove cross, then the add row -->
             <VerticalStackLayout Spacing="6">
                 <Label Text="{loc:Translate TagsLabel}" Style="{StaticResource FieldLabel}" />
-                <controls:WrapLayout x:Name="TagChipsLayout" Spacing="8" />
+                <shared:WrapLayout x:Name="TagChipsLayout" Spacing="8" />
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <Border Grid.Column="0" Style="{StaticResource InputShell}">
                         <Entry x:Name="ConceptTagsEntry"
@@ -85,9 +86,9 @@
             <VerticalStackLayout Spacing="6">
                 <!-- The switch sits beside the caption when they fit, else drops under it (the InfoRow
                      idea), so a large system font never squeezes the segments into wrapping. -->
-                <controls:InfoRow Label="{loc:Translate ContentLabel}" LabelStyle="{StaticResource FieldLabel}">
-                    <controls:SegmentedControl x:Name="ModeSegments" />
-                </controls:InfoRow>
+                <shared:InfoRow Label="{loc:Translate ContentLabel}" LabelStyle="{StaticResource FieldLabel}">
+                    <shared:SegmentedControl x:Name="ModeSegments" />
+                </shared:InfoRow>
 
                 <Border x:Name="EditorToolbar"
                         BackgroundColor="{AppThemeBinding Light={StaticResource BmbSurfaceLight}, Dark={StaticResource BmbSurface}}"

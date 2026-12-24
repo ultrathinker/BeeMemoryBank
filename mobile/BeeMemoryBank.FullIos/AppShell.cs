@@ -1,5 +1,4 @@
 using BeeMemoryBank.FullIos.Controls;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Pages;
 
 namespace BeeMemoryBank.FullIos;

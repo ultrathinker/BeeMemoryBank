@@ -436,4 +436,15 @@ public class CompactionServiceTests : IAsyncLifetime
             UpdatedAt = DateTime.UtcNow
         });
     }
+
+    [Fact]
+    public async Task ExecuteAsync_TheClockDoesNotStartBelowWhatWasRemoved()
+    {
+        await InsertEventsAsync(5000);
+
+        // The checkpoint event that follows carries a newer time; the clock must not depend on it being written.
+        await _compactionService.ExecuteAsync(explicitCp: 5000, reason: "test");
+
+        (await _eventLogRepo.GetMaxLamportTimestampAsync()).Should().BeGreaterThanOrEqualTo(5000);
+    }
 }

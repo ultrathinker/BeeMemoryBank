@@ -582,6 +582,43 @@ public class ServerAutoUnlockTests : SealedWriterFixture
         (await broken.GetStatusAsync()).Notice.Should().Contain("could not move into its key file", "it is said until it is done");
     }
 
+    /// <summary>The option being switched off ends the unfinished renewal: what is said then is that it is off, and it is said.</summary>
+    [Theory]
+    [InlineData(false)]   // the start repairs it
+    [InlineData(true)]    // the open step retires the slot
+    public async Task SwitchingOffForCopiedData_IsToldEvenAfterAnUnfinishedRenewal(bool byOpenStep)
+    {
+        await Make().EnableAsync();
+        var broken = Make(keyFiles: new FailingKeyReplace());
+        var renew = async () => await broken.RenewNodeSecretAsync(DateTime.UtcNow.AddMinutes(1));
+        await renew.Should().ThrowAsync<IOException>();
+        File.Delete(broken.RecordPath);   // as data that came from a copy: no record names the slot
+
+        if (byOpenStep) await new StaleServerSlotOpenStep(broken).RunAsync(true, CancellationToken.None);
+        else await broken.RunAtStartAsync(new NodeIdentityRepository(Factory));
+
+        var told = (await broken.GetStatusAsync()).Notice;
+        told.Should().Contain("came from a backup or a copy").And.NotContain("could not move into its key file");
+        (await broken.GetStatusAsync()).Notice.Should().BeNull("a one-time notice, and nothing is left to finish");
+    }
+
+    [Fact]
+    public async Task TheOneTimeNotice_IsNotUsedUpWhileAnUnfinishedRenewalIsSaidInItsPlace()
+    {
+        var svc = Make(keyFiles: new FailingKeyReplace());
+        await svc.EnableAsync();
+        File.Delete(svc.RecordPath);
+        await svc.RunAtStartAsync(new NodeIdentityRepository(Factory));   // switches the option off: a one-time notice nobody has read yet
+        await svc.EnableAsync();
+        var renew = async () => await svc.RenewNodeSecretAsync(DateTime.UtcNow.AddMinutes(1));
+        await renew.Should().ThrowAsync<IOException>();
+
+        (await svc.GetStatusAsync()).Notice.Should().Contain("could not move into its key file");
+        await svc.DisableAsync();   // nothing is left to finish
+
+        (await svc.GetStatusAsync()).Notice.Should().Contain("came from a backup or a copy", "it was never shown");
+    }
+
     /// <summary>Turning on what is on already replaces the working key file first; it is refused while that file works.</summary>
     [Fact]
     public async Task EnableOnAServerThatIsAlreadyOn_IsRefused_AndChangesNothing()

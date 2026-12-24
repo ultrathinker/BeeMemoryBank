@@ -4,7 +4,7 @@
      row opens the tag's articles. -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:loc="clr-namespace:BeeMemoryBank.FullIos.Localization"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.FullIos.Pages.TagsPage"
              Title="All tags">
     <Grid RowDefinitions="Auto,*" Padding="16,8,16,16" RowSpacing="10">

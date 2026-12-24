@@ -1,5 +1,4 @@
 using BeeMemoryBank.Busy;
-using BeeMemoryBank.FullIos.Localization;
 
 namespace BeeMemoryBank.FullIos.Pages;
 
@@ -38,11 +37,17 @@ public partial class RecoveryKeyPage : ContentPage
     {
         _key = null;
         KeyLabel.Text = "";
+        var window = AppFlow.CurrentWindow;
         // The one busy helper (BMB-311): the button is off and spins while the Face ID question is open and the main screen comes up.
         await BusyAction.RunAsync(sender as Button, async () =>
         {
             if (_firstTime) await _flow.OfferQuickUnlockAsync(this);
-            await _flow.EncryptThenShowMainAsync();
+            await _flow.EncryptThenShowMainAsync(window);
         });
     }
+
+#if DEBUG || BMB_E2E
+    /// <summary>The end-to-end check goes on from the key as a person does: the button's own handler run.</summary>
+    internal void ContinueForE2E() => OnContinue(null, EventArgs.Empty);
+#endif
 }

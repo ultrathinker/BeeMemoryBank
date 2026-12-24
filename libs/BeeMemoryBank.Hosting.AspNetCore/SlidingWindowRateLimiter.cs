@@ -144,9 +144,16 @@ public sealed class SlidingWindowRateLimiter(int maxAttempts, TimeSpan window, i
     /// pushing its own unblock time back indefinitely, turning a 5-minute window into a permanent
     /// ban for anyone sharing that IP.
     /// </summary>
-    public bool TryAcquire(string key, DateTime? nowUtc = null)
+    public bool TryAcquire(string key, DateTime? nowUtc = null) => TryAcquire(key, out _, nowUtc);
+
+    /// <summary>
+    /// <see cref="TryAcquire(string, DateTime?)"/> for a caller that may give the attempt back: <paramref name="attempt"/> is what to hand to
+    /// <see cref="Refund"/> (meaningful only when the answer is true).
+    /// </summary>
+    public bool TryAcquire(string key, out DateTime attempt, DateTime? nowUtc = null)
     {
         var now = nowUtc ?? DateTime.UtcNow;
+        attempt = now;
 
         bool allowed;
         while (true)
@@ -180,16 +187,18 @@ public sealed class SlidingWindowRateLimiter(int maxAttempts, TimeSpan window, i
     }
 
     /// <summary>
-    /// Takes back the newest attempt recorded for <paramref name="key"/> - for an attempt that was counted here but then turned away by a limit in front of the work
-    /// (the process-wide budget of a public route): a request that was refused did not use the caller's budget, and refused traffic must not fill the table either, so a
-    /// key left with no attempt is dropped.
+    /// Takes back one request's own <paramref name="attempt"/> recorded for <paramref name="key"/> - for an attempt that was counted here but then turned away
+    /// by a limit in front of the work (the process-wide budget of a public route): a request that was refused did not use the caller's budget, and refused traffic
+    /// must not fill the table either, so a key left with no attempt is dropped. Attempts of other requests of the same key stay, and so does their place in the
+    /// window; an attempt that is no longer counted (the window ran out, the key was reset) is not replaced by another one.
     /// </summary>
-    public void Refund(string key)
+    public void Refund(string key, DateTime attempt)
     {
         if (!_attempts.TryGetValue(key, out var timestamps)) return;
         lock (timestamps)
         {
-            if (timestamps.Count > 0) timestamps.RemoveAt(timestamps.Count - 1);
+            var mine = timestamps.LastIndexOf(attempt);
+            if (mine >= 0) timestamps.RemoveAt(mine);
             if (timestamps.Count == 0) _attempts.TryRemove(new KeyValuePair<string, List<DateTime>>(key, timestamps));
         }
     }

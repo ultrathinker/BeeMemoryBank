@@ -377,6 +377,45 @@ public sealed class VaultGateTests : IAsyncLifetime
         Gate.State.Should().Be(VaultState.Open);
     }
 
+    [Theory]
+    [InlineData(true)]    // the temporary open came first and the unlock joined it
+    [InlineData(false)]   // the unlock opened and the temporary action joined it
+    public async Task An_open_given_back_stays_with_the_temporary_action_that_has_it_too(bool temporaryFirst)
+    {
+        IAsyncDisposable lease;
+        if (temporaryFirst)
+        {
+            lease = await Gate.OpenTemporarilyAsync(_node.MasterDek);
+            (await Gate.OpenAsync(_node.MasterDek)).Opened.Should().BeTrue();
+        }
+        else
+        {
+            (await Gate.OpenAsync(_node.MasterDek)).Opened.Should().BeTrue();
+            lease = await Gate.OpenTemporarilyAsync(_node.MasterDek);
+        }
+
+        await Gate.GiveBackOpenAsync("refused");
+
+        Gate.State.Should().Be(VaultState.Opening);
+        (await _node.CountUsersAsync()).Should().Be(1);
+        await lease.DisposeAsync();
+        Gate.State.Should().Be(VaultState.Closed);
+        Gate.IsOpen.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task An_open_given_back_closes_the_database_nobody_else_has_and_leaves_a_usable_one_alone()
+    {
+        (await Gate.OpenAsync(_node.MasterDek)).Opened.Should().BeTrue();
+        await Gate.GiveBackOpenAsync("refused");
+        Gate.State.Should().Be(VaultState.Closed);
+
+        (await Gate.OpenAsync(_node.MasterDek)).Opened.Should().BeTrue();
+        await Gate.CompleteOpenAsync();
+        await Gate.GiveBackOpenAsync("refused");
+        Gate.State.Should().Be(VaultState.Open, "another unlock completed it");
+    }
+
     // ---- the hold (5.10, 15.3.16) -------------------------------------------------------------------------------------------------------
 
     [Fact]

@@ -6,8 +6,8 @@
 <Shell xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
        xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
        xmlns:pages="clr-namespace:BeeMemoryBank.Mobile.Pages"
-       xmlns:controls="clr-namespace:BeeMemoryBank.Mobile.Controls"
-       xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+       xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+       xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
        x:Class="BeeMemoryBank.Mobile.AppShell"
        Title="BeeMemoryBank"
        FlyoutBehavior="Disabled"
@@ -26,7 +26,7 @@
                    Style="{StaticResource HeaderTitle}"
                    VerticalOptions="Center"
                    LineBreakMode="TailTruncation" />
-            <controls:SyncIndicatorView Grid.Column="1" VerticalOptions="Center" />
+            <shared:SyncIndicatorView Grid.Column="1" VerticalOptions="Center" />
         </Grid>
     </Shell.TitleView>
 

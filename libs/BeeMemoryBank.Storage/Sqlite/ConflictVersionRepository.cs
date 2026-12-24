@@ -44,6 +44,16 @@ public class ConflictVersionRepository(DbConnectionFactory factory) : BaseReposi
             new { articleId })).ToList();
     }
 
+    public async Task<bool> ExistsVersionAsync(Guid articleId, long lamportTs, Guid sourceNodeId)
+    {
+        using var conn = OpenConnection();
+        // NOCASE: a row brought by a snapshot may spell the node's id in the other case.
+        return await conn.ExecuteScalarAsync<bool>(
+            @"SELECT EXISTS(SELECT 1 FROM tbl_conflict_version
+              WHERE article_id = @articleId AND lamport_ts = @lamportTs AND source_node_id = @sourceNodeId COLLATE NOCASE)",
+            new { articleId, lamportTs, sourceNodeId });
+    }
+
     public async Task<int> DeleteExpiredAsync(DateTime now)
     {
         using var conn = OpenConnection();

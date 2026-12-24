@@ -93,6 +93,9 @@ public static class SnapshotTableImport
         return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
     }
 
+    /// <summary>The attached database keeps the folder history: it is of a release that records it.</summary>
+    public static bool SnapshotHasHistory(SqliteConnection conn, SqliteTransaction? tx) => SnapshotHasTable(conn, tx, "tbl_folder_use");
+
     /// <summary>
     /// <c>INSERT [OR IGNORE] INTO [table] (cols) SELECT cols FROM snap.[table]</c> over the columns
     /// the two schemas share. Columns only the live table has are left to their defaults (NULL);

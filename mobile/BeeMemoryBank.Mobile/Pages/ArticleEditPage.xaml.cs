@@ -4,7 +4,6 @@ using System.Text.RegularExpressions;
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Services;
 using Indiko.Maui.Controls.Markdown.Theming;
 using Microsoft.Extensions.DependencyInjection;

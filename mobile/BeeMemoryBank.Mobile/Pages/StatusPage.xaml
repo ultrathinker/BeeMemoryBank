@@ -5,8 +5,8 @@
      a sheet (change / remove address, remove device); the address work stays in the one service. -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:controls="clr-namespace:BeeMemoryBank.Mobile.Controls"
-             xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+             xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.Mobile.Pages.StatusPage"
              Title="{loc:Translate TabSync}">
 
@@ -20,10 +20,10 @@
                         <Label Text="{loc:Translate SyncPendingTitle}" Style="{StaticResource CardTitle}" />
                         <Label Text="{loc:Translate SyncPendingDesc}" Style="{StaticResource ItemMeta}" />
                         <VerticalStackLayout Spacing="6">
-                            <controls:InfoRow Label="{loc:Translate SyncThisDevice}">
+                            <shared:InfoRow Label="{loc:Translate SyncThisDevice}">
                                 <Label x:Name="PendingDeviceName" Style="{StaticResource ItemTitle}" />
-                            </controls:InfoRow>
-                            <controls:InfoRow Label="{loc:Translate SyncDeviceIdLabel}">
+                            </shared:InfoRow>
+                            <shared:InfoRow Label="{loc:Translate SyncDeviceIdLabel}">
                                 <Label x:Name="PendingDeviceId"
                                        FontFamily="monospace" FontSize="15" FontAttributes="Bold"
                                        TextColor="{AppThemeBinding Light={StaticResource BmbAccentTextLight}, Dark={StaticResource BmbAccentText}}">
@@ -31,7 +31,7 @@
                                         <TapGestureRecognizer Tapped="OnCopyNodeIdClicked" />
                                     </Label.GestureRecognizers>
                                 </Label>
-                            </controls:InfoRow>
+                            </shared:InfoRow>
                         </VerticalStackLayout>
                         <Button x:Name="CheckAgainButton" AutomationId="CheckAgainButton"
                                 Text="{loc:Translate SyncCheckAgain}" Style="{StaticResource PrimaryButton}"
@@ -102,12 +102,12 @@
                                 </Border>
                             </Grid>
                             <VerticalStackLayout Spacing="6">
-                                <controls:InfoRow x:Name="LastSyncRow" Label="{loc:Translate SyncLastSync}">
+                                <shared:InfoRow x:Name="LastSyncRow" Label="{loc:Translate SyncLastSync}">
                                     <Label x:Name="LastSyncValue" Style="{StaticResource ItemTitle}" />
-                                </controls:InfoRow>
-                                <controls:InfoRow Label="{loc:Translate SyncBgLabel}">
+                                </shared:InfoRow>
+                                <shared:InfoRow Label="{loc:Translate SyncBgLabel}">
                                     <Label x:Name="BgSyncValue" Style="{StaticResource ItemTitle}" />
-                                </controls:InfoRow>
+                                </shared:InfoRow>
                             </VerticalStackLayout>
                             <Button x:Name="SyncNowButton" AutomationId="SyncNowButton"
                                     Text="{loc:Translate SyncNow}" Style="{StaticResource PrimaryButton}"

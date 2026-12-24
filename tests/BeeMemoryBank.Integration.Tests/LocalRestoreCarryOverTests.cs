@@ -426,4 +426,23 @@ public sealed class LocalRestoreCarryOverTests : IAsyncLifetime
         (await ScalarAsync<long>("SELECT COUNT(*) FROM tbl_removed_person WHERE person_id = @p COLLATE NOCASE", new { p = PersonText(leaver) })).Should().Be(1);
         (await SignInAsync("leaver", LeaverPassword)).Should().Be(HttpStatusCode.Unauthorized);
     }
+
+    // ------------------------------------------------------------ the clock
+
+    [Fact]
+    public async Task What_is_written_after_a_restore_is_above_every_version_the_restore_brought()
+    {
+        await FolderAsync("/Far");
+        await ExecuteAsync("UPDATE tbl_folder SET lamport_ts = 5000 WHERE path = '/Far'");
+        var fileName = await SnapshotAsync();
+
+        await RestoreOkAsync(fileName);
+
+        _factory.Services.GetRequiredService<BeeMemoryBank.Sync.LamportClock>().Current.Should().BeGreaterThanOrEqualTo(5000);
+        (await InScopeAsync(async sp =>
+        {
+            using var c = sp.GetRequiredService<IDbConnectionFactory>().CreateConnection();
+            return await Task.FromResult(LamportFloor.Read(c));
+        })).Should().BeGreaterThanOrEqualTo(5000, "a restore empties the event log, and the next start counts from what is left");
+    }
 }

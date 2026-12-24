@@ -23,11 +23,19 @@ public class CommentRepository(DbConnectionFactory factory, CallerScopeHolder sc
     // tbl_folder.id. tbl_comment's legacy lowercase rows are uppercased by migration
     // 005_normalize_comment_guid_case.sql.
 
-    private async Task<string?> GetArticleTreePathAsync(IDbConnection conn, Guid articleId)
+    private async Task<string?> GetArticleTreePathAsync(IDbConnection conn, Guid articleId, IDbTransaction? transaction = null)
     {
         return await conn.QuerySingleOrDefaultAsync<string?>(
             "SELECT COALESCE(f.path, '/') FROM tbl_article a LEFT JOIN tbl_folder f ON f.id = a.folder_id WHERE a.id = @articleId AND a.status = 'A'",
-            new { articleId });
+            new { articleId }, transaction);
+    }
+
+    public async Task InWriteTransactionAsync(Func<IDbTransaction, Task> work)
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginWriteTransaction();
+        await work(tx);
+        tx.Commit();
     }
 
     public async Task<Comment?> GetByIdAsync(int id)
@@ -64,10 +72,10 @@ public class CommentRepository(DbConnectionFactory factory, CallerScopeHolder sc
             new { articleId })).ToList();
     }
 
-    private async Task EnsureWriteAllowedAsync(IDbConnection conn, Guid articleId)
+    private async Task EnsureWriteAllowedAsync(IDbConnection conn, Guid articleId, IDbTransaction? transaction = null)
     {
         if (_holder.Scope.IsSuperadmin) return;
-        var treePath = await GetArticleTreePathAsync(conn, articleId);
+        var treePath = await GetArticleTreePathAsync(conn, articleId, transaction);
         if (treePath == null || _holder.Scope.IsAccessDenied(treePath))
             throw new UnauthorizedAccessException($"Write access denied for article {articleId}");
         if (_holder.Scope.IsReadOnly(treePath))
@@ -96,18 +104,20 @@ public class CommentRepository(DbConnectionFactory factory, CallerScopeHolder sc
             $"SELECT {SelectColumns} FROM tbl_comment WHERE encrypted = 0 AND deleted_at IS NULL")).ToList();
     }
 
-    public async Task<Comment> CreateEncryptedAsync(Guid articleId, Guid commentId, byte[] ciphertext, byte[] iv, Guid? sourceNodeId = null, DateTime? createdAt = null)
+    public async Task<Comment> CreateEncryptedAsync(Guid articleId, Guid commentId, byte[] ciphertext, byte[] iv, Guid? sourceNodeId = null, DateTime? createdAt = null,
+        IDbTransaction? transaction = null)
     {
-        using var conn = OpenConnection();
-        await EnsureWriteAllowedAsync(conn, articleId);
+        var conn = transaction?.Connection ?? OpenConnection();
+        using var own = transaction == null ? conn : null;
+        await EnsureWriteAllowedAsync(conn, articleId, transaction);
         var now = createdAt is { } at ? at.ToUniversalTime().ToString("o") : UtcNow();
         var id = await conn.ExecuteScalarAsync<int>(
             @"INSERT INTO tbl_comment (comment_id, article_id, text, source_node_id, created_at, ciphertext, iv, encrypted)
               VALUES (@commentId, @articleId, '', @sourceNodeId, @now, @ciphertext, @iv, 1);
               SELECT last_insert_rowid()",
-            new { commentId, articleId, sourceNodeId, now, ciphertext, iv });
+            new { commentId, articleId, sourceNodeId, now, ciphertext, iv }, transaction);
         return (await conn.QuerySingleAsync<Comment>(
-            $"SELECT {SelectColumns} FROM tbl_comment WHERE id = @id", new { id }));
+            $"SELECT {SelectColumns} FROM tbl_comment WHERE id = @id", new { id }, transaction));
     }
 
     public async Task<Comment?> GetByCommentIdAsync(Guid commentId)
@@ -137,18 +147,19 @@ public class CommentRepository(DbConnectionFactory factory, CallerScopeHolder sc
             new { commentId, lamportTs, sourceNodeId });
     }
 
-    public async Task DeleteAsync(int id)
+    public async Task DeleteAsync(int id, IDbTransaction? transaction = null)
     {
-        using var conn = OpenConnection();
+        var conn = transaction?.Connection ?? OpenConnection();
+        using var own = transaction == null ? conn : null;
         if (!_holder.Scope.IsSuperadmin)
         {
             var articleId = await conn.QuerySingleOrDefaultAsync<string?>(
-                "SELECT article_id FROM tbl_comment WHERE id = @id", new { id });
+                "SELECT article_id FROM tbl_comment WHERE id = @id", new { id }, transaction);
             if (articleId != null && Guid.TryParse(articleId, out var aid))
-                await EnsureWriteAllowedAsync(conn, aid);
+                await EnsureWriteAllowedAsync(conn, aid, transaction);
         }
         await conn.ExecuteAsync("UPDATE tbl_comment SET deleted_at = @now WHERE id = @id",
-            new { id, now = UtcNow() });
+            new { id, now = UtcNow() }, transaction);
     }
 
     public async Task SoftDeleteAsync(Guid commentId, long lamportTs, Guid? sourceNodeId)

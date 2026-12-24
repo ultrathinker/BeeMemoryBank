@@ -45,6 +45,9 @@ public static class VaultOpenRefusals
 /// </summary>
 public interface IVaultGate
 {
+    /// <summary>A key of <see cref="Exception.Data"/> on a failed open: what to answer with in place of the exception's own text.</summary>
+    const string AnswerInstead = "bmb.answer-instead";
+
     VaultState State { get; }
 
     /// <summary>True when this node's database is sealed (it was migrated), in any state.</summary>
@@ -81,6 +84,13 @@ public interface IVaultGate
 
     /// <summary>Closes the database (spec 5.4). Called on SessionService.Locked and at shutdown. Plain: nothing.</summary>
     Task CloseAsync(string reason, CancellationToken ct = default);
+
+    /// <summary>
+    /// An unlock that <see cref="OpenAsync"/> served gives its open back without having completed it (the door was refused, or a lock came):
+    /// the database closes, unless another action has it open for a moment (<see cref="OpenTemporarilyAsync"/>), and then that action's handle
+    /// closes it. A database that is already usable is left alone. Plain: nothing.
+    /// </summary>
+    Task GiveBackOpenAsync(string reason, CancellationToken ct = default) => CloseAsync(reason, ct);
 
     /// <summary>Completes when the database can be used; at once on a plain node.</summary>
     Task WaitUsableAsync(CancellationToken ct);

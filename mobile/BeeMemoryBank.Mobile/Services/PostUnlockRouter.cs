@@ -1,4 +1,5 @@
 using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.Mobile.Services;
@@ -27,6 +28,13 @@ public class PostUnlockRouter
 
     public async Task RouteAsync()
     {
+        // The vault can lock between the unlock and here (the app left during a join or an encryption): nothing of it is shown then.
+        if (!_sp.GetRequiredService<SessionService>().IsUnlocked)
+        {
+            await Shell.Current.GoToAsync("//unlock");
+            return;
+        }
+
         // Enrol the hardware-backed ingest key now, while the master DEK is in memory, so the
         // background backup-sync can run unattended (locked / post-reboot) afterwards.
         await _sp.GetRequiredService<IngestKeyEnroller>().TryEnrollAsync();

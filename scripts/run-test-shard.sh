@@ -4,7 +4,7 @@ set -euo pipefail
 shopt -s inherit_errexit 2>/dev/null || true
 
 # Keep the long Integration suite in four deterministic, independently runnable
-# pieces.  Slow classes are placed from the 2026-10-12 CI timings; the remaining
+# pieces.  Slow classes are placed from the CI timings of 2026-12-23; the remaining
 # classes use a small stable name hash so a newly added class is assigned automatically.
 
 # Every test host would otherwise watch its appsettings and wwwroot files through inotify, and a Linux runner allows 128 instances per user.
@@ -60,20 +60,20 @@ tests/BeeMemoryBank.Rekey.Tests/BeeMemoryBank.Rekey.Tests.csproj
 tests/BeeMemoryBank.ReleaseTool.Tests/BeeMemoryBank.ReleaseTool.Tests.csproj
 tests/BeeMemoryBank.Search.Tests/BeeMemoryBank.Search.Tests.csproj
 tests/BeeMemoryBank.SeedGen.Tests/BeeMemoryBank.SeedGen.Tests.csproj
-tests/BeeMemoryBank.Updater.Tests/BeeMemoryBank.Updater.Tests.csproj
 PROJECTS
             ;;
     esac
 }
 
-# The largest classes in the last full CI run, balanced before the deterministic
-# fallback is applied.  Names not here use their stable POSIX cksum bucket.
+# The largest classes, placed before the deterministic fallback is applied so that the four
+# pieces take about as long.  Balance by the times in the CI job logs, not by those of another
+# machine: on a runner the Integration classes weigh far more than the unit projects.  Names not here use their stable POSIX cksum bucket.
 fixed_class_shard() {
     case "$1" in
-        RestoreScenarioTests|AndroidBackupRestoreScenarioTests|BaselineRestoreSourcesTests|BaselineRestoreTests|BlindPhoneReplicaClientTests|BlindResticDefaultPasswordTests|DreamEngineTests|EndpointAuthGuardrailTests|MetadataKeyRotationTests|PasswordHintEndpointTests|RekeyKeyMaterialTests|RestoreSealedTargetTests|RestoreWizardEncryptedEndTests|RestoreWizardPageTests|RestoreWizardRuleTests|SealIntentHostTests|SealIntentRestoreTests|SealMigrationApiTests|SnapshotSealedCreateTests) echo 0 ;;
-        McpSessionGuardMiddlewareTests|RecoveryBoxLifecycleTests|SealedProcessTests) echo 1 ;;
-        BlindBackupEndpointsTests|BlindConsolePasswordTests|BlindPairingSeedTests|BlindPhoneFormat2Tests|BlindPhonePullClientTests|JoinPeerTlsEndpointTests|ProviderFailoverTests|RecoverAccessEndpointTests|SealRollbackTests|SealedApiGateTests|SealedRelayTests|SessionCookieSecureFlagTests|SyncContactStatusTests) echo 2 ;;
-        AnonymousInternetCallerTests|ApiIntegrationTests|BlindConsoleAuthTests|BlindInviteTests|BlindPhoneReplicaVerificationTests|BlindStartupTests|JoinByCodeThroughTheDoorTests|ProviderRegistryTests|RecoverAccessPageTests|RecoveryWarningsPageTests|RekeyReportEndpointTests|SealPreflightApiTests|ServerAutoUnlockEndpointsTests) echo 3 ;;
+        RestoreScenarioTests|AndroidBackupRestoreScenarioTests|BaselineRestoreSourcesTests|BaselineRestoreTests|BlindPhoneReplicaClientTests|BlindResticDefaultPasswordTests|DreamEngineTests|EndpointAuthGuardrailTests|MetadataKeyRotationTests|PasswordHintEndpointTests|RekeyKeyMaterialTests|RestoreSealedTargetTests|RestoreWizardEncryptedEndTests|RestoreWizardPageTests|SealIntentHostTests|SealIntentRestoreTests|SealMigrationApiTests|SnapshotSealedCreateTests) echo 0 ;;
+        AdminDevicesPagesTests|AnonymousInternetCallerTests|McpSessionGuardMiddlewareTests|RecoveryBoxLifecycleTests|RemovalSecurityTests|SealedProcessTests) echo 1 ;;
+        ApiIntegrationTests|BlindBackupEndpointsTests|BlindConsolePasswordTests|BlindPairingSeedTests|BlindPhoneFormat2Tests|BlindPhonePullClientTests|BlindSeedRefusalPathTests|JoinPeerTlsEndpointTests|ProviderFailoverTests|RecoverAccessEndpointTests|SealedApiGateTests|SealedRelayTests|SessionCookieSecureFlagTests|SyncContactStatusTests) echo 2 ;;
+        BlindConsoleAuthTests|BlindInviteTests|BlindPhoneReplicaVerificationTests|BlindStartupTests|JoinByCodeThroughTheDoorTests|ProviderRegistryTests|RecoverAccessPageTests|RecoveryWarningsPageTests|RekeyReportEndpointTests|SealPreflightApiTests|ServerAutoUnlockEndpointsTests) echo 3 ;;
         *) return 1 ;;
     esac
 }

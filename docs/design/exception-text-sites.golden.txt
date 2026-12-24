@@ -95,7 +95,7 @@ mobile/BeeMemoryBank.Mobile/Pages/ArticleEditPage.xaml.cs 4
 mobile/BeeMemoryBank.Mobile/Pages/ArticlesPage.xaml.cs 2
 mobile/BeeMemoryBank.Mobile/Pages/FolderPickerPage.xaml.cs 1
 mobile/BeeMemoryBank.Mobile/Pages/SecurityPage.xaml.cs 1
-mobile/BeeMemoryBank.Mobile/Pages/SetupPage.xaml.cs 4
+mobile/BeeMemoryBank.Mobile/Pages/SetupPage.xaml.cs 2
 mobile/BeeMemoryBank.Mobile/Pages/StatusPage.xaml.cs 8
 mobile/BeeMemoryBank.Mobile/Pages/TagArticlesPage.xaml.cs 1
 mobile/BeeMemoryBank.Mobile/Pages/TagsPage.xaml.cs 1
@@ -106,8 +106,9 @@ mobile/BeeMemoryBank.Mobile/Platforms/Android/BootReceiver.cs 1
 mobile/BeeMemoryBank.Mobile/Platforms/Android/MainActivity.cs 1
 mobile/BeeMemoryBank.Mobile/Platforms/Android/SyncForegroundService.cs 4
 mobile/BeeMemoryBank.Mobile/Platforms/Android/SyncWorkScheduler.cs 1
-mobile/BeeMemoryBank.Mobile/Services/BusyAction.cs 1
+mobile/BeeMemoryBank.Mobile/Services/PhoneEncryption.cs 2
 mobile/BeeMemoryBank.Mobile/Services/SyncStatusService.cs 2
+mobile/BeeMemoryBank.Phone.Shared/Services/BusyAction.cs 1
 server/BeeMemoryBank.Api/Dream/Apply/DreamApplyService.cs 10
 server/BeeMemoryBank.Api/Dream/Model/ProviderDreamModelClient.cs 6
 server/BeeMemoryBank.Api/Endpoints/AccountsHomeEndpoints.cs 1

@@ -42,6 +42,48 @@ public class SnapshotJoinTests : TestFixture
         LamportFloor.Read(conn).Should().BeGreaterThanOrEqualTo(5_000_000, "a restart rebuilds the clock from the floor: the event log holds nothing of the imported rows");
     }
 
+    /// <summary>A rename leaves no row of its own stamped that high but the one of the history of names.</summary>
+    [Fact]
+    public async Task Complete_RaisesTheClockPastTheHistoryOfNames()
+    {
+        using (var conn = Factory.CreateConnection())
+            await conn.ExecuteAsync(
+                "INSERT INTO tbl_name_operation (kind, subject, target, lamport_ts) VALUES ('tag_rename', 'todo', 'tasks', 5000000)");
+        var clock = new LamportClock();
+
+        await CompleteAsync(clock, manifestLamport: 10);
+
+        clock.Current.Should().BeGreaterThanOrEqualTo(5_000_000, "a first rename must not be older than the imported one");
+    }
+
+    /// <summary>A permanent deletion may be the newest thing a bank holds, and nothing made under its path may be older.</summary>
+    [Fact]
+    public async Task Complete_RaisesTheClockPastTheTraceOfAPermanentDeletion()
+    {
+        using (var conn = Factory.CreateConnection())
+            await conn.ExecuteAsync(
+                "INSERT INTO tbl_hard_delete_audit (occurred_at, entity_type, entity_identifier, lamport_ts) VALUES (@at, 'folder', '/Old', 50000000)",
+                new { at = DateTime.UtcNow.ToString("O") });
+        var clock = new LamportClock();
+
+        await CompleteAsync(clock, manifestLamport: 10);
+
+        clock.Current.Should().BeGreaterThanOrEqualTo(50_000_000);
+    }
+
+    [Fact]
+    public async Task EveryLamportColumnOfWhatIsImported_CountsForTheClock()
+    {
+        using var conn = Factory.CreateConnection();
+        var stamped = new List<(string, string)>();
+        foreach (var table in SnapshotTables.Replicated.Concat(SnapshotTableImport.JoinState))
+            foreach (var column in await conn.QueryAsync<string>(
+                         "SELECT name FROM pragma_table_info(@table) WHERE name IN ('lamport_ts', 'delete_lamport_ts')", new { table }))
+                stamped.Add((table, column));
+
+        string.Join(", ", stamped.Except(SnapshotTables.LamportColumns)).Should().BeEmpty();
+    }
+
     [Fact]
     public async Task Complete_ReachesPastTheStepCapOfTheClock_ForAVaultThatIsFarAhead()
     {

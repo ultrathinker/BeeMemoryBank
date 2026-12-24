@@ -50,6 +50,7 @@ public class DatabaseFileOpensGuardTests
         ["libs/BeeMemoryBank.Vault/Sync/JoinSnapshotCipher.cs"] = (3, Staged),
         ["libs/BeeMemoryBank.Vault/Sync/SnapshotJoinClient.cs"] = (6, Package),
         ["libs/BeeMemoryBank.Vault/Upgrade/PreUpdateCopy.cs"] = (3, LockFile + " (and its two JSON notes)"),
+        ["mobile/BeeMemoryBank.Phone.Shared/Services/PhoneSealing.cs"] = (1, LockFile + " (the note of an owed encryption)"),
         ["server/BeeMemoryBank.Api/Endpoints/SyncEndpoints.cs"] = (1, Package),
         ["server/BeeMemoryBank.Api/Services/Blind/BaselineProducer.cs"] = (5, Staged),
         ["server/BeeMemoryBank.Api/Services/Blind/BlindNodeManager.cs"] = (2, Package),

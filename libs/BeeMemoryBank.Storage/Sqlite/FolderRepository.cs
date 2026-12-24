@@ -2,12 +2,13 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.Storage.Folders;
 using Dapper;
 using System.Data;
 
 namespace BeeMemoryBank.Storage.Sqlite;
 
-public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder scopeHolder) : BaseRepository(factory), IFolderRepository
+public partial class FolderRepository(DbConnectionFactory factory, CallerScopeHolder scopeHolder) : BaseRepository(factory), IFolderRepository
 {
     private readonly CallerScopeHolder _holder = scopeHolder;
     private const string SelectCols = @"
@@ -25,6 +26,18 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         f.is_system       AS IsSystem,
         f.remote_subscription_id AS RemoteSubscriptionId,
         f.remote_origin_id AS RemoteOriginId";
+
+    /// <summary>Runs in the caller's write transaction, or in one of its own that is committed here.</summary>
+    private async Task<T> WriteAsync<T>(IDbTransaction? transaction, Func<IDbConnection, IDbTransaction, Task<T>> work)
+    {
+        if (transaction != null) return await work(transaction.Connection!, transaction);
+        using var conn = OpenConnection();
+        using var tx = conn.BeginWriteTransaction();
+        var result = await work(conn, tx);
+        tx.Commit();
+        FoldersChanged();
+        return result;
+    }
 
     public async Task<Folder?> GetByIdAsync(Guid id, bool includeDeleted = false)
     {
@@ -45,17 +58,6 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
             new { path });
         if (folder != null && _holder.Scope.IsAccessDenied(folder.Path)) return null;
         return folder;
-    }
-
-    public async Task<Folder?> GetLatestDeletedByPathAsync(string path)
-    {
-        using var conn = OpenConnection();
-        // Lamport first, node id as the tiebreak - the same order ConflictResolver uses, so "latest"
-        // here is the delete a comparison against it would treat as the winning one.
-        return await conn.QueryFirstOrDefaultAsync<Folder>(
-            $"SELECT {SelectCols} FROM tbl_folder f WHERE f.path = @path AND f.status = 'D' " +
-            "ORDER BY f.lamport_ts DESC, upper(f.source_node_id) DESC LIMIT 1",
-            new { path });
     }
 
     public async Task<List<Folder>> GetChildrenAsync(string? parentPath)
@@ -122,7 +124,7 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         return await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM tbl_folder");
     }
 
-    public async Task CreateAsync(Folder folder)
+    public async Task CreateAsync(Folder folder, IDbTransaction? transaction = null)
     {
         // Repo-level write guard: close the "new endpoint forgets manual ACL check" hole.
         if (_holder.Scope.IsAccessDenied(folder.Path))
@@ -137,24 +139,26 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
             throw new InvalidOperationException(
                 $"Folder path '{folder.Path}' is reserved for the system. Use FolderService.EnsureSystemFolderAsync.");
 
-        using var conn = OpenConnection();
-        using var tx = conn.BeginWriteTransaction();
-        await conn.ExecuteAsync(
-            @"INSERT INTO tbl_folder
-              (id, path, name, parent_path, status, lamport_ts, source_node_id, created_at, updated_at, deleted_at, cascade_delete_op_id, is_system, remote_subscription_id, remote_origin_id)
-              VALUES (@Id, @Path, @Name, @ParentPath, @Status, @LamportTs, @SourceNodeId, @CreatedAt, @UpdatedAt, @DeletedAt, @CascadeDeleteOpId, @IsSystem, @RemoteSubscriptionId, @RemoteOriginId)",
-            new
-            {
-                folder.Id, folder.Path, folder.Name, folder.ParentPath, folder.Status,
-                folder.LamportTs, folder.SourceNodeId, folder.CreatedAt, folder.UpdatedAt,
-                folder.DeletedAt, folder.CascadeDeleteOpId,
-                IsSystem = folder.IsSystem ? 1 : 0,
-                folder.RemoteSubscriptionId,
-                folder.RemoteOriginId
-            }, tx);
-        if (folder.Status == "A") await TakeOverRulesOfThePathAsync(conn, tx, folder.Id, folder.Path);
-        tx.Commit();
-        FoldersChanged();
+        await WriteAsync(transaction, async (conn, tx) =>
+        {
+            await conn.ExecuteAsync(
+                @"INSERT INTO tbl_folder
+                  (id, path, name, parent_path, status, lamport_ts, source_node_id, created_at, updated_at, deleted_at, cascade_delete_op_id, is_system, remote_subscription_id, remote_origin_id)
+                  VALUES (@Id, @Path, @Name, @ParentPath, @Status, @LamportTs, @SourceNodeId, @CreatedAt, @UpdatedAt, @DeletedAt, @CascadeDeleteOpId, @IsSystem, @RemoteSubscriptionId, @RemoteOriginId)",
+                new
+                {
+                    folder.Id, folder.Path, folder.Name, folder.ParentPath, folder.Status,
+                    folder.LamportTs, folder.SourceNodeId, folder.CreatedAt, folder.UpdatedAt,
+                    folder.DeletedAt, folder.CascadeDeleteOpId,
+                    IsSystem = folder.IsSystem ? 1 : 0,
+                    folder.RemoteSubscriptionId,
+                    folder.RemoteOriginId
+                }, tx);
+            if (folder.Status == "A") await TakeOverRulesOfThePathAsync(conn, tx, folder.Id, folder.Path);
+            if (folder.RemoteSubscriptionId == null)
+                await TakeOverRowAsync(conn, tx, folder.Id, folder.Path, RowVersion.Of(folder.LamportTs, folder.SourceNodeId), folder.Status != "A");
+            return 0;
+        });
     }
 
     /// <summary>After every committed change of a folder's state or path: cached rule sets were read against the folders of before.</summary>
@@ -204,8 +208,12 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
             await conn.ExecuteAsync(
                 $"UPDATE OR REPLACE {kept} SET folder_path = @newPath WHERE follows_id = @folderId AND folder_path = @oldPath",
                 new { folderId, oldPath, newPath }, tx);
+            // Those of a mirror below stay with it.
             await conn.ExecuteAsync(
-                $"UPDATE OR REPLACE {kept} SET folder_path = @newPath || SUBSTR(folder_path, LENGTH(@oldPath) + 1) WHERE folder_path >= @oldLo AND folder_path < @oldHi",
+                $@"UPDATE OR REPLACE {kept} SET folder_path = @newPath || SUBSTR(folder_path, LENGTH(@oldPath) + 1)
+                    WHERE folder_path >= @oldLo AND folder_path < @oldHi
+                      AND NOT EXISTS (SELECT 1 FROM tbl_folder m WHERE m.status = 'A' AND m.remote_subscription_id IS NOT NULL
+                                        AND (folder_path = m.path OR (folder_path >= m.path || '/' AND folder_path < m.path || '0')))",
                 new { oldPath, newPath, oldLo, oldHi }, tx);
         }
     }
@@ -242,6 +250,10 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
                 throw new ReadOnlyAccessException($"Folder '{folder.Path}' belongs to a remote read-only share.");
         }
 
+        if (folder.RemoteSubscriptionId != null && await conn.ExecuteScalarAsync<long>(
+                "SELECT count(*) FROM tbl_folder WHERE id = @id AND remote_subscription_id IS NULL", new { id = folder.Id }, tx) > 0)
+            await LeaveHistoryAsync(conn, tx, folder.Id);
+
         await conn.ExecuteAsync(
             @"UPDATE tbl_folder
               SET path = @Path, name = @Name, parent_path = @ParentPath,
@@ -266,97 +278,43 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         FoldersChanged();
     }
 
-    public async Task SoftDeleteAsync(Guid id, DateTime deletedAt, Guid? cascadeOpId = null)
-    {
+    public Task SoftDeleteAsync(Guid id, DateTime deletedAt, Guid? cascadeOpId = null, IDbTransaction? transaction = null) =>
         // SECURITY: same TOCTOU shape as UpdateAsync above -- the guard read (this folder's
         // CURRENT path) and the UPDATE below must run inside the SAME transaction so a
         // concurrent rename/move of this folder can't slip in between them and invalidate the
         // authorization decision the guard just made. See the SECURITY comment in UpdateAsync
         // for the full BEGIN IMMEDIATE / write-lock reasoning.
-        using var conn = OpenConnection();
-        using var tx = conn.BeginWriteTransaction();
-
-        if (!_holder.Scope.IsSuperadmin)
+        WriteAsync(transaction, async (conn, tx) =>
         {
-            var path = await conn.QuerySingleOrDefaultAsync<string?>(
-                "SELECT path FROM tbl_folder WHERE id = @id", new { id }, transaction: tx);
-            if (path != null)
+            if (!_holder.Scope.IsSuperadmin)
             {
-                if (_holder.Scope.IsAccessDenied(path))
-                    throw new UnauthorizedAccessException($"Write access denied for path '{path}'");
-                if (_holder.Scope.IsReadOnly(path))
-                    throw new ReadOnlyAccessException(path);
+                var path = await conn.QuerySingleOrDefaultAsync<string?>(
+                    "SELECT path FROM tbl_folder WHERE id = @id", new { id }, transaction: tx);
+                if (path != null)
+                    ThrowIfWriteDenied(path);
             }
-        }
 
-        var now = deletedAt.ToString("o");
-        // Bind cascadeOpId as Guid? (not .ToString()) so it normalizes to uppercase TEXT
-        // and matches rows written via tbl_folder.CreateAsync/UpdateAsync, which bind the
-        // Folder.CascadeDeleteOpId property via Dapper's handler.
-        await conn.ExecuteAsync(
-            "UPDATE tbl_folder SET status = 'D', deleted_at = @now, updated_at = @now, cascade_delete_op_id = @cascadeOpId WHERE id = @id AND status = 'A'",
-            new { id, now, cascadeOpId }, tx);
+            var now = deletedAt.ToString("o");
+            // Bind cascadeOpId as Guid? (not .ToString()) so it normalizes to uppercase TEXT
+            // and matches rows written via tbl_folder.CreateAsync/UpdateAsync, which bind the
+            // Folder.CascadeDeleteOpId property via Dapper's handler.
+            var own = await conn.QueryFirstOrDefaultAsync<string?>(
+                "SELECT path FROM tbl_folder WHERE id = @id AND status = 'A' AND remote_subscription_id IS NULL", new { id }, tx);
+            var affected = await conn.ExecuteAsync(
+                "UPDATE tbl_folder SET status = 'D', deleted_at = @now, updated_at = @now, cascade_delete_op_id = @cascadeOpId WHERE id = @id AND status = 'A'",
+                new { id, now, cascadeOpId }, tx);
+            if (own != null) await TakeOverRowAsync(conn, tx, id, own, default, deleted: true);
+            return affected;
+        });
 
-        tx.Commit();
-        FoldersChanged();
-    }
-
-    public async Task SetDeleteVersionAsync(Guid id, RowVersion version)
-    {
-        using var conn = OpenConnection();
+    public Task SetDeleteVersionAsync(Guid id, RowVersion version, IDbTransaction? transaction = null) =>
         // AND status = 'D': this only ever annotates a row the caller just deleted. If the row is
         // somehow active again, the delete lost and its version must not be written over the
         // winner's.
-        await conn.ExecuteAsync(
+        WriteAsync(transaction, (conn, tx) => conn.ExecuteAsync(
             @"UPDATE tbl_folder SET lamport_ts = @lamportTs, source_node_id = @sourceNodeId
                WHERE id = @id AND status = 'D'",
-            new { id, lamportTs = version.LamportTs, sourceNodeId = version.SourceNodeId });
-    }
-
-    public async Task<int> SoftDeleteByPathPrefixAsync(string pathPrefix, DateTime deletedAt, Guid? cascadeOpId = null)
-    {
-        if (_holder.Scope.IsAccessDenied(pathPrefix))
-            throw new UnauthorizedAccessException($"Write access denied for path '{pathPrefix}'");
-        if (_holder.Scope.IsReadOnly(pathPrefix))
-            throw new ReadOnlyAccessException(pathPrefix);
-
-        // SECURITY: the descendant scan below and the cascading UPDATE it guards must run
-        // inside the SAME transaction. Otherwise a restricted subfolder created or moved under
-        // pathPrefix between them is never re-checked: the UPDATE's range match sweeps it up and
-        // soft-deletes it without it ever having been authorized.
-        //
-        // BeginWriteTransaction() on this provider issues BEGIN IMMEDIATE, which takes SQLite's write
-        // lock the instant the transaction opens (see DbConnectionFactory.CreateConnection), so any
-        // concurrent writer that would create or move a folder under this prefix blocks until this
-        // transaction ends, and the descendant set the scan cleared is still accurate when the
-        // UPDATE runs. Do not move the scan to a separate, short-lived connection "to keep it
-        // simple" -- that reopens the race. Keep everything between BeginWriteTransaction() and
-        // Commit() cheap: the write lock is held for the whole span.
-        using var conn = OpenConnection();
-        using var tx = conn.BeginWriteTransaction();
-
-        // The two checks above only cover pathPrefix itself. A caller can be authorized on the
-        // TOP of a subtree (e.g. allow=/, deny=/Work/Secret) while a DESCENDANT under it is
-        // individually denied or read-only — this cascading soft-delete must not silently sweep
-        // that descendant along for the ride just because the top of the subtree passed. Walk the
-        // real (unfiltered) descendant paths and re-check every single one before touching
-        // anything. Skipped for superadmins/System scope, where every check below is a guaranteed
-        // no-op anyway — no need to pay for the extra query.
-        if (!_holder.Scope.IsSuperadmin)
-        {
-            await ThrowIfAnyDescendantWriteDeniedCoreAsync(pathPrefix, conn, tx);
-        }
-
-        var now = deletedAt.ToString("o");
-        var (lo, hi) = TreePathSql.DescendantRange(pathPrefix);
-        var affected = await conn.ExecuteAsync(
-            $"UPDATE tbl_folder SET status = 'D', deleted_at = @now, updated_at = @now, cascade_delete_op_id = @cascadeOpId WHERE {TreePathSql.DescendantPredicate("path", "lo", "hi")} AND status = 'A'",
-            new { lo, hi, now, cascadeOpId }, tx);
-
-        tx.Commit();
-        FoldersChanged();
-        return affected;
-    }
+            new { id, lamportTs = version.LamportTs, sourceNodeId = version.SourceNodeId }, tx));
 
     /// <summary>
     /// Throws <see cref="UnauthorizedAccessException"/> or <see cref="ReadOnlyAccessException"/>
@@ -368,10 +326,9 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
     ///
     /// This overload always owns (and disposes) its own connection, for callers that just want a
     /// standalone up-front check (e.g. the REST delete endpoint, before it deletes the folder's
-    /// articles). <see cref="SoftDeleteByPathPrefixAsync"/> does NOT call this overload -- it calls
-    /// <see cref="ThrowIfAnyDescendantWriteDeniedCoreAsync"/> directly against its own transaction,
-    /// so the scan and the cascading UPDATE it guards observe the same write lock. See the
-    /// SECURITY comment there for why that distinction matters.
+    /// articles). <see cref="DeleteTreeAsync"/> does NOT call this overload -- it calls
+    /// <see cref="ThrowIfAnyDescendantWriteDeniedCoreAsync"/> directly against the deletion's transaction,
+    /// so the scan and the deletion it guards observe the same write lock.
     /// </summary>
     public async Task ThrowIfAnyDescendantWriteDeniedAsync(string pathPrefix)
     {
@@ -402,22 +359,54 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         }
     }
 
-    public async Task<List<Folder>> ListSoftDeletedByCascadeOpIdAsync(Guid cascadeOpId, string pathPrefix)
+    public async Task DeleteTreeAsync(Guid folderId, string path, Guid cascadeOpId, DateTime deletedAt,
+        Func<Guid, string, Task<RowVersion>> announce, IDbTransaction transaction)
     {
-        using var conn = OpenConnection();
+        // SECURITY: the scan of what is below, the checks of it and the deletion run in the caller's one write transaction
+        // (BEGIN IMMEDIATE). A restricted folder made or moved under the path cannot slip in between the check and the
+        // deletion that would sweep it up.
+        var conn = transaction.Connection!;
+        ThrowIfWriteDenied(path);
+        // Under the write lock: a restricted folder made below meanwhile is checked like the rest.
+        if (!_holder.Scope.IsSuperadmin) await ThrowIfAnyDescendantWriteDeniedCoreAsync(path, conn, transaction);
+
+        var (lo, hi) = TreePathSql.DescendantRange(path);
+        var below = (await conn.QueryAsync<(string Id, string Path)>(
+            $"SELECT id, path FROM tbl_folder WHERE {TreePathSql.DescendantPredicate("path", "lo", "hi")} AND status = 'A' AND remote_subscription_id IS NULL",
+            new { lo, hi }, transaction)).Select(row => (Id: Guid.Parse(row.Id), row.Path))
+            // Deepest first: a folder already gone with the one above keeps that one's version, not its own event's.
+            .OrderByDescending(row => row.Path.Count(c => c == '/')).Append((Id: folderId, Path: path)).ToList();
+        var changes = new List<FolderChange>();
+        foreach (var (id, at) in below)
+            changes.Add(new FolderChange(FolderChangeKind.Delete, id, at, await announce(id, at)) { Key = await FolderKeyAsync(id, transaction) });
+        await ApplyFolderChangesAsync(changes, deletedAt, transaction);
+        // What went down together is restored together.
+        await conn.ExecuteAsync("UPDATE tbl_folder SET cascade_delete_op_id = @cascadeOpId WHERE id IN @ids AND status = 'D'",
+            new { cascadeOpId, ids = below.Select(b => b.Id).ToList() }, transaction);
+    }
+
+    public async Task<List<Folder>> ListSoftDeletedByCascadeOpIdAsync(Guid cascadeOpId, string pathPrefix, IDbTransaction? transaction = null)
+    {
         var (lo, hi) = TreePathSql.DescendantRange(pathPrefix);
-        var folders = (await conn.QueryAsync<Folder>(
-            $@"SELECT {SelectCols} FROM tbl_folder f
-               WHERE f.cascade_delete_op_id = @cascadeOpId
-                 AND f.status = 'D'
-                 AND {TreePathSql.DescendantPredicate("f.path", "lo", "hi")}
-               ORDER BY length(f.path) ASC",
-            new { cascadeOpId, lo, hi })).ToList();
-        return folders;
+        var conn = transaction?.Connection ?? OpenConnection();
+        try
+        {
+            return (await conn.QueryAsync<Folder>(
+                $@"SELECT {SelectCols} FROM tbl_folder f
+                   WHERE f.cascade_delete_op_id = @cascadeOpId
+                     AND f.status = 'D'
+                     AND {TreePathSql.DescendantPredicate("f.path", "lo", "hi")}
+                   ORDER BY length(f.path) ASC",
+                new { cascadeOpId, lo, hi }, transaction)).ToList();
+        }
+        finally
+        {
+            if (transaction == null) conn.Dispose();
+        }
     }
 
     public async Task<int> RenamePathAsync(string oldPath, string newPath, Guid folderId,
-        long lamportTs, Guid? sourceNodeId, DateTime updatedAt)
+        long lamportTs, Guid? sourceNodeId, DateTime updatedAt, IDbTransaction? transaction = null)
     {
         if (_holder.Scope.IsAccessDenied(oldPath) || _holder.Scope.IsAccessDenied(newPath))
             throw new UnauthorizedAccessException($"Write access denied for rename '{oldPath}' -> '{newPath}'");
@@ -426,55 +415,68 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         if (_holder.Scope.IsReadOnly(newPath))
             throw new ReadOnlyAccessException(newPath);
 
-        using var conn = OpenConnection();
-        var updatedAtStr = updatedAt.ToString("o");
-        var newName = GetLastSegment(newPath);
-        var newParentPath = GetParentPath(newPath);
-        var (oldLo, oldHi) = TreePathSql.DescendantRange(oldPath);
-
-        using var tx = conn.BeginWriteTransaction();
-        try
+        return await WriteAsync(transaction, async (conn, tx) =>
         {
-            await conn.ExecuteAsync(
-                @"UPDATE tbl_folder
-                  SET path = @newPath, name = @newName, parent_path = @newParentPath,
-                      lamport_ts = @lamportTs, source_node_id = @sourceNodeId, updated_at = @updatedAtStr
-                  WHERE id = @folderId",
-                new { newPath, newName, newParentPath, lamportTs, sourceNodeId, updatedAtStr, folderId },
-                tx);
+            // Every folder below goes along, so it has to be one this caller may change; looked at under the write lock.
+            // The refusal does not name the folder: it may be one the caller is not to know of.
+            if (!_holder.Scope.IsSuperadmin)
+            {
+                try
+                {
+                    await ThrowIfAnyDescendantWriteDeniedCoreAsync(oldPath, conn, tx);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    throw new UnauthorizedAccessException(
+                        "The folder contains a folder you may not change, so it cannot be renamed or moved.");
+                }
+            }
+            var (lo, hi) = TreePathSql.DescendantRange(oldPath);
+            var below = await conn.ExecuteScalarAsync<int>(
+                $"SELECT COUNT(*) FROM tbl_folder WHERE {TreePathSql.DescendantPredicate("path", "lo", "hi")} AND status = 'A'",
+                new { lo, hi }, tx);
+            var change = new FolderChange(FolderChangeKind.Relocate, folderId, oldPath, RowVersion.Of(lamportTs, sourceNodeId))
+            {
+                NewPath = newPath,
+                Moved = ParentOf(oldPath) != ParentOf(newPath),
+                Key = await FolderKeyAsync(folderId, tx),
+            };
+            await ApplyFolderChangesAsync([change], updatedAt, tx);
+            return below;
+        });
+    }
 
-            var childRows = await conn.ExecuteAsync(
-                @"UPDATE tbl_folder
-                  SET path = @newPath || SUBSTR(path, LENGTH(@oldPath) + 1),
-                      parent_path = CASE
-                          WHEN parent_path = @oldPath THEN @newPath
-                          ELSE @newPath || SUBSTR(parent_path, LENGTH(@oldPath) + 1)
-                      END,
-                      updated_at = @updatedAtStr,
-                      lamport_ts = @lamportTs,
-                      source_node_id = @sourceNodeId
-                  WHERE path >= @oldLo AND path < @oldHi",
-                new { newPath, oldPath, oldLo, oldHi, updatedAtStr, lamportTs, sourceNodeId },
-                tx);
-
-            await conn.ExecuteAsync(
-                @"UPDATE tbl_article
-                  SET tree_path = @newPath || SUBSTR(tree_path, LENGTH(@oldPath) + 1)
-                  WHERE tree_path = @oldPath OR (tree_path >= @oldLo AND tree_path < @oldHi)",
-                new { newPath, oldPath, oldLo, oldHi },
-                tx);
-
-            await MoveKeptRulesAsync(conn, tx, folderId, oldPath, newPath);
-
-            tx.Commit();
-            FoldersChanged();
-            return childRows;
-        }
-        catch
+    /// <summary>
+    /// A row made or deleted without a folder operation (a folder this node makes for itself) is taken into the history as it
+    /// stands now: after everything known, and before whatever is done next.
+    /// </summary>
+    private static async Task TakeOverRowAsync(IDbConnection conn, IDbTransaction tx, Guid id, string path, RowVersion version,
+        bool deleted)
+    {
+        if (version.LamportTs == 0)
         {
-            tx.Rollback();
-            throw;
+            var newest = await conn.ExecuteScalarAsync<long>(
+                @"SELECT max(ifnull((SELECT max(lamport_ts) FROM tbl_name_operation), 0),
+                             ifnull((SELECT max(lamport_ts) FROM tbl_folder_use), 0))", transaction: tx);
+            version = new RowVersion(newest, Last);
         }
+        await InsertOperationAsync(conn, tx, FolderRow, FolderOp.Row(id, path, version, deleted) with { Key = null });
+    }
+
+    /// <summary>
+    /// The denials and read-only marks of the folder <paramref name="rowId"/>, now at <paramref name="nowAt"/>, are kept
+    /// for <paramref name="path"/> as well: a folder made there takes them.
+    /// </summary>
+    private static async Task KeepRestrictionsAsync(IDbConnection conn, IDbTransaction tx, Guid rowId, string nowAt, string path)
+    {
+        var args = new { rowId, nowAt, path, now = DateTime.UtcNow };
+        foreach (var (rows, kept, subject) in RuleTables)
+            await conn.ExecuteAsync(
+                $@"INSERT OR IGNORE INTO {kept} ({subject}, folder_id, follows_id, folder_path, effect, is_read_only, created_at)
+                   SELECT {subject}, folder_id, '', @path, effect, is_read_only, @now FROM {rows}
+                    WHERE folder_id = @rowId AND (effect = 'deny' OR is_read_only = 1)
+                   UNION SELECT {subject}, folder_id, '', @path, effect, is_read_only, @now FROM {kept}
+                    WHERE folder_path = @nowAt AND (effect = 'deny' OR is_read_only = 1)", args, tx);
     }
 
     public async Task EnsureExistsAsync(string path, Guid? sourceNodeId)
@@ -500,8 +502,7 @@ public class FolderRepository(DbConnectionFactory factory, CallerScopeHolder sco
         await EnsureExistsCoreAsync(path, sourceNodeId);
     }
 
-    public Task EnsureAncestorsExistAsync(string path, Guid? sourceNodeId)
-        => EnsureExistsCoreAsync(path, sourceNodeId);
+    public Task EnsureAncestorsExistAsync(string path, Guid? sourceNodeId) => EnsureExistsCoreAsync(path, sourceNodeId);
 
     public void ThrowIfWriteDenied(string? path)
     {

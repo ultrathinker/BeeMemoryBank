@@ -277,8 +277,13 @@ public partial class SnapshotService
         }
         using (var copy = OpenStaged(rewritten))
             Fts5IndexVerifier.VerifyAndRebuild(copy);
-        File.Move(rewritten, dbPath, overwrite: true);
+        BeforeCompactReplaceForTests?.Invoke(dbPath);
+        // The copy was open a moment ago: a scanner or an indexer may still be looking at it, and Windows refuses to replace it until it lets go.
+        OwnerOnlyFile.MoveReplaceAsync(rewritten, dbPath).GetAwaiter().GetResult();
     }
+
+    /// <summary>Test seam: runs with the copy's path just before the compacted file takes its place.</summary>
+    internal Action<string>? BeforeCompactReplaceForTests { get; set; }
 
     private static async Task ExtractTarGzAsync(string archivePath, string destDir, long? compressedSize = null)
     {

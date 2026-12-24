@@ -423,7 +423,8 @@ first, so only a removal whose rule 2 itself failed) opens the database offline 
 6. **Door check:** the door's `source_id` names a current `tbl_key_slot` row (any content: a replaced slot is accepted once,
    4.3) and the slot type may unlock (the superadmin rule for `user` slots, `:283-320`, now reading `tbl_user` inside the
    open database: this is "password-only unlock first, username afterwards").
-7. Any refusal after step 3: `IVaultGate.CloseAsync("refused")`, wipe, continue with the next door; the caller sees the same
+7. Any refusal after step 3: `IVaultGate.GiveBackOpenAsync("refused")` (the database closes, unless a temporary open (5.7) of
+   another action has it too: then that action's handle closes it), wipe, continue with the next door; the caller sees the same
    `false` as a wrong password (no oracle, `:321-330`).
 8. Success: the session installs the DEK (`:170-176`), `IBootDoorStore.SetDekFingerprintAsync` for the door, the post-unlock
    chain (`TriggerPostUnlockCatchUp`, `:399`) gains first step `IVaultGate.CompleteOpenAsync()` (import, 6.6; state Open;
@@ -741,10 +742,13 @@ again after unlock.
 ### 6.7 Status
 
 `GET /api/vault/status`: `{ mode, state, sealed_at, dbk_generation, inbox: { events, bytes, blobs, blob_bytes,
-oldest_received_at }, auto_unlock: { role, os, server }, last_refusal: <code> | null, migration: <10.9> | null }` (`role` is
+oldest_received_at }, auto_unlock: { role, os, server }, last_refusal: <code> | null, migration: <10.9> | null, last_open_error: <sentence> | null }` (`role` is
 `desktop` or `server`, 11.0; `auto_unlock.server` is the effective state of 11.2, true only when the slot, the key file and the enable record
-agree; `last_refusal` is a refusal code of 4.4 and never a name or a key); answers while closed (from
-the boot store). It carries no path, no size of any plain file and no count of anything in the sealed database. The Web shows "Locked - N changes received, they will be applied after unlock"
+agree; `last_refusal` is a refusal code of 4.4 and never a name or a key; `last_open_error` says, in one of a few fixed sentences,
+why the last open that got past its key failed, until one succeeds - kept in memory, shown by the sign-in page while the node is closed;
+the answer to the request that tried the open carries no text of a failed file or step either, except the two refusals written for that
+reader: a database this version cannot use, and too little memory);
+answers while closed (from the boot store). It carries no path, no size of any plain file and no count of anything in the sealed database. The Web shows "Locked - N changes received, they will be applied after unlock"
 on the login page and the encryption page; `bmb status` prints the same.
 
 ### 6.8 Pausing the writes for a file copy
@@ -2368,6 +2372,9 @@ public interface IVaultGate
 
     /// <summary>Closes the database (spec 5.4). Called on SessionService.Locked and at shutdown. Plain: nothing.</summary>
     Task CloseAsync(string reason, CancellationToken ct = default);
+
+    /// <summary>An unlock that did not complete gives its open back; a temporary open of another action keeps the database until it is disposed.</summary>
+    Task GiveBackOpenAsync(string reason, CancellationToken ct = default);
 
     /// <summary>Completes when the database can be used; at once on a plain node.</summary>
     Task WaitUsableAsync(CancellationToken ct);

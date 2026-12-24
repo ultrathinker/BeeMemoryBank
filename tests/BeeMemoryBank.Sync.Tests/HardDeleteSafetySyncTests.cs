@@ -68,6 +68,165 @@ public class HardDeleteSafetySyncTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task PurgingADeletedFolderRow_TakesTheArticlesInItsTrash_OnBothNodes()
+    {
+        var old = await _a.FolderService.CreateAsync("/Old");
+        await _a.FolderService.CreateAsync("/Old/Sub");
+        var trashed = await _a.ArticleService.CreateAsync("Trashed", "/Old", [], "body");
+        var deeper = await _a.ArticleService.CreateAsync("Trashed deeper", "/Old/Sub", [], "body");
+        var survivor = await _a.ArticleService.CreateAsync("Moved to the root", "/Old", [], "body");
+        var elsewhere = await _a.ArticleService.CreateAsync("Trashed elsewhere", "/Other", [], "body");
+        await SyncAsync(_a, _b);
+        foreach (var article in new[] { trashed, deeper, elsewhere })
+            await _a.ArticleService.DeleteAsync(article.Id);
+        await _a.FolderService.DeleteAsync(old.Id);
+        await SyncAsync(_a, _b);
+
+        var preview = (await _a.HardDeleteService.PreviewFolderAsync(old.Id, CancellationToken.None))!;
+        preview.ArticlesCount.Should().Be(2);
+        preview.LiveArticlesCount.Should().Be(0);
+        var result = await _a.HardDeleteService.DeleteFolderAsync(old.Id, preview.Status, preview.Token, 1, null, CancellationToken.None);
+        result.DeletedArticles.Should().Be(2);
+        await SyncAsync(_a, _b);
+
+        foreach (var node in new[] { _a, _b })
+        {
+            (await node.ArticleRepo.GetByIdAsync(trashed.Id, includeDeleted: true)).Should().BeNull();
+            (await node.ArticleRepo.GetByIdAsync(deeper.Id, includeDeleted: true)).Should().BeNull();
+            (await node.ArticleRepo.GetByIdAsync(survivor.Id))!.TreePath.Should().Be("/");
+            (await node.ArticleRepo.GetByIdAsync(elsewhere.Id, includeDeleted: true)).Should().NotBeNull();
+        }
+    }
+
+    [Fact]
+    public async Task ATrashedArticleThePurgingNodeNeverHeardOf_StaysOnEveryNode()
+    {
+        var old = await _a.FolderService.CreateAsync("/Old");
+        await SyncAsync(_a, _b);
+        var unheard = await _b.ArticleService.CreateAsync("Written and trashed there", "/Old", [], "body");
+        await _b.ArticleService.DeleteAsync(unheard.Id);
+        _a.Clock.Update(1_000);
+        await _a.FolderService.DeleteAsync(old.Id);
+
+        await PurgeRowAsync(_a, old.Id);
+        await SyncAsync(_a, _b);
+        await SyncAsync(_b, _a);
+
+        foreach (var node in new[] { _a, _b })
+            (await node.ArticleRepo.GetByIdAsync(unheard.Id, includeDeleted: true)).Should().NotBeNull("the event names what goes");
+    }
+
+    // ── A live folder and the trash of its deleted subfolders ───────────────────
+
+    [Fact]
+    public async Task PurgingALiveFolder_TakesTheTrashOfItsDeletedSubfolders_OnBothNodes()
+    {
+        await _a.FolderService.CreateAsync("/Old");
+        var sub = await _a.FolderService.CreateAsync("/Old/Sub");
+        var trashed = await _a.ArticleService.CreateAsync("Trashed deeper", "/Old/Sub", [], "body");
+        var elsewhere = await _a.ArticleService.CreateAsync("Trashed elsewhere", "/Other", [], "body");
+        await _a.ArticleService.DeleteAsync(trashed.Id);
+        await _a.ArticleService.DeleteAsync(elsewhere.Id);
+        await _a.FolderService.DeleteAsync(sub.Id);
+        await SyncAsync(_a, _b);
+
+        var preview = (await _a.HardDeleteService.PreviewFolderAsync(await LiveFolderIdAsync(_a, "/Old"), CancellationToken.None))!;
+        preview.ArticlesCount.Should().Be(1);
+        preview.LiveArticlesCount.Should().Be(0);
+        var result = await _a.HardDeleteService.DeleteFolderAsync(preview.FolderId, preview.Status, preview.Token, 1, null, CancellationToken.None);
+        result.DeletedArticles.Should().Be(1);
+        var purge = (await OwnEventsAsync(_a)).Single(e => e.EventType == EventTypes.HardDelete);
+        System.Text.Json.JsonSerializer.Deserialize<HardDeleteEventPayload>(purge.Payload)!.ArticleIds.Should().Equal(trashed.Id);
+        await SyncAsync(_a, _b);
+
+        foreach (var node in new[] { _a, _b })
+        {
+            (await node.ArticleRepo.GetByIdAsync(trashed.Id, includeDeleted: true)).Should().BeNull();
+            (await node.ArticleRepo.GetByIdAsync(elsewhere.Id, includeDeleted: true)).Should().NotBeNull();
+        }
+    }
+
+    [Fact]
+    public async Task PurgingALiveFolder_TakesThereOnlyWhatIsInTheDeletedSubfoldersItNames()
+    {
+        await _a.FolderService.CreateAsync("/Old");
+        var named = await _a.FolderService.CreateAsync("/Old/Named");
+        await SyncAsync(_a, _b);
+        // Node B, offline: an article the other node never hears of in the subfolder it knows, and a whole subfolder it never hears of.
+        var inNamed = await _b.ArticleService.CreateAsync("Written and trashed there", "/Old/Named", [], "body");
+        await _b.ArticleService.DeleteAsync(inNamed.Id);
+        var unheard = await _b.FolderService.CreateAsync("/Old/Unheard");
+        var inUnheard = await _b.ArticleService.CreateAsync("In a folder only there", "/Old/Unheard", [], "body");
+        await _b.ArticleService.DeleteAsync(inUnheard.Id);
+        await _b.FolderService.DeleteAsync(unheard.Id);
+        _a.Clock.Update(1_000);
+        await _a.FolderService.DeleteAsync(named.Id);
+        await SyncAsync(_a, _b);
+
+        await PurgeLiveFolderAsync(_a, "/Old");
+        await SyncAsync(_a, _b);
+        await SyncAsync(_b, _a);
+
+        foreach (var node in new[] { _a, _b })
+            (await node.ArticleRepo.GetByIdAsync(inNamed.Id, includeDeleted: true)).Should()
+                .BeNull("a live folder's purge takes what is older than it in the subfolders it names");
+        (await _b.ArticleRepo.GetByIdAsync(inUnheard.Id, includeDeleted: true)).Should().NotBeNull("its folder was never named");
+        (await CountAsync(_b, "SELECT COUNT(*) FROM tbl_folder WHERE id = @id", new { id = unheard.Id })).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task PurgingALiveFolder_KeepsASubfolderOfAnEarlierLifeThere_WhateverItsOwnDeletionTimeSays()
+    {
+        var old = await _a.FolderService.CreateAsync("/Old");
+        var sub = await _a.FolderService.CreateAsync("/Old/Sub");
+        var trashed = await _a.ArticleService.CreateAsync("Trashed long ago", "/Old/Sub", [], "body");
+        await _a.ArticleService.DeleteAsync(trashed.Id);
+        await SyncAsync(_a, _b);
+
+        // Node A deletes the folder and makes a new one of its name; node B, not having heard, deletes the subfolder a little later.
+        await _a.FolderService.DeleteAsync(old.Id);
+        await _a.FolderService.CreateAsync("/Old");
+        await Task.Delay(20);
+        await _b.FolderService.DeleteAsync(sub.Id);
+        await SyncAsync(_a, _b);
+        await SyncAsync(_b, _a);
+        (await CountAsync(_b, "SELECT COUNT(*) FROM tbl_folder s, tbl_folder o WHERE s.id = @sub AND o.id = @old AND s.deleted_at > o.deleted_at",
+            new { sub = sub.Id, old = old.Id })).Should().Be(1, "node B holds its own time of the subfolder's deletion");
+
+        var preview = (await _a.HardDeleteService.PreviewFolderAsync(await LiveFolderIdAsync(_a, "/Old"), CancellationToken.None))!;
+        preview.ArticlesCount.Should().Be(0);
+        await PurgeLiveFolderAsync(_a, "/Old");
+        await SyncAsync(_a, _b);
+
+        foreach (var node in new[] { _a, _b })
+        {
+            (await node.ArticleRepo.GetByIdAsync(trashed.Id, includeDeleted: true)).Should().NotBeNull("the preview named nothing");
+            (await CountAsync(node, "SELECT COUNT(*) FROM tbl_folder WHERE id = @id", new { id = sub.Id })).Should().Be(1);
+        }
+    }
+
+    [Fact]
+    public async Task PurgingALiveFolder_LeavesTheTrashOfAnEarlierFolderOfThatPath()
+    {
+        var earlier = await _a.FolderService.CreateAsync("/Old");
+        var sub = await _a.FolderService.CreateAsync("/Old/Sub");
+        var trashed = await _a.ArticleService.CreateAsync("Trashed long ago", "/Old/Sub", [], "body");
+        await _a.ArticleService.DeleteAsync(trashed.Id);
+        await _a.FolderService.DeleteAsync(sub.Id);
+        await _a.FolderService.DeleteAsync(earlier.Id);
+        await _a.FolderService.CreateAsync("/Old");
+        await SyncAsync(_a, _b);
+
+        var preview = (await _a.HardDeleteService.PreviewFolderAsync(await LiveFolderIdAsync(_a, "/Old"), CancellationToken.None))!;
+        preview.ArticlesCount.Should().Be(0);
+        await PurgeLiveFolderAsync(_a, "/Old");
+        await SyncAsync(_a, _b);
+
+        foreach (var node in new[] { _a, _b })
+            (await node.ArticleRepo.GetByIdAsync(trashed.Id, includeDeleted: true)).Should().NotBeNull();
+    }
+
     // ── Versions: what the receiver keeps ───────────────────────────────────────
 
     [Fact]
@@ -507,6 +666,23 @@ public class HardDeleteSafetySyncTests : IAsyncLifetime
         (await _b.ArticleRepo.GetByIdAsync(old.Id)).Should().BeNull();
         (await _b.ArticleRepo.GetByIdAsync(newer.Id)).Should().NotBeNull();
         (await CountAsync(_b, "SELECT COUNT(*) FROM tbl_folder WHERE path IN ('/Old', '/Old/Sub') AND status = 'A'", null)).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task AnEventThatNamesOnlyAPath_TakesNothingFromTheTrashOfDeletedSubfolders()
+    {
+        await _a.FolderService.CreateAsync("/Old");
+        var sub = await _a.FolderService.CreateAsync("/Old/Sub");
+        var trashed = await _a.ArticleService.CreateAsync("Trashed", "/Old/Sub", [], "body");
+        await _a.ArticleService.DeleteAsync(trashed.Id);
+        await _a.FolderService.DeleteAsync(sub.Id);
+        await SyncAsync(_a, _b);
+
+        _a.Clock.Update(1_000);
+        await LogPathOnlyPurgeAsync(_a, "/Old");
+        await SyncAsync(_a, _b);
+
+        (await _b.ArticleRepo.GetByIdAsync(trashed.Id, includeDeleted: true)).Should().NotBeNull("the event names no subfolder");
     }
 
     // ── What the purge of a deleted folder row remembers ────────────────────────

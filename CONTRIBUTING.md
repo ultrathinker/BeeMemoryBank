@@ -85,7 +85,7 @@ BeeMemoryBank/
 ├── desktop/                        Windows/macOS tray app, the node it supervises, the blind-copy desktop app
 ├── mobile/                         .NET MAUI apps (Android, iPhone; full and blind) and the Maestro tests
 ├── tests/                          xUnit test projects, one per library or program (BeeMemoryBank.*.Tests)
-├── tools/                          Migrator, ReleaseTool, SeedGen, Updater, blind-link, blind-e2e, ios-e2e ...
+├── tools/                          Migrator, ReleaseTool, SeedGen, blind-link, blind-e2e, ios-e2e ...
 └── docs/                           architecture, sync, blind node, ADRs
 ```
 

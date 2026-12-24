@@ -10,6 +10,7 @@ using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Storage.Sqlite;
+using BeeMemoryBank.Sync;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
@@ -322,6 +323,7 @@ public partial class SnapshotService
             // Not pooled — same reason as FilterSecretsFrom: the staging file is moved or
             // deleted right after this block, and a pooled handle would keep it locked on
             // Windows long after Dispose.
+            long newest;
             using (var stagingConn = OpenStaged(stagingPath))
             {
                 using var tx = stagingConn.BeginWriteTransaction();
@@ -337,6 +339,8 @@ public partial class SnapshotService
                     // every table in this list is subject to the same schema-age problem.
                     RemoveServerAutoUnlockSlots(stagingConn, tx);
                     RestartAttachmentWaits(stagingConn, tx);
+                    // Before the event log goes: the newest time may be an event's.
+                    newest = SnapshotJoin.NewestLamport(stagingConn, tx);
                     foreach (var table in NetworkStateTablesToWipe)
                     {
                         if (!archiveTables.Contains(table)) continue;
@@ -390,6 +394,10 @@ public partial class SnapshotService
 
                      replacedAccounts = carryOver.WriteTo(stagingConn, tx, withoutPersonId);
 
+                     // The log of the restored node starts empty, so the next start counts on from here, above every row.
+                     newest = Math.Max(newest, SnapshotJoin.NewestLamport(stagingConn, tx));
+                     LamportFloor.Raise(stagingConn, tx, newest);
+
                      tx.Commit();
                  }
                 catch
@@ -440,6 +448,7 @@ public partial class SnapshotService
             }
 
             // The database is the restored one. Each step from here costs only itself when it fails: the ones after it run all the same.
+            _clock?.RaiseTo(newest);
             AfterReplacement(() => ReleaseUnlinkedDatabaseHandles(), warnings);
             ForgetCachedAccess();
             AfterReplacement(() => AfterCommit?.Invoke(), warnings);

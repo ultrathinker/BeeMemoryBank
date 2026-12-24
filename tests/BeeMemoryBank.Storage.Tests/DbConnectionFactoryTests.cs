@@ -34,6 +34,43 @@ public sealed class DbConnectionFactoryTests : IDisposable
 
     private string DbPath => Path.Combine(_dir, "beememorybank.db");
 
+    /// <summary>
+    /// What a read snapshot is for: a change committed between two of its reads shows in neither, so a path translated
+    /// by the folder operations and the folders read after them belong to one moment.
+    /// </summary>
+    [Fact]
+    public void AReadSnapshot_DoesNotSeeWhatIsCommittedAfterItsFirstRead()
+    {
+        using var factory = new DbConnectionFactory(_dir);
+        using var writer = factory.CreateConnection();
+        Execute(writer, "CREATE TABLE tbl_probe (v INTEGER)");
+        using var reader = factory.CreateConnection();
+
+        using (var snapshot = reader.BeginReadSnapshot())
+        {
+            Count(reader, snapshot).Should().Be(0);
+            Execute(writer, "INSERT INTO tbl_probe (v) VALUES (1)");
+            Count(reader, snapshot).Should().Be(0);
+        }
+
+        Count(reader, null).Should().Be(1);
+
+        static void Execute(System.Data.IDbConnection connection, string sql)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+
+        static long Count(System.Data.IDbConnection connection, System.Data.IDbTransaction? transaction)
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "SELECT COUNT(*) FROM tbl_probe";
+            return (long)command.ExecuteScalar()!;
+        }
+    }
+
     [Fact]
     public void AConnectionThatOpens_IsCounted_UntilItIsDisposed()
     {

@@ -1,7 +1,6 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Services;
 
 namespace BeeMemoryBank.Mobile.Pages;
@@ -12,12 +11,15 @@ public partial class UnlockPage : ContentPage
     private readonly IBiometricService _biometric;
     private readonly PostUnlockRouter _router;
 
-    public UnlockPage(SessionService session, IBiometricService biometric, PostUnlockRouter router)
+    private readonly PhoneEncryption _encryption;
+
+    public UnlockPage(SessionService session, IBiometricService biometric, PostUnlockRouter router, PhoneEncryption encryption)
     {
         InitializeComponent();
         _session = session;
         _biometric = biometric;
         _router = router;
+        _encryption = encryption;
         // Centre the card when it fits, scroll when it does not: the Grid's minimum height follows the
         // ScrollView's height (display only). The card is VerticalOptions=Center inside that Grid, so
         // portrait centres it and landscape grows the Grid to the card and scrolls.
@@ -65,7 +67,10 @@ public partial class UnlockPage : ContentPage
             var ok = await Task.Run(() => _session.UnlockAsync(password));
             if (ok)
             {
+                // A database still owed its encryption gets it before anything of it is shown.
+                var problem = await _encryption.RunIfOwedAsync();
                 await _router.RouteAsync();
+                await PhoneEncryption.SayAsync(problem);
             }
             else
             {
@@ -111,10 +116,14 @@ public partial class UnlockPage : ContentPage
                     return;
                 }
 
+                // A database still owed its encryption gets it before anything of it is shown.
+                var problem = await _encryption.RunIfOwedAsync();
+
                 // Password correct — offer to enable fingerprint if not yet set up
                 await OfferFingerprintEnrollmentAsync(password);
 
                 await _router.RouteAsync();
+                await PhoneEncryption.SayAsync(problem);
             }
             finally
             {

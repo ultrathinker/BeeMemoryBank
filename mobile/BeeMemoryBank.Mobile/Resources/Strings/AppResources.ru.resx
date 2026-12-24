@@ -218,7 +218,7 @@
     <value>Удалить папку?</value>
   </data>
   <data name="DeleteFolderDesc" xml:space="preserve">
-    <value>Папка и её подпапки будут удалены на всех ваших устройствах. Статьи внутри будут перемещены в корень.</value>
+    <value>Папка и её подпапки будут удалены на всех ваших устройствах. Статьи внутри не удаляются: они переезжают в корень, и их увидят все, кому виден корень.</value>
   </data>
   <data name="DeleteArticleTitle" xml:space="preserve">
     <value>Удалить статью?</value>
@@ -487,6 +487,9 @@
   </data>
   <data name="TakePhoto" xml:space="preserve">
     <value>Снять фото</value>
+  </data>
+  <data name="TrashFolderGone" xml:space="preserve">
+    <value>Папки, в которой была эта статья, больше нет. Выберите, в какую папку её восстановить.</value>
   </data>
   <data name="ChooseFolder" xml:space="preserve">
     <value>Выбрать папку</value>
@@ -952,7 +955,7 @@
     <value>Восстановлено</value>
   </data>
   <data name="TrashRestoredFormat" xml:space="preserve">
-    <value>«[RESTORED] {0}» — в начале ваших заметок.</value>
+    <value>«[RESTORED] {0}» — снова в своей папке.</value>
   </data>
   <data name="WipeTitle" xml:space="preserve">
     <value>Удалить данные с этого телефона?</value>

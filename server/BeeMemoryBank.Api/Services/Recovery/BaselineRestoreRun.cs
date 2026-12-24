@@ -168,6 +168,7 @@ internal sealed class BaselineRestoreRun(IRestoreSourceV2 source, string dataPat
         int total = 0, applied = 0, dropped = 0, deferred = 0, skipped = 0, ordinal = 0;
         long lastSequence = 0;
         bool incomplete = false;
+        using var folderBatch = applier.BeginBatch();
         foreach (var evt in source.ReadDeltas())
         {
             ct.ThrowIfCancellationRequested();
@@ -274,6 +275,9 @@ internal sealed class BaselineRestoreRun(IRestoreSourceV2 source, string dataPat
                 SnapshotTableImport.CopyTable(conn, tx, table, orIgnore: true);
             }
             SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+            // The control tables alone hold no folders.
+            if (tables.Contains("tbl_folder"))
+                FolderRepository.TakeInImportedAsync(conn, tx, SnapshotTableImport.SnapshotHasHistory(conn, tx)).GetAwaiter().GetResult();
             if (marker is { } m)
                 conn.Execute("INSERT OR REPLACE INTO tbl_migration_marker (key, value, set_at) VALUES (@k, @v, @t)",
                     new { k = m.Key, v = m.Value, t = DateTime.UtcNow.ToString("O") }, tx);

@@ -16,6 +16,9 @@ internal sealed class FakeEmbeddingGenerator : IEmbeddingGenerator
 
 public abstract class TestFixture : IAsyncLifetime
 {
+    /// <summary>The node's one clock: every service that stamps a version takes it.</summary>
+    protected ILamportClock Clock { get; } = new NullLamportClock();
+
     protected DbConnectionFactory Factory { get; private set; } = null!;
     protected SessionService Session { get; private set; } = null!;
     protected InitializationService InitService { get; private set; } = null!;
@@ -24,6 +27,7 @@ public abstract class TestFixture : IAsyncLifetime
     protected TreeService TreeService { get; private set; } = null!;
     protected IFolderRepository FolderRepo { get; private set; } = null!;
     protected FolderService FolderService { get; private set; } = null!;
+    protected FolderAccessService FolderAccess { get; private set; } = null!;
     protected SearchService SearchService { get; private set; } = null!;
     protected SearchQueryCache QueryCache { get; private set; } = null!;
     protected CallerScopeHolder ScopeHolder { get; private set; } = null!;
@@ -64,7 +68,7 @@ public abstract class TestFixture : IAsyncLifetime
         var userRepo = new UserRepository(Factory);
 
         var eventLogRepo = new EventLogRepository(Factory);
-        ILamportClock clock = new NullLamportClock();
+        var clock = Clock;
 
         Session = new SessionService(keySlotRepo);
         InitService = new InitializationService(nodeRepo, keySlotRepo, userRepo, Factory);
@@ -79,7 +83,7 @@ public abstract class TestFixture : IAsyncLifetime
         KeyManagement = new KeyManagementService(keySlotRepo, Session, userRepoForKeyMgmt, Factory);
         FolderRepo = folderRepo;
 
-        var folderAccess = new FolderAccessService(new ServiceCollection()
+        var folderAccess = FolderAccess = new FolderAccessService(new ServiceCollection()
             .AddScoped<IFolderAclRepository>(_ => new FolderAclRepository(Factory))
             .AddSingleton<IDbConnectionFactory>(_ => Factory)
             .AddScoped<IRoleRepository>(_ => new RoleRepository(Factory))

@@ -78,6 +78,24 @@ public class IosPlistTests
         plist.Should().NotContain("CFBundleShortVersionString").And.NotContain("CFBundleVersion");
     }
 
+    /// <summary>
+    /// iOS 27 ends an app built with its SDK at launch when the app has not adopted the scene life cycle. The manifest must name MAUI's own
+    /// configuration and the class that is registered in the code; with scenes the links come to the scene delegate, never to the app delegate.
+    /// </summary>
+    [Fact]
+    public void TheApp_AdoptsTheSceneLifeCycle_WithOneWindow_AndTakesItsLinksThere()
+    {
+        var manifest = Value(Dict("Info.plist"), "UIApplicationSceneManifest")!;
+        Value(manifest, "UIApplicationSupportsMultipleScenes")!.Name.LocalName.Should().Be("false");
+        var scene = Value(Value(manifest, "UISceneConfigurations")!, "UIWindowSceneSessionRoleApplication")!.Elements("dict").Single();
+        Value(scene, "UISceneConfigurationName")!.Value.Should().Be("__MAUI_DEFAULT_SCENE_CONFIGURATION__");
+
+        var source = File.ReadAllText(PlatformFile("SceneDelegate.cs"));
+        source.Should().Contain($"[Register(\"{Value(scene, "UISceneDelegateClassName")!.Value}\")]").And.Contain(": MauiUISceneDelegate");
+        source.Should().Contain("HandleLinks(connectionOptions.UrlContexts)").And.Contain("HandleLinks(urlContexts)");
+        File.ReadAllText(PlatformFile("AppDelegate.cs")).Should().NotContain("OpenUrl", "with scenes iOS never calls it there");
+    }
+
     [Fact]
     public void TheOnlyEntitlement_IsTheAppsOwnKeychainGroup()
     {

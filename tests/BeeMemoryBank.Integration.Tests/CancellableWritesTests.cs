@@ -149,9 +149,9 @@ public sealed class CancellableWritesTests : IAsyncLifetime
 
         await AbortedPostAsync($"/api/hard-delete/restore/article/{id}", new { });
 
-        (await TitlesAsync("/")).Should().NotContain(t => t.StartsWith("[RESTORED]"));
+        (await TitlesAsync("/Docs")).Should().NotContain(t => t.StartsWith("[RESTORED]"));
         (await _client.PostAsync($"/api/hard-delete/restore/article/{id}", null)).EnsureSuccessStatusCode();
-        (await TitlesAsync("/")).Should().Contain("[RESTORED] In the trash", "control: the same call from a client that stays does restore");
+        (await TitlesAsync("/Docs")).Should().Contain("[RESTORED] In the trash", "control: the same call from a client that stays does restore");
     }
 
     [Fact]
@@ -261,7 +261,7 @@ public sealed class CancellableWritesTests : IAsyncLifetime
         var act = () => scope.ServiceProvider.GetRequiredService<RestoreService>().RestoreArticleAsync(id, stop.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
-        (await TitlesAsync("/")).Should().NotContain(t => t.StartsWith("[RESTORED]"));
+        (await TitlesAsync("/Docs")).Should().NotContain(t => t.StartsWith("[RESTORED]"));
     }
 
     [Fact]

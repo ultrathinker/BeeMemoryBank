@@ -113,7 +113,7 @@ public class PeerAddressWritersInventoryTests
         new("libs/BeeMemoryBank.Blind.PhoneClient/Sync/Blind/BlindPhoneReplicaClient.Format2.cs", "InstallFormat2Async", "the phone's replica of a format-2 package: " + Source),
         new("libs/BeeMemoryBank.Blind.AppCore/Services/Blind/Hub/BlindHubChannels.cs", "HubRow",
             "a blind copy's in-memory row of its hub for the channel planner, from the call code the pairing authenticated; never stored, and the planner reads its address through PeerAddressPolicy.ForStorage"),
-        new("mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "JoinAsync", "the joining phone builds its first whitelist from the host's answer: " + Source),
+        new("mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs", "JoinAsync", "the joining phone builds its first whitelist from the host's answer: " + Source),
         new("server/BeeMemoryBank.Cli/Commands/JoinCommand.cs", "HandleAsync", "the command-line join builds the host's row and the inherited peers from its answer: " + Source),
         new("server/BeeMemoryBank.Api/Endpoints/InitEndpoints.cs", "MapInitEndpoints", "the web join builds the host's row and the inherited peers from its answer: " + Source),
         new("server/BeeMemoryBank.Api/Endpoints/BlindRestoreEndpoints.cs", "MapBlindRestoreEndpoints", "a restored device claims a blind node with a one-time restore code, which replaces its row wholesale (the key too); it is no peer's change of address: " + Source),

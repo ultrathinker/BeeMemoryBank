@@ -15,8 +15,11 @@ public class BlindInviteRepository(DbConnectionFactory factory) : BaseRepository
           decided_at AS DecidedAt, decided_by AS DecidedBy,
           ownership AS Ownership, owner_person_id AS OwnerPersonId, owner_label AS OwnerLabel";
 
-    // What counts as open: the one definition, used by the cap and by the count.
-    private const string OpenWhere =
+    /// <summary>
+    /// What counts as an open invitation, as a condition over <c>tbl_blind_invite</c> with the parameter <c>@now</c>: the one definition,
+    /// used by the cap, by the count and by whoever lists the open ones.
+    /// </summary>
+    public const string OpenWhere =
         "(state = 'issued' AND expires_at > @now) OR (state IN ('redeemed', 'confirming') AND confirm_deadline > @now)";
 
     public async Task<bool> TryInsertAsync(BlindInviteRecord row, DateTime now, int maxOpen)

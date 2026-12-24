@@ -34,11 +34,30 @@ public interface IConceptTagRepository
     // Tag management, embeddings and graph
     Task<List<ConceptTagInfo>> ListAsync(string? filter, int limit, int offset = 0);
     Task<List<ConceptTagWithEmbedding>> GetWithEmbeddingsAsync();
+    /// <summary>
+    /// The names of the tags that have a vector: those of <paramref name="among"/> that are spelled exactly so, or all of them
+    /// when it is null. Reads no vector.
+    /// </summary>
+    Task<List<string>> GetEmbeddedNamesAsync(IReadOnlyCollection<string>? among = null);
     Task<List<ConceptGraphEdge>> GetGraphDataAsync();
     Task<List<ConceptGraphEdge>> GetNeighborGraphAsync(string tag);
-    Task RenameAsync(string name, string newName);
-    Task MergeAsync(string source, string target);
-    Task DeleteAsync(string name);
+    /// <summary>Runs <paramref name="work"/> in one write transaction: committed when it returns, rolled back when it throws.</summary>
+    Task InWriteTransactionAsync(Func<IDbTransaction, Task> work);
+
+    /// <summary>Refuses a rename, merge or deletion that the tags of this node do not allow; changes nothing.</summary>
+    Task ThrowIfRenameRefusedAsync(string name, string newName, IDbTransaction transaction);
+    Task ThrowIfMergeRefusedAsync(string source, string target, IDbTransaction transaction);
+    Task ThrowIfDeleteRefusedAsync(string name, IDbTransaction transaction);
+
+    // Operations on names, made at a version (this node's own or another's). They are recorded and their result is the same
+    // whatever order they arrive in: an article's tags are its writer's names taken through the operations newer than its write.
+    Task ApplyTagRenameAsync(string name, string newName, RowVersion version, IDbTransaction? transaction = null);
+    Task ApplyTagMergeAsync(string source, string target, RowVersion version, IDbTransaction? transaction = null);
+    Task ApplyTagDeleteAsync(string name, RowVersion version, IDbTransaction? transaction = null);
+
+    /// <summary>An article write named these tags: they exist unless a newer operation took the name away.</summary>
+    Task NoteTagsUsedAsync(IReadOnlyCollection<string> conceptNames, RowVersion written);
+
     Task UpdateEmbeddingAsync(string name, byte[] embedding, string modelVersion, IDbTransaction? transaction = null);
 
     Task<ConceptTagGraphData> GetHomeGraphAsync();

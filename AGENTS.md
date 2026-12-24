@@ -67,7 +67,7 @@ A **node** is a copy of the bank on some device.
 | `libs/` | core logic: `Crypto`, `Vault` (keys, slots), `Storage` (SQLite, migrations), `Sync` (events, protocol), `Rekey`, `Search`, `Embeddings`, `Mdns`, `Hosting*`, `Blind.*` (what a blind copy links), `Platforms.Apple` |
 | `server/` | `Api` (REST, MCP, auth middleware), `Web` (Razor pages, proxies to Api), `BlindNode` (links Api files), `Cli`, `BlindCli`, `BlindConsole` |
 | `desktop/` | `Node` (the background server process; Api and Web run inside it), `Desktop` (Avalonia tray app that starts and watches the node), `BlindDesktop*` |
-| `mobile/` | `Mobile` (Android full), `BlindMobile` (Android blind), `FullIos`, `BlindIos` |
+| `mobile/` | `Mobile` (Android full), `BlindMobile` (Android blind), `FullIos`, `BlindIos`; `Phone.Shared` is what the two full apps have in common (where they differ: `IPhoneLook` or a style, never `#if`) |
 | `tests/` | one project per area; `Integration.Tests` is the large one (run it by class, never whole) |
 | `tools/` | `dist-tests` (whole suite over several machines), `test-run` (named classes, honest result), `prepr` (checks before a PR), release and seed tools |
 | `docs/` | subsystem docs, ADRs (`docs/adr/`), golden files (`*.golden.txt`), `docs/dev/` for contributors |
@@ -95,6 +95,7 @@ A **node** is a copy of the bank on some device.
 | a bug fixed in one app | look for the same place in the other apps (desktop, Android, iOS, blind) and fix or record it | the same defect was found app by app in 2.12 |
 | a test class in `Integration.Tests` | namespace exactly `BeeMemoryBank.Integration.Tests`, no nested namespace; unique theory row names | CI shards discover classes by that name |
 | behaviour described in `docs/*.md` | fix the doc in the same commit | |
+| a place that deletes or replaces a database file, or clears connection pools, without the factory's own barrier (`BeginQuiesce`, `CloseForSealAsync`) | call `ReceiveBatch.ReleaseIdle()` first | a receive batch holds connections open that no pool clearing closes |
 
 ## 6. Non-obvious invariants (found the hard way)
 
@@ -134,8 +135,8 @@ python tools/test-run/run_tests.py Integration --class SomeTests   # named class
 
 - Some tests need `libs/BeeMemoryBank.Embeddings/Models/model.onnx` (git-ignored, ~87 MB; CI downloads it).
 - `tests/BeeMemoryBank.BlindMobile.Tests` reads the Release output of both Android apps (without them, 43 tests fail);
-  publish both first (needs the `maui-android` workload and `mobile/BeeMemoryBank.Mobile/Resources/Raw/model.onnx`;
-  see `.github/workflows/build-mobile.yml`):
+  publish both first (needs the `maui-android` workload, not `model.onnx`: the ordinary app packs
+  `mobile/BeeMemoryBank.Mobile/Resources/Raw/model.onnx` only when it is there; see `.github/workflows/build-mobile.yml`):
   `dotnet publish mobile/BeeMemoryBank.Mobile/BeeMemoryBank.Mobile.csproj -f net10.0-android -c Release` and
   `dotnet publish mobile/BeeMemoryBank.BlindMobile/BeeMemoryBank.BlindMobile.csproj -f net10.0-android -c Release`.
 - Never run `tests/BeeMemoryBank.Integration.Tests` whole on one machine (about two hours); the whole suite runs once,

@@ -151,7 +151,7 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ newParentPath: newParentPath })
-                }).then(function () { window.location.href = '/Folder?path=' + encodeURIComponent(newPath); });
+                }).then(function (answer) { window.location.href = '/Folder?path=' + encodeURIComponent((answer.body && answer.body.newPath) || newPath); });
             }, { quiet: true });
         });
     }
@@ -169,7 +169,7 @@
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ newPath: newPath })
-                }).then(function () { window.location.href = '/Folder?path=' + encodeURIComponent(newPath); });
+                }).then(function (answer) { window.location.href = '/Folder?path=' + encodeURIComponent((answer.body && answer.body.newPath) || newPath); });
             }, { quiet: true });
         });
     }

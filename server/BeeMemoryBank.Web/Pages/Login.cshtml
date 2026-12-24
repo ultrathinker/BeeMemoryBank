@@ -171,6 +171,14 @@ else
             </sl-alert>
         }
 
+        @if (!string.IsNullOrEmpty(Model.LastOpenError))
+        {
+            <sl-alert variant="warning" open id="last-open-error" style="margin-bottom:16px;">
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                @Model.LastOpenError
+            </sl-alert>
+        }
+
         @if (Model.Recovered)
         {
             <sl-alert variant="success" open style="margin-bottom:16px;">

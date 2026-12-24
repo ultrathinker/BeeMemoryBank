@@ -7,9 +7,9 @@
     an app in the background, so the phone is a node that calls - a sync client - never one that is called).
 
     A project of its own, like the iPhone blind app and for the same reasons: an iOS target would make the Android project need the iOS
-    workload on the Linux and Windows machines that build the APK, and the life cycles share little. Platform-free code is shared by
-    linking the Android app's files (the join by code) rather than copying them; the logic of this app that does not touch iOS is in
-    Services/*.cs and is compiled and tested on any OS by tests/BeeMemoryBank.FullIos.Tests.
+    workload on the Linux and Windows machines that build the APK, and the life cycles share little. What both phones have in common is
+    in mobile/BeeMemoryBank.Phone.Shared; the logic of this app that does not touch iOS is in Services/*.cs and, with the library's
+    platform-free services, is compiled and tested on any OS by tests/BeeMemoryBank.FullIos.Tests.
 
     Never Hosting, AppPaths, Infrastructure, the Apple desktop layer or anything of the blind copies: tests/BeeMemoryBank.FullIos.Tests
     reads this file and the built app, and docs/full-node/IOS-APP.golden.txt is the list of product assemblies the app may carry.
@@ -107,11 +107,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The Android app's join by code, linked rather than copied: the same master-password exchange, key-pinned client and snapshot
-         import on both phones. -->
-    <Compile Include="..\BeeMemoryBank.Mobile\Services\NodeSetupService.cs" Link="Shared\NodeSetupService.cs" />
-    <!-- The one busy helper of the MAUI apps (BMB-311), shared as source with the other three. -->
-    <Compile Include="..\BeeMemoryBank.Mobile\Services\BusyAction.cs" Link="Shared\BusyAction.cs" />
+    <!-- What the two ordinary phone apps share: the controls of the design, the strings' lookup, the platform-free node work. -->
+    <ProjectReference Include="..\BeeMemoryBank.Phone.Shared\BeeMemoryBank.Phone.Shared.csproj" />
+    <Using Include="BeeMemoryBank.Phone.Shared" />
+    <Using Include="BeeMemoryBank.Phone.Shared.Controls" />
+    <Using Include="BeeMemoryBank.Phone.Shared.Localization" />
+    <Using Include="BeeMemoryBank.Phone.Shared.Services" />
   </ItemGroup>
 
   <ItemGroup>

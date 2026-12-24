@@ -279,6 +279,9 @@ public class CompactionService(
             {
                 // Their effect stays in the database: a peer that still holds one of these must not have it applied again.
                 await CoveredEvents.RecordAsync(conn, tx, cp);
+                // The newest Lamport time may go with them, and the next start counts on from what is left.
+                LamportFloor.Raise(conn, tx, await conn.ExecuteScalarAsync<long?>(
+                    "SELECT MAX(lamport_ts) FROM tbl_event WHERE lamport_ts < @below", new { below = SnapshotJoin.MaxAcceptedLamport }, tx) ?? 0);
                 deleted = await conn.ExecuteAsync(
                     @"DELETE FROM tbl_event
                       WHERE sequence_num <= @cp

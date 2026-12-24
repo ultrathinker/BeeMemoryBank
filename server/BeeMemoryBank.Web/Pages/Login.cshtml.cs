@@ -39,6 +39,17 @@ public class LoginModel(ApiClient api, SignInPatience? patience = null) : PageMo
     /// <summary>True when the node's database is encrypted and closed: the password opens it (docs/design/step-b-spec.md 4.5, 5.6).</summary>
     public bool EncryptedAndClosed { get; private set; }
 
+    /// <summary>Why the node's last try to open its closed database failed, in the node's fixed sentence; null otherwise.</summary>
+    public string? LastOpenError { get; private set; }
+
+    private async Task ReadVaultStateAsync()
+    {
+        var vault = await api.GetVaultStatusAsync();
+        EncryptedAndClosed = vault?.IsClosed ?? false;
+        // Not while the node is opening again: that try may succeed.
+        LastOpenError = vault is { IsClosed: true, State: "Closed" } ? vault.LastOpenError : null;
+    }
+
     public RestoreProgressDto? RestoreProgress { get; set; }
     public DekRotationProgressDto? DekRotationProgress { get; set; }
 
@@ -79,7 +90,7 @@ public class LoginModel(ApiClient api, SignInPatience? patience = null) : PageMo
     {
         ReturnUrl = returnUrl ?? "/Tree";
         Recovered = recovered;
-        EncryptedAndClosed = (await api.GetVaultStatusAsync())?.IsClosed ?? false;
+        await ReadVaultStateAsync();
         RestoreProgress = await api.GetRestoreProgressAsync();
         DekRotationProgress = await api.GetDekRotationProgressAsync();
         await ShowRestoredNoticeAsync(restored);
@@ -118,7 +129,7 @@ public class LoginModel(ApiClient api, SignInPatience? patience = null) : PageMo
         HintAttempted = true;
         Username = hintUsername ?? "";
         ReturnUrl = "/Tree";
-        EncryptedAndClosed = (await api.GetVaultStatusAsync())?.IsClosed ?? false;
+        await ReadVaultStateAsync();
         RestoreProgress = await api.GetRestoreProgressAsync();
         DekRotationProgress = await api.GetDekRotationProgressAsync();
 
@@ -171,6 +182,7 @@ public class LoginModel(ApiClient api, SignInPatience? patience = null) : PageMo
                 ErrorMessage = "Server is locked. Contact administrator.";
             else
                 ErrorMessage = result.Error ?? "Invalid username or password.";
+            await ReadVaultStateAsync();
             RestoreProgress = await api.GetRestoreProgressAsync();
             DekRotationProgress = await api.GetDekRotationProgressAsync();
             await ShowRestoredNoticeAsync(Request.Query["restored"]);

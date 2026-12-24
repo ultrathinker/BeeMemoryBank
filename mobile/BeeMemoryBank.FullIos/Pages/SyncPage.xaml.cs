@@ -1,7 +1,6 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.FullIos.Controls;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 using Microsoft.Extensions.Logging;
 

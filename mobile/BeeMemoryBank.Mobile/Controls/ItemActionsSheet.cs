@@ -1,4 +1,3 @@
-using BeeMemoryBank.Mobile.Localization;
 
 namespace BeeMemoryBank.Mobile.Controls;
 

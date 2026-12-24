@@ -208,8 +208,7 @@ public class NodeAlarmsControlTests : IAsyncLifetime
     [Fact]
     public async Task WhenNothingListensWhereTheApiWas_503()
     {
-        using var nobody = new DeadPort();
-        using var client = await StartFrontAsync(nobody.Url);
+        using var client = await StartFrontAsync(DeadPort.Url);
 
         var response = await client.SendAsync(AlarmsRequest());
 
@@ -224,8 +223,7 @@ public class NodeAlarmsControlTests : IAsyncLifetime
         using var okFront = await StartFrontAsync(okApi);
         var badApi = await StartApiStubAsync(StatusCodes.Status500InternalServerError);
         using var badFront = await StartFrontAsync(badApi);
-        using var nobody = new DeadPort();
-        using var deadFront = await StartFrontAsync(nobody.Url);
+        using var deadFront = await StartFrontAsync(DeadPort.Url);
 
         var seen = new List<string>();
         foreach (var (client, key, ip) in new[]

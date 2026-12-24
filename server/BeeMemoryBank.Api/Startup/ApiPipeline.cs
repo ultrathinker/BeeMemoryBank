@@ -36,6 +36,7 @@ app.UseExceptionHandler(errorApp =>
         // directly, rather than the pairs being reachable only through a request.
         var (statusCode, message) = BeeMemoryBank.Api.Helpers.ExceptionStatusMap.Map(feature?.Error);
         var (code, retryAfter) = BeeMemoryBank.Api.Helpers.ExceptionStatusMap.Details(feature?.Error);
+        if (feature?.Error.Data[BeeMemoryBank.Core.Interfaces.IVaultGate.AnswerInstead] is string said) message = said;
         context.Response.StatusCode = statusCode;
         if (retryAfter is { } seconds)
             context.Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);

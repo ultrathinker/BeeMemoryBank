@@ -87,17 +87,16 @@ public class FullIosBoundaryTests
     public void TheAppProject_ReferencesOnlyTheSharedLibraries_AndTheVault()
     {
         ProjectReferences(AppProject()).Select(Path.GetFileNameWithoutExtension).Should().BeEquivalentTo(
-            "BeeMemoryBank.Core", "BeeMemoryBank.Crypto", "BeeMemoryBank.Search", "BeeMemoryBank.Storage", "BeeMemoryBank.Sync",
-            "BeeMemoryBank.Vault");
+            "BeeMemoryBank.Core", "BeeMemoryBank.Crypto", "BeeMemoryBank.Phone.Shared", "BeeMemoryBank.Search", "BeeMemoryBank.Storage",
+            "BeeMemoryBank.Sync", "BeeMemoryBank.Vault");
 
         var csproj = WithoutComments(File.ReadAllText(AppProject()));
         var packages = Regex.Matches(csproj, "<PackageReference Include=\"([^\"]+)\"").Select(m => m.Groups[1].Value).ToList();
         packages.Should().BeEquivalentTo("Microsoft.Maui.Controls", "Microsoft.Extensions.Http", "Markdig");
         foreach (var name in NeverInTheApp)
             csproj.Should().NotContain(name + ".csproj", "the app must not reference " + name);
-        // What it links is source of the Android ordinary app, not an assembly of it: the node setup, and the one busy helper every MAUI app shares (BMB-311).
-        Regex.Matches(csproj, "<Compile Include=\"([^\"]+)\"").Select(m => m.Groups[1].Value.Replace('\\', '/'))
-            .Should().BeEquivalentTo("../BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "../BeeMemoryBank.Mobile/Services/BusyAction.cs");
+        // What it shares with the Android ordinary app comes from the library both reference: no source is linked from another app.
+        Regex.Matches(csproj, "<Compile Include=\"([^\"]+)\"").Should().BeEmpty();
     }
 
     [Fact]

@@ -114,6 +114,38 @@ public class PushDeliveryTests : IAsyncLifetime
         answer.GetProperty("dropped").GetInt32().Should().Be(0);
     }
 
+    /// <summary>A sender moves on once it is answered, so what the answer speaks of is on disk by then: each route ends
+    /// with a full commit, which leaves its mark.</summary>
+    [Fact]
+    public async Task WhatAPushOrAnUploadBringsIsPutOnDiskBeforeTheAnswer()
+    {
+        var events = await LogOnBAsync(3);
+        var token = await AuthBOnAAsync();
+        var before = OnDiskMarkOfA();
+
+        await PushAsync(token, [.. events]);
+        var pushed = OnDiskMarkOfA();
+
+        var bytes = System.Text.Encoding.UTF8.GetBytes("a blob of a push");
+        using var upload = new HttpRequestMessage(HttpMethod.Post, "/api/sync/blobs")
+        {
+            Content = JsonContent.Create(new { blobs = new[] { new { hash = BlobHash.Compute(bytes), data = Convert.ToBase64String(bytes) } } }),
+        };
+        upload.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var uploaded = await _clientA.SendAsync(upload);
+        uploaded.EnsureSuccessStatusCode();
+
+        pushed.Should().NotBeNull().And.NotBe(before);
+        OnDiskMarkOfA().Should().NotBe(pushed);
+    }
+
+    private string? OnDiskMarkOfA()
+    {
+        using var scope = _nodeA.Services.CreateScope();
+        using var conn = scope.ServiceProvider.GetRequiredService<IDbConnectionFactory>().CreateConnection();
+        return conn.ExecuteScalar<string?>("SELECT value FROM tbl_migration_marker WHERE key = 'received_on_disk'");
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────────────
 
     /// <summary>Cheap events of B's own, each a no-op on the receiver.</summary>

@@ -11,6 +11,7 @@ using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Hosting.AspNetCore;
+using BeeMemoryBank.Storage.Sqlite;
 using Microsoft.Extensions.Logging;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Sync.Metadata;
@@ -691,6 +692,7 @@ public static class SyncEndpoints
             var outcomes = new List<SyncEventOutcome>(events.Length);
             await scopeHolder.RunAsSystemAsync(async () =>
             {
+                using var batch = applier.BeginReceiveBatch();
                 foreach (var evt in events)
                 {
                     try
@@ -774,6 +776,8 @@ public static class SyncEndpoints
                         }
                     }
                 }
+                // The answer says what is here: it is on disk before the sender hears it.
+                batch.Persist();
             });
             return Results.Ok(new SyncApplyResult(applied, skipped, lastAppliedSeq, dropped, held, outcomes));
         }).WithMetadata(BlindMeteredEndpoint.Instance).WithTags("Sync");
@@ -812,6 +816,7 @@ public static class SyncEndpoints
             HttpContext ctx,
             SyncTokenStore store,
             IBlobRepository blobRepo,
+            IDbConnectionFactory connections,
             BeeMemoryBank.Core.Services.InvisibleModeService invisibleMode,
             ILoggerFactory loggerFactory) =>
         {
@@ -841,6 +846,8 @@ public static class SyncEndpoints
 
             var logger = loggerFactory.CreateLogger("SyncEndpoints");
             int stored = 0, rejected = 0;
+            // All of one upload is put on disk once, before the answer says it is stored.
+            using var received = (connections as DbConnectionFactory)?.BeginReceiveBatch();
             foreach (var blob in batch.Blobs)
             {
                 byte[] data;
@@ -860,9 +867,11 @@ public static class SyncEndpoints
                     rejected++;
                     continue;
                 }
-                await blobRepo.StoreAsync(data);
+                using (ReceiveBatch.Defer())
+                    await blobRepo.StoreAsync(data);
                 stored++;
             }
+            received?.Persist();
             return Results.Ok(new SyncBlobStoreResult(stored, rejected));
         }).WithMetadata(BlindMeteredEndpoint.Instance).WithTags("Sync");
 

@@ -11,7 +11,6 @@ using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.FullIos.Services;
-using BeeMemoryBank.Mobile.Services;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.FullIos.Tests;

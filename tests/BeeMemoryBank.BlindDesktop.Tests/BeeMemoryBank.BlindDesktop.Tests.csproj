@@ -77,6 +77,8 @@
     <Compile Include="..\BeeMemoryBank.BlindMobile.Tests\ReceiveOnlyTypes.cs" Link="Shared\ReceiveOnlyTypes.cs" />
     <!-- A hub that moves between addresses, a host's mDNS browse and a TLS server with a key of the test's choosing: the support of the hub-channel tests of AppCore, run here through the desktop runtime. -->
     <Compile Include="..\BeeMemoryBank.Blind.AppCore.Tests\HubNetworkSupport.cs" Link="Shared\HubNetworkSupport.cs" />
+    <!-- A test that names the port of its server before it binds it: one source in tests/shared (the pick is repeated when the address was taken). -->
+    <Compile Include="..\shared\PortBinding.cs" Link="Shared\PortBinding.cs" />
   </ItemGroup>
 
 </Project>

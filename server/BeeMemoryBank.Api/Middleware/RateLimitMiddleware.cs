@@ -80,7 +80,7 @@ public class RateLimitMiddleware(RequestDelegate next, ILogger<RateLimitMiddlewa
             }
 
             var key = $"{ip}:{path}";
-            if (!Limiter.TryAcquire(key))
+            if (!Limiter.TryAcquire(key, out var attempt))
             {
                 logger.LogWarning("Rate limit exceeded for {IP} on {Path}", ip, path);
                 context.Response.StatusCode = 429;
@@ -96,7 +96,7 @@ public class RateLimitMiddleware(RequestDelegate next, ILogger<RateLimitMiddlewa
             }
             catch (VaultBusyException) when (SignInPaths.Contains(path))
             {
-                Limiter.Refund(key);
+                Limiter.Refund(key, attempt);
                 throw;
             }
             return;

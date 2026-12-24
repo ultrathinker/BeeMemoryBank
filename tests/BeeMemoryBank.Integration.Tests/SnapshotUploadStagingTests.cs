@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BeeMemoryBank.Api.Services;
 using BeeMemoryBank.Core.IO;
+using BeeMemoryBank.TestSupport;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http.Features;
@@ -61,6 +62,37 @@ public sealed class SnapshotUploadStagingTests
         Path.GetDirectoryName(working).Should().Be(SnapshotStaging.DirIn(factory.DataPath));
         var saved = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("fileName").GetString()!;
         (await File.ReadAllBytesAsync(Path.Combine(snapshots.SnapshotsDir, saved))).Should().Equal(bytes);
+        Directory.EnumerateFileSystemEntries(SnapshotStaging.DirIn(factory.DataPath)).Should().BeEmpty("nothing is left behind");
+    }
+
+    /// <summary>A scanner or an indexer looking at a file that was just written keeps Windows from moving it, for a moment.</summary>
+    [WindowsOnlyFact]
+    public async Task An_uploaded_snapshot_is_kept_though_another_program_has_the_received_file_open_for_a_moment()
+    {
+        using var factory = new BmbWebApplicationFactory();
+        using var client = factory.CreateClient();
+        await factory.InitializeEncryptedNodeAsync(password: "uploadStagingPassword");
+        var created = await client.PostAsync("/api/snapshots", null);
+        created.EnsureSuccessStatusCode();
+        var fileName = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("fileName").GetString()!;
+        var snapshots = factory.Services.GetRequiredService<SnapshotService>();
+        var bytes = await File.ReadAllBytesAsync(snapshots.GetSnapshotPath(fileName));
+        var released = Task.CompletedTask;
+        snapshots.UploadWorkingFile = path =>
+        {
+            // Read, and no sharing of delete: what such a program commonly asks for.
+            var looking = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            released = Task.Run(async () =>
+            {
+                await Task.Delay(250);
+                await looking.DisposeAsync();
+            });
+        };
+
+        var saved = await snapshots.SaveUploadedAsync(new MemoryStream(bytes));
+        await released;
+
+        (await File.ReadAllBytesAsync(Path.Combine(snapshots.SnapshotsDir, saved.FileName))).Should().Equal(bytes);
         Directory.EnumerateFileSystemEntries(SnapshotStaging.DirIn(factory.DataPath)).Should().BeEmpty("nothing is left behind");
     }
 

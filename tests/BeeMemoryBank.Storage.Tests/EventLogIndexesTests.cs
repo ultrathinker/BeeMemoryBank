@@ -81,6 +81,19 @@ public class EventLogIndexesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AnyHeld_QueryPlan_DoesNotReadTheLog()
+    {
+        using var conn = _factory.CreateConnection();
+
+        var details = (await conn.QueryAsync<(int Id, int Parent, int NotUsed, string Detail)>(
+            "EXPLAIN QUERY PLAN " + EventLogRepository.AnyHeldSql)).Select(r => r.Detail).ToList();
+
+        var plan = string.Join(" | ", details);
+        plan.Should().Contain("ix_event_held");
+        plan.Should().NotContain("SCAN tbl_event");
+    }
+
+    [Fact]
     public async Task ExistsAndGetById_MatchLowerUpperAndMixedCaseStoredIds()
     {
         var lower = Guid.NewGuid();

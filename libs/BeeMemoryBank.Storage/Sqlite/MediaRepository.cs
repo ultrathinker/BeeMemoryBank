@@ -290,7 +290,8 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
         await conn.ExecuteAsync(WaitingAttachments.AttachSql);
     }
 
-    public async Task<List<Guid>> LinkOrphansToArticleAsync(IEnumerable<Guid> mediaIds, Guid articleId, long lamportTs, Guid? sourceNodeId)
+    public async Task<List<Guid>> LinkOrphansToArticleAsync(IEnumerable<Guid> mediaIds, Guid articleId, long lamportTs, Guid? sourceNodeId,
+        System.Data.IDbTransaction? transaction = null)
     {
         // Body-referenced media (![..](/api/media/{id})): a non-superadmin may only link rows THEY
         // uploaded, otherwise an id learned from someone else, written into a body, would pull that
@@ -299,7 +300,8 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
         // owner key links nothing (uploaded_by = NULL never matches).
         var unrestricted = _holder.Scope.IsSuperadmin;
         var owner = _holder.Scope.MediaOwnerKey;
-        using var conn = OpenConnection();
+        var conn = transaction?.Connection ?? OpenConnection();
+        using var own = transaction == null ? conn : null;
         var ids = mediaIds.ToList();
         var linked = await conn.QueryAsync<string>(
             @"UPDATE tbl_media
@@ -308,13 +310,15 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
               WHERE id IN @ids AND article_id IS NULL AND status = 'A'
                 AND (@unrestricted = 1 OR uploaded_by = @owner)
               RETURNING id",
-            new { ids, articleId, lamportTs, sourceNodeId, unrestricted = unrestricted ? 1 : 0, owner });
+            new { ids, articleId, lamportTs, sourceNodeId, unrestricted = unrestricted ? 1 : 0, owner }, transaction);
         return linked.Select(Guid.Parse).ToList();
     }
 
-    public async Task<List<Guid>> LinkOrphanAttachmentsAsync(IEnumerable<Guid> mediaIds, Guid articleId, string? uploadedBy, long lamportTs, Guid? sourceNodeId)
+    public async Task<List<Guid>> LinkOrphanAttachmentsAsync(IEnumerable<Guid> mediaIds, Guid articleId, string? uploadedBy, long lamportTs, Guid? sourceNodeId,
+        System.Data.IDbTransaction? transaction = null)
     {
-        using var conn = OpenConnection();
+        var conn = transaction?.Connection ?? OpenConnection();
+        using var own = transaction == null ? conn : null;
         var ids = mediaIds.ToList();
         var linked = await conn.QueryAsync<string>(
             @"UPDATE tbl_media
@@ -323,7 +327,7 @@ public class MediaRepository(DbConnectionFactory factory, CallerScopeHolder scop
               WHERE id IN @ids AND article_id IS NULL AND status = 'A' AND kind = 'attachment'
                 AND (@uploadedBy IS NULL OR uploaded_by = @uploadedBy)
               RETURNING id",
-            new { ids, articleId, uploadedBy, lamportTs, sourceNodeId });
+            new { ids, articleId, uploadedBy, lamportTs, sourceNodeId }, transaction);
         return linked.Select(Guid.Parse).ToList();
     }
 

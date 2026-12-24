@@ -1,6 +1,5 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.FullIos.Controls;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 using BeeMemoryBank.Vault.Sealed;
 using Microsoft.Extensions.Logging;
@@ -358,9 +357,11 @@ public partial class SettingsPage : ContentPage
                 AppStrings.Get("SettingsNewRecoveryAction"))) return;
         // The one busy helper (BMB-311): the button is off and spins through the key derivation; a failure is said in full.
         string? key = null;
+        var window = AppFlow.CurrentWindow;
         var ran = await BusyAction.RunAsync(sender as Button, async () => key = await Task.Run(_vault.NewRecoveryKeyAsync),
             new BusyOptions { FailureTitle = AppStrings.Get("SettingsRecovery") });
-        if (ran && key is not null) _flow.ShowRecoveryKey(key, firstTime: false);
+        // The next window starts locked, and the key is a secret: it is not shown over it. Another one is made here again.
+        if (ran && key is not null && !AppFlow.IsGone(window)) _flow.ShowRecoveryKey(key, firstTime: false);
     }
 
     // busy-exempt: opens the trash, nothing is sent and nothing waits

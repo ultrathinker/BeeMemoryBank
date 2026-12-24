@@ -260,6 +260,7 @@ public class SnapshotJoinClient
                 }
             }
             SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+            FolderRepository.TakeInImportedAsync(conn, tx, SnapshotTableImport.SnapshotHasHistory(conn, tx)).GetAwaiter().GetResult();
             SnapshotTableImport.ImportJoinState(conn, tx, manifest);
 
             using (var fkCheckCmd = conn.CreateCommand())

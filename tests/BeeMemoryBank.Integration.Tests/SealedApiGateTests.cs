@@ -8,12 +8,14 @@ using System.Text.Json;
 using BeeMemoryBank.Api.Services;
 using BeeMemoryBank.Api.Services.Sealed;
 using BeeMemoryBank.Core.Interfaces;
+using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Storage.Sealed;
 using BeeMemoryBank.Storage.Sqlite;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace BeeMemoryBank.Integration.Tests;
@@ -283,6 +285,41 @@ public sealed class SealedApiGateTests(SealedNodeTemplate template) : IClassFixt
     }
 
     // ---------------------------------------------------------------- 15.3.6 open steps
+
+    /// <summary>
+    /// An unlock leaves work running in the background: the end of the open, then the catch-up. It writes into the data folder, the
+    /// boot store included, so the host is not stopped before it is over.
+    /// </summary>
+    [Fact]
+    public async Task A_stopped_node_has_finished_what_its_unlock_left_running()
+    {
+        var catchUp = new SlowCatchUp();
+        using var node = await SealedApiNode.StartAsync(template, services => services.Replace(ServiceDescriptor.Singleton<IDekRotationApplier>(catchUp)));
+        node.Factory.KeepData = true;
+        (await node.Session.UnlockAsync(SealedNodeTemplate.Password)).Should().BeTrue();
+        await catchUp.Started.WaitAsync(TimeSpan.FromSeconds(30));
+
+        node.Factory.Dispose();
+
+        catchUp.Finished.Should().BeTrue("a stopped node writes nothing into its folder any more");
+    }
+
+    /// <summary>The first step of the catch-up after an unlock, taking its time.</summary>
+    private sealed class SlowCatchUp : IDekRotationApplier
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Started => _started.Task;
+        public volatile bool Finished;
+
+        public async Task RetryPendingAutoAcceptsAsync()
+        {
+            _started.TrySetResult();
+            await Task.Delay(1500);
+            Finished = true;
+        }
+
+        public Task AutoAcceptCommitAsync(SyncEvent commitEvent) => Task.CompletedTask;
+    }
 
     [Fact]
     public async Task Per_process_sweeps_run_at_the_first_open_only_and_per_open_steps_at_every_open()

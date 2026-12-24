@@ -5,8 +5,8 @@
      create or a join (SetupPage + PhoneSealing), the same rule as the iPhone. -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:controls="clr-namespace:BeeMemoryBank.Mobile.Controls"
-             xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+             xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.Mobile.Pages.SecurityPage"
              Title="{loc:Translate TabSettings}">
 
@@ -90,7 +90,7 @@
             <Border Style="{StaticResource CardBorder}">
                 <VerticalStackLayout Spacing="12">
                     <Label Text="{loc:Translate Appearance}" Style="{StaticResource CardTitle}" />
-                    <controls:SegmentedControl x:Name="ThemeSegments" AutomationId="ThemeSegments" />
+                    <shared:SegmentedControl x:Name="ThemeSegments" AutomationId="ThemeSegments" />
                 </VerticalStackLayout>
             </Border>
 
@@ -99,11 +99,11 @@
                 <VerticalStackLayout Spacing="8">
                     <Label Text="{loc:Translate SettingsAbout}" Style="{StaticResource CardTitle}" />
                     <VerticalStackLayout Spacing="8">
-                        <controls:InfoRow Label="{loc:Translate SettingsDeviceName}">
+                        <shared:InfoRow Label="{loc:Translate SettingsDeviceName}">
                             <Label x:Name="AboutName" Style="{StaticResource ItemTitle}" />
-                        </controls:InfoRow>
+                        </shared:InfoRow>
 
-                        <controls:InfoRow Label="{loc:Translate SettingsDeviceId}">
+                        <shared:InfoRow Label="{loc:Translate SettingsDeviceId}">
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                                 <Label Grid.Column="0" x:Name="AboutId" FontFamily="monospace" FontSize="12"
                                        LineBreakMode="TailTruncation" VerticalOptions="Center"
@@ -113,9 +113,9 @@
                                         Style="{StaticResource IconButton}" Clicked="OnCopyIdClicked"
                                         SemanticProperties.Description="{loc:Translate SettingsDeviceId}" />
                             </Grid>
-                        </controls:InfoRow>
+                        </shared:InfoRow>
 
-                        <controls:InfoRow Label="{loc:Translate SettingsDeviceKey}">
+                        <shared:InfoRow Label="{loc:Translate SettingsDeviceKey}">
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                                 <Label Grid.Column="0" x:Name="AboutKey" FontFamily="monospace" FontSize="12"
                                        LineBreakMode="TailTruncation" VerticalOptions="Center"
@@ -125,15 +125,15 @@
                                         Style="{StaticResource IconButton}" Clicked="OnCopyKeyClicked"
                                         SemanticProperties.Description="{loc:Translate SettingsDeviceKey}" />
                             </Grid>
-                        </controls:InfoRow>
+                        </shared:InfoRow>
 
                         <!-- Whose device this is (2.12), when the bank has more than one person who holds the key: hidden otherwise. -->
-                        <controls:InfoRow x:Name="AboutOwnerRow" IsVisible="False" Label="{loc:Translate SettingsDeviceOwner}">
+                        <shared:InfoRow x:Name="AboutOwnerRow" IsVisible="False" Label="{loc:Translate SettingsDeviceOwner}">
                             <Label x:Name="AboutOwner" Style="{StaticResource ItemTitle}" />
-                        </controls:InfoRow>
-                        <controls:InfoRow Label="{loc:Translate SettingsAppVersion}">
+                        </shared:InfoRow>
+                        <shared:InfoRow Label="{loc:Translate SettingsAppVersion}">
                             <Label x:Name="AboutVersion" Style="{StaticResource ItemTitle}" />
-                        </controls:InfoRow>
+                        </shared:InfoRow>
                     </VerticalStackLayout>
                 </VerticalStackLayout>
             </Border>
@@ -182,9 +182,9 @@
                 <VerticalStackLayout Spacing="10">
                     <Label Text="{loc:Translate AddDevTitle}" Style="{StaticResource CardTitle}" />
                     <Label Text="{loc:Translate AddDevDesc}" Style="{StaticResource ItemMeta}" />
-                    <controls:PasswordBox x:Name="DevPasswordEntry" AutomationId="DevPasswordEntry"
+                    <shared:PasswordBox x:Name="DevPasswordEntry" AutomationId="DevPasswordEntry"
                                           Placeholder="{loc:Translate DevPasswordPlaceholder}" />
-                    <controls:PasswordBox x:Name="DevPasswordConfirmEntry" AutomationId="DevPasswordConfirmEntry"
+                    <shared:PasswordBox x:Name="DevPasswordConfirmEntry" AutomationId="DevPasswordConfirmEntry"
                                           Placeholder="{loc:Translate DevPasswordConfirmPlaceholder}" />
                     <Label x:Name="AddErrorLabel" Style="{StaticResource FieldError}" IsVisible="False" />
                     <Button Text="{loc:Translate AddDevTitle}" AutomationId="AddDevPasswordButton"

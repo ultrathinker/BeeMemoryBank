@@ -1,5 +1,4 @@
 using BeeMemoryBank.Core.Interfaces;
-using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Mobile.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using System.Collections.ObjectModel;
@@ -56,7 +55,7 @@ public partial class FolderPickerPage : ContentPage
         InitializeComponent();
         _services = services;
         FolderList.ItemsSource = _visibleNodes;
-        SelectedPathLabel.Text = Localization.AppStrings.Format("SelectedFolderFormat", "/");
+        SelectedPathLabel.Text = AppStrings.Format("SelectedFolderFormat", "/");
     }
 
     protected override void OnAppearing()
@@ -74,7 +73,18 @@ public partial class FolderPickerPage : ContentPage
                 using var scope = _services.CreateScope();
                 var repo = scope.ServiceProvider.GetRequiredService<IArticleRepository>();
                 var articles = await repo.ListAsync();
-                return BuildFolderTree(articles);
+                // Empty folders are destinations too.
+                var folders = await scope.ServiceProvider.GetRequiredService<IFolderRepository>().GetAllActiveAsync();
+                return BuildFolderTree(articles.Select(a => a.TreePath).Concat(folders.Select(f => f.Path)));
+            });
+            // The root is a destination as well: a row of its own, with nothing to fold.
+            nodes.Insert(0, new FolderNode
+            {
+                Name = AppStrings.Get("TreeRoot"),
+                FullPath = "/",
+                Depth = 0,
+                IsExpanded = true,
+                IsVisible = true
             });
             _allNodes = nodes;
             RebuildVisibleList();
@@ -89,12 +99,12 @@ public partial class FolderPickerPage : ContentPage
     /// Depth-first ordered flat list of folders only.
     /// Root folders start visible+collapsed.
     /// </summary>
-    private static List<FolderNode> BuildFolderTree(List<Article> articles)
+    private static List<FolderNode> BuildFolderTree(IEnumerable<string?> paths)
     {
         var folderPaths = new HashSet<string>();
-        foreach (var article in articles)
+        foreach (var path in paths)
         {
-            var current = article.TreePath?.Trim('/') ?? "";
+            var current = path?.Trim('/') ?? "";
             while (current.Length > 0)
             {
                 folderPaths.Add("/" + current);
@@ -158,8 +168,14 @@ public partial class FolderPickerPage : ContentPage
         foreach (var n in _allNodes) n.IsSelected = false;
         node.IsSelected = true;
         _selectedPath = node.FullPath;
-        SelectedPathLabel.Text = Localization.AppStrings.Format("SelectedFolderFormat", _selectedPath);
+        SelectedPathLabel.Text = AppStrings.Format("SelectedFolderFormat", _selectedPath);
         SelectButton.IsEnabled = true;
+
+        if (node.FullPath == "/")
+        {
+            RebuildVisibleList(SearchBar.Text);
+            return;
+        }
 
         // Toggle expand/collapse
         node.IsExpanded = !node.IsExpanded;
@@ -190,8 +206,8 @@ public partial class FolderPickerPage : ContentPage
     // busy-exempt: adds a folder to the list on this screen only (the folder itself is created when the article is saved), nothing is sent
     private async void OnNewFolderClicked(object? sender, EventArgs e)
     {
-        var name = await this.ShowInputPopupAsync(Localization.AppStrings.Get("NewFolder"), Localization.AppStrings.Get("FolderNameLabel"),
-            placeholder: Localization.AppStrings.Get("NewFolderExample"));
+        var name = await this.ShowInputPopupAsync(AppStrings.Get("NewFolder"), AppStrings.Get("FolderNameLabel"),
+            placeholder: AppStrings.Get("NewFolderExample"));
         if (string.IsNullOrWhiteSpace(name)) return;
 
         name = name.Trim().Trim('/');
@@ -222,7 +238,7 @@ public partial class FolderPickerPage : ContentPage
         foreach (var n in _allNodes) n.IsSelected = false;
         newNode.IsSelected = true;
         _selectedPath = newPath;
-        SelectedPathLabel.Text = Localization.AppStrings.Format("SelectedFolderFormat", _selectedPath);
+        SelectedPathLabel.Text = AppStrings.Format("SelectedFolderFormat", _selectedPath);
         SelectButton.IsEnabled = true;
 
         RebuildVisibleList(SearchBar.Text);

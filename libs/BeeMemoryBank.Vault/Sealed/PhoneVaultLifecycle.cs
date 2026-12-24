@@ -53,6 +53,12 @@ public sealed class PhoneVaultLifecycle(IVaultGate? gate, SessionService session
     public static bool PhoneEncryptionAvailable => true;
 
     /// <summary>
+    /// The file beside a phone's database that says the database is owed its encryption (the phone apps' <c>PhoneSealing</c> makes it when a
+    /// setup begins and removes it when the database is encrypted). It is part of the vault's file set: a wipe takes it.
+    /// </summary>
+    public const string EncryptionOwedFile = "beememorybank.encrypt-owed";
+
+    /// <summary>
     /// True when the app has to start through <see cref="Begin"/>: the phone may be encrypted (<see cref="PhoneEncryptionAvailable"/>), or the folder
     /// already holds a boot store, a seal journal or a seal leftover that only the start of the vault can resolve. While encryption is hidden and the
     /// folder is plain this is false, and the app starts exactly as it did before Step B (no lease, no gate).
@@ -75,7 +81,21 @@ public sealed class PhoneVaultLifecycle(IVaultGate? gate, SessionService session
         var (resolution, lease) = VaultStartup.Enter(dataPath);
         var broken = BrokenStart.For(resolution.DataDir, resolution.Seal);
         var mode = broken is not null ? VaultStoreMode.Broken : VaultStoreFiles.DetectMode(resolution.DataDir);
+        if (mode == VaultStoreMode.Sealed) DropOwedNote(resolution.DataDir);
         return new PhoneStart(mode, broken, resolution.Seal, lease);
+    }
+
+    // The app ended between the swap of the encrypted database into place and the removal of the note: nothing is owed. No database is read.
+    private static void DropOwedNote(string dataDir)
+    {
+        try
+        {
+            File.Delete(Path.Combine(dataDir, EncryptionOwedFile));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // It does no harm where it is (an encrypted phone never reads it) and the next start tries again.
+        }
     }
 
     /// <summary>
@@ -119,6 +139,7 @@ public sealed class PhoneVaultLifecycle(IVaultGate? gate, SessionService session
     {
         if (gate is not null) await gate.CloseAsync(VaultGate.ResetReason, ct);
         session.Lock();
+        ReceiveBatch.ReleaseIdle(); // a page being received keeps connections that no pool clears
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         DeleteVaultFiles(dataPath);
         (gate as VaultGate)?.SwitchToPlain();
@@ -126,8 +147,8 @@ public sealed class PhoneVaultLifecycle(IVaultGate? gate, SessionService session
 
     /// <summary>
     /// Deletes every file of the vault in a phone's data folder: the boot store, the database, the chat database, the password-hint mirror and the
-    /// seal journal, each with its <c>-wal</c>/<c>-shm</c>/<c>-journal</c>, and any leftover of an interrupted encryption. Nothing else in the folder
-    /// is touched. A file that cannot be deleted throws: a wipe never says done over data that is still there.
+    /// seal journal, each with its <c>-wal</c>/<c>-shm</c>/<c>-journal</c>, the note of an owed encryption, and any leftover of an interrupted
+    /// encryption. Nothing else in the folder is touched. A file that cannot be deleted throws: a wipe never says done over data that is still there.
     /// </summary>
     public static void DeleteVaultFiles(string dataPath)
     {
@@ -138,6 +159,8 @@ public sealed class PhoneVaultLifecycle(IVaultGate? gate, SessionService session
                 var path = Path.Combine(dataPath, name + suffix);
                 if (File.Exists(path)) File.Delete(path);
             }
+        var owed = Path.Combine(dataPath, EncryptionOwedFile);
+        if (File.Exists(owed)) File.Delete(owed);
         foreach (var leftover in new[] { VaultStoreFiles.SealNewSuffix, VaultStoreFiles.SealOldSuffix }
                      .SelectMany(suffix => Directory.EnumerateFiles(dataPath, "*" + suffix + "*")).ToList())
             File.Delete(leftover);

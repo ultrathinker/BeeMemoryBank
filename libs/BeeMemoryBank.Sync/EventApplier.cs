@@ -4,6 +4,7 @@ using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync.Metadata;
 using Microsoft.Extensions.Logging;
 
@@ -100,6 +101,8 @@ public partial class EventApplier(
     /// event keys to use instead of this node's whitelist and key ring (spec 12).</param>
     public async Task<EventApplyResult> ApplyAsync(SyncEvent evt, ApplyContext? context = null)
     {
+        // Between the events of a receive batch a local write that is waiting goes first.
+        if (_receiving is { } batch) await batch.GiveWayAsync();
         // A blind reseed swaps the database file under this process: it holds applies off and waits
         // for the ones running, so none lands in the file being replaced (EventWriteGate).
         using var _ = await EventWriteGate.Instance.EnterAsync();
@@ -178,7 +181,8 @@ public partial class EventApplier(
             case EnvelopeDisposition.Relay:
                 // A blind host: storing and relaying the original bytes is everything it ever does with a sealed event.
                 StampActor(evt, originator);
-                await eventLogRepo.AppendIfNotExistsAsync(evt, receipt with { ApplyState = EventApplyStates.Relayed });
+                using (ReceiveBatch.Defer()) // the row is all that is written
+                    await eventLogRepo.AppendIfNotExistsAsync(evt, receipt with { ApplyState = EventApplyStates.Relayed });
                 return EventApplyResult.Applied;
             case EnvelopeDisposition.Hold:
                 StampActor(evt, originator);
@@ -369,10 +373,11 @@ public partial class EventApplier(
     private async Task HoldAsync(SyncEvent evt, string reason, Originator originator, EventRowLocal receipt)
     {
         evt.EntityId = null;
-        await eventLogRepo.AppendIfNotExistsAsync(evt, receipt with
-        {
-            ApplyState = EventApplyStates.Held, HoldReason = reason, OriginSuperadmin = originator.IsSuperadmin,
-        });
+        using (ReceiveBatch.Defer()) // the row is all that is written
+            await eventLogRepo.AppendIfNotExistsAsync(evt, receipt with
+            {
+                ApplyState = EventApplyStates.Held, HoldReason = reason, OriginSuperadmin = originator.IsSuperadmin,
+            });
         logger.LogInformation("Event {EventId} from {NodeId} held ({Reason})", evt.EventId, evt.NodeId, reason);
         heldEventDrain.RequestDrain();
     }
@@ -383,6 +388,31 @@ public partial class EventApplier(
     /// the handler. The row written is the ORIGINAL event (the bytes that relay onward) with the view's type and article as
     /// local columns; a held row is updated in place.
     /// </summary>
+    /// <summary>For applying many events: what is read about folders for one serves the next, until disposed.</summary>
+    public IDisposable BeginBatch() => folderRepo.BeginFolderBatch();
+
+    /// <summary>
+    /// As <see cref="BeginBatch"/>, for what another node sends and waits to hear about: connections and prepared statements serve
+    /// the next event too, and content is not put on disk event by event. Call <see cref="EventReceiveBatch.Persist"/> before
+    /// saying that any of it is here (a cursor, an answer). See <see cref="ReceiveBatch"/>.
+    /// </summary>
+    public EventReceiveBatch BeginReceiveBatch()
+    {
+        var around = _receiving;
+        return _receiving = new((connFactory as DbConnectionFactory)?.BeginReceiveBatch(), folderRepo.BeginFolderBatch(), ended =>
+        {
+            // Only the batch this field holds gives it up, and back to the one it was begun inside.
+            if (ReferenceEquals(_receiving, ended)) _receiving = around is { Ended: false } ? around : null;
+        });
+    }
+
+    private EventReceiveBatch? _receiving;
+
+    // Content that changes nothing outside the database. A permanent deletion also removes files, and control events write keys
+    // and other files: each of those is on disk before the next step, as before.
+    internal static bool MayDefer(string eventType) =>
+        eventType != EventTypes.HardDelete && EventClasses.IsSealable(eventType);
+
     private async Task<EventApplyResult> ApplyViewAsync(SyncEvent original, SyncEvent view, Originator originator,
         EventRowLocal? receipt, long? heldSequence)
     {
@@ -411,19 +441,6 @@ public partial class EventApplier(
                 view.EventId, view.EventType, view.NodeId);
         }
 
-        // Hard-delete gate: if entity was hard-deleted at this or later timestamp, skip. Logged by event id only: the
-        // identifier can be a folder path.
-        var identifier = view.EntityId;
-        if (view.EventType != EventTypes.HardDelete && !string.IsNullOrEmpty(identifier))
-        {
-            if (await IsPurgedAsync(identifier, new RowVersion(view.LamportTs, view.NodeId)))
-            {
-                logger.LogWarning("Event {EventId} ({Type}) refers to a hard-deleted entity, skipping",
-                    view.EventId, view.EventType);
-                return EventApplyResult.SilentlyDropped;
-            }
-        }
-
         // Defensive: silently drop events whose payload contains malformed
         // tree paths (".." / "." / "//" / control chars). A peer cannot use
         // these to escape ACL prefix matching (the path is a literal string,
@@ -440,6 +457,20 @@ public partial class EventApplier(
             return EventApplyResult.SilentlyDropped;
         }
 
+        // Hard-delete gate: if entity was hard-deleted at this or later timestamp, skip. Logged by event id only: the
+        // identifier can be a folder path.
+        var identifier = view.EntityId;
+        if (view.EventType != EventTypes.HardDelete && !string.IsNullOrEmpty(identifier))
+        {
+            if (await IsPurgedAsync(identifier, new RowVersion(view.LamportTs, view.NodeId)))
+            {
+                logger.LogWarning("Event {EventId} ({Type}) refers to a hard-deleted entity, skipping",
+                    view.EventId, view.EventType);
+                await NoteArticleSurroundingsAsync(view);
+                return EventApplyResult.SilentlyDropped;
+            }
+        }
+
         // Replay-shield: drop events from peers whose previous events were superseded by RESTORE
         var shieldThreshold = await replayShieldRepo.GetShieldThresholdAsync(original.NodeId.ToString());
         if (shieldThreshold.HasValue && original.LamportTs < shieldThreshold.Value)
@@ -453,6 +484,8 @@ public partial class EventApplier(
         if (view.EventType != EventTypes.HardDelete && await IsBuriedByPurgeAsync(view))
         {
             logger.LogWarning("Event {EventId} ({Type}) refers to a hard-deleted folder, skipping", view.EventId, view.EventType);
+            // Its tags were named all the same, as where it arrived before the purge.
+            await NoteArticleSurroundingsAsync(view);
             return EventApplyResult.SilentlyDropped;
         }
 
@@ -489,6 +522,8 @@ public partial class EventApplier(
         // the article half-written instead of ever healing. See EventApplier.Article.cs.
         // A held row works the same way: applied first, then marked; a crash in between applies it
         // again from the drain.
+        // In a receive batch these commits may reach the disk together, later, in the order they were made.
+        using var deferred = MayDefer(view.EventType) ? ReceiveBatch.Defer() : null;
         clock.Update(original.LamportTs);
 
         var evt = view;
@@ -591,6 +626,8 @@ public partial class EventApplier(
                 await LateEventReplay.RecordUnknownAsync(connFactory, original.EventId, evt.EventType);
                 break;
         }
+
+        await NoteArticleSurroundingsAsync(evt);
 
         // Attachments that arrived before this article (or before the newer write that brought it back after a purge).
         if (evt.EventType is EventTypes.ArticleCreate or EventTypes.ArticleUpdate && evt.ArticleId is { } written)

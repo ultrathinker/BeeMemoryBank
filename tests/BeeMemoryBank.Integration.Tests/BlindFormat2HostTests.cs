@@ -475,7 +475,7 @@ public sealed class BlindFormat2HostTests : IDisposable
         var resp = await UploadAsync(blind, package, seeder, pairCode: false);
 
         resp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await resp.Content.ReadAsStringAsync()).Should().Contain(BlindSeedRefusals.Sentence(BlindSeedRefusal.BaselineRefused));
+        (await resp.Content.ReadAsStringAsync()).Should().Contain(BlindSeedRefusals.Sentence(BlindSeedRefusal.BaselineBehind));
         (await blind.Services.GetRequiredService<IWhitelistRepository>().GetByNodeIdAsync(newcomer, includeDeleted: true))
             .Should().BeNull("a refused package adds no peer");
         (await positions.GetAllAsync()).Single(p => p.RemoteNodeId == seeder.NodeId).LastSequenceNum

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Sync;
@@ -73,6 +74,55 @@ public class RemovalStandingTests
         await SetRefusedAsync(stand, false);
         await service.ResumeAsync(id);
         (await ProcessEventsAsync(stand)).Should().BeGreaterThan(before);
+    }
+
+    [Fact]
+    public async Task An_open_removal_on_a_refused_node_says_why_it_waits()
+    {
+        await using var stand = await OffboardingStand.CreateAsync(shared: true);
+        var id = await stand.StartRemovalAsync();
+        using var http = stand.Accounts.CreateClient();
+        http.DefaultRequestHeaders.Add("X-User-Id", stand.AdminId.ToString());
+        async Task<string?> WaitingAsync() =>
+            (await http.GetFromJsonAsync<JsonElement>($"/api/offboarding/{id}")).TryGetProperty("blocked", out var blocked) ? blocked.GetString() : null;
+
+        (await WaitingAsync()).Should().BeNull();
+
+        await SetRefusedAsync(stand, true);
+        (await WaitingAsync()).Should().Contain("does not see this node as an administrator").And.Contain("goes on by itself");
+
+        await SetRefusedAsync(stand, false);
+        (await WaitingAsync()).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Checking_a_server_on_a_refused_node_writes_no_event()
+    {
+        await using var stand = await OffboardingStand.CreateAsync(shared: true);
+        var id = await stand.StartRemovalAsync();
+        stand.RekeyNode(stand.SharedId);
+        stand.RekeyNode(stand.AccountsId);
+        stand.SharedDoors.Confirmed[stand.SharedId] = true;
+        await stand.Service().AdvanceAsync(id);
+        await stand.AcceptReviewAsync(id);
+        (await stand.ViewAsync(id)).Servers.Should().Contain(s => s.CanConfirm, "the master-key change waits for the check");
+        await SetRefusedAsync(stand, true);
+        var before = await AllEventsAsync(stand);
+        using var http = stand.Accounts.CreateClient();
+        http.DefaultRequestHeaders.Add("X-User-Id", stand.AdminId.ToString());
+
+        using var checked_ = await http.PostAsJsonAsync($"/api/offboarding/{id}/servers/{stand.SharedId}/clean",
+            new { fingerprint = await stand.FingerprintOnServerAsync(stand.SharedId) });
+
+        checked_.StatusCode.Should().Be(HttpStatusCode.OK, "the check itself is this node's own note");
+        (await AllEventsAsync(stand)).Should().Be(before);
+    }
+
+    private static async Task<long> AllEventsAsync(OffboardingStand stand)
+    {
+        using var scope = stand.Accounts.Services.CreateScope();
+        using var conn = scope.ServiceProvider.GetRequiredService<IDbConnectionFactory>().CreateConnection();
+        return await conn.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM tbl_event");
     }
 
     /// <summary>What the shared server last said of the accounts node's right, as a session learns it.</summary>

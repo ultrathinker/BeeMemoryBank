@@ -183,6 +183,28 @@ public sealed class SnapshotSealedCreateTests(SealedNodeTemplate template) : ICl
         Directory.EnumerateFiles(staging).Should().BeEmpty();
     }
 
+    /// <summary>A scanner or an indexer looking at a file that was just written keeps Windows from replacing it, for a moment.</summary>
+    [WindowsOnlyFact]
+    public async Task A_snapshot_is_made_though_another_program_has_the_working_copy_open_for_a_moment()
+    {
+        using var node = await SealedNode.CreateAsync(template);
+        var released = Task.CompletedTask;
+        node.Snapshots.BeforeCompactReplaceForTests = path =>
+        {
+            var looking = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            released = Task.Run(async () =>
+            {
+                await Task.Delay(500);
+                await looking.DisposeAsync();
+            });
+        };
+
+        var info = await node.Snapshots.CreateAsync(filterSecrets: true, sign: false, cpSequenceNum: 1, encryptDb: false, sealForJoin: true);
+        await released;
+
+        File.Exists(node.Snapshots.GetSnapshotPath(info.FileName)).Should().BeTrue();
+    }
+
     [Fact]
     public async Task A_locked_vault_makes_no_snapshot_of_a_sealed_node_and_leaves_no_working_copy()
     {

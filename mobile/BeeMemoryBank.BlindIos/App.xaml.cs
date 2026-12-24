@@ -44,6 +44,8 @@ public partial class App : Application
             BarBackgroundColor = (Color)Resources["SurfaceColor"],
             BarTextColor = (Color)Resources["TextColor"],
         };
+        // iOS may take the window of an app in the background away, keep the process, and ask for a new one later: OnStart runs once in a
+        // process, but OnResume comes with every window that enters the foreground, and it starts the loop.
         return new Window(_navigation) { Title = "Bee Memory Bank Blind" };
     }
 

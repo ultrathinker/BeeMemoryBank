@@ -22,7 +22,7 @@
     <Compile Include="..\..\desktop\BeeMemoryBank.BlindDesktop.MacOS\Storage\MacOsBlindStateStore.cs" Link="App\MacOsBlindStateStore.cs" />
     <!-- The one busy helper of the four MAUI apps, as the app links it: compiled here as it is so that a test can drive its real catch / display route with a hostile exception (Services/IosFailureSetup.cs
          gives it the closed failure text). -->
-    <Compile Include="..\..\mobile\BeeMemoryBank.Mobile\Services\BusyAction.cs" Link="Shared\BusyAction.cs" />
+    <Compile Include="..\..\mobile\BeeMemoryBank.Phone.Shared\Services\BusyAction.cs" Link="Shared\BusyAction.cs" />
   </ItemGroup>
 
   <ItemGroup>

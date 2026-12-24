@@ -10,6 +10,7 @@ using BeeMemoryBank.Cli.Commands;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.TestSupport;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.Cli.Tests;
@@ -119,8 +120,7 @@ public class JoinCommandCodeTests : IDisposable
     [Fact]
     public async Task ClosedDoor_SaysTheOtherComputerDidNotAnswer()
     {
-        var port = FreePort();
-        var code = new JoinCode($"https://127.0.0.1:{port}", Token, SpkiPin.Of(_cert)).ToString();
+        var code = new JoinCode(DeadPort.HttpsUrl, Token, SpkiPin.Of(_cert)).ToString();
 
         var output = new StringWriter();
         var rc = await JoinCommand.HandleAsync(_tempDir, "", Password, "CliJoiner", output: output, joinCode: code);
@@ -315,14 +315,5 @@ public class JoinCommandCodeTests : IDisposable
         req.CertificateExtensions.Add(san.Build());
         using var ephemeral = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
         return X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), null);
-    }
-
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
     }
 }

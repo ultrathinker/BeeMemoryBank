@@ -700,6 +700,7 @@ public sealed partial class BlindPhoneReplicaClient(
                 if (SnapshotTableImport.SnapshotHasTable(conn, tx, table))
                     SnapshotTableImport.CopyTable(conn, tx, table, orIgnore: true);
             SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+            FolderRepository.TakeInImportedAsync(conn, tx, SnapshotTableImport.SnapshotHasHistory(conn, tx)).GetAwaiter().GetResult();
             tx.Commit();
         }
         catch

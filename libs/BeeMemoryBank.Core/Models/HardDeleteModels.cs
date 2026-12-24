@@ -11,7 +11,11 @@ public record HardDeleteListItem(
     DateTime CreatedAt,
     DateTime UpdatedAt,
     long Size
-);
+)
+{
+    /// <summary>For a deleted article: the folder it comes back into. Null when that folder is gone and one has to be chosen.</summary>
+    public string? RestoreFolder { get; init; }
+}
 
 public enum HardDeleteStatusFilter
 {

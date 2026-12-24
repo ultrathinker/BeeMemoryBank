@@ -49,6 +49,60 @@ public class ConceptTagServiceTests : TestFixture
         results.Should().ContainSingle(c => c.Name == "Apple");
     }
 
+    /// <summary>
+    /// Asked for every article another node sends: which of its tags still lack a vector is answered from names, not by
+    /// reading the vector of every tag in the bank.
+    /// </summary>
+    [Fact]
+    public async Task PrecomputeNewTagEmbeddings_FindsTheTagsWithoutAVector_AndReadsNoStoredOne()
+    {
+        var article = await ArticleService.CreateAsync("Tagged", "/Path", [], "Content");
+        await _conceptTagRepo.SetForArticleAsync(article.Id, ["alpha", "\u0411\u0435\u0442\u0430", "bare"]);
+        await _conceptTagRepo.UpdateEmbeddingAsync("alpha", new byte[4], "fake-v1");
+        await _conceptTagRepo.UpdateEmbeddingAsync("\u0411\u0435\u0442\u0430", new byte[4], "fake-v1");
+
+        var repo = System.Reflection.DispatchProxy.Create<IConceptTagRepository, NoVectorReads>();
+        ((NoVectorReads)(object)repo).Inner = _conceptTagRepo;
+        var service = new ConceptTagService(repo, new FlatEmbeddingGenerator(), new NullEventLogger());
+
+        var computed = await service.PrecomputeNewTagEmbeddingsAsync(["ALPHA", "\u0431\u0435\u0442\u0430", "bare", "new"]);
+
+        computed.Keys.Should().BeEquivalentTo(["bare", "new"]);
+        (await service.PrecomputeNewTagEmbeddingsAsync([])).Should().BeEmpty();
+    }
+
+    private sealed class FlatEmbeddingGenerator : IEmbeddingGenerator
+    {
+        public int Dimension => 1;
+        public string Version => "fake-v1";
+        public float[] Generate(string text) => [1f];
+    }
+
+    public class NoVectorReads : System.Reflection.DispatchProxy
+    {
+        public IConceptTagRepository Inner = null!;
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) =>
+            method!.Name == nameof(IConceptTagRepository.GetWithEmbeddingsAsync)
+                ? throw new InvalidOperationException("The stored vectors were read.")
+                : method.Invoke(Inner, args);
+    }
+
+    /// <summary>
+    /// A tag is its name whatever the case of the letters: one row, spelled the same however the writes came, and as the
+    /// latest rename said once there was one.
+    /// </summary>
+    [Fact]
+    public async Task ATagWrittenInAnotherCase_IsTheSameTag()
+    {
+        var one = await ArticleService.CreateAsync("One", "/Path", ["todo"], "Content");
+        var two = await ArticleService.CreateAsync("Two", "/Path", ["Todo"], "Content");
+
+        (await _conceptTagRepo.ListAsync(null, 100)).Select(t => t.Name).Should().Equal("Todo");
+        foreach (var article in new[] { one, two })
+            (await _conceptTagRepo.GetByArticleIdAsync(article.Id)).Should().Equal("Todo");
+    }
+
     [Fact]
     public async Task SetForArticle_WhenModelUnavailable_StillAssociatesTags()
     {

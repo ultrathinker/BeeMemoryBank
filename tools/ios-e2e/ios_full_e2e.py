@@ -17,7 +17,10 @@ What it checks:
   5. lock and unlock: a wrong password is refused, the right one opens, a locked app shows the unlock page;
   6. Face ID (the simulator's enrolled face): turned on, a matching face opens the vault, a face that does not match opens nothing;
   7. leaving the app (Settings opened over it): the last sync round runs and the vault locks; back in front the unlock page shows;
-  8. the computer's log holds no rejected or quarantined event of the phone's; screenshots in light and dark throughout.
+  8. the pages' own buttons: sign in, join and create a vault run the handlers of the pages and end on the notes with the database
+     encrypted, and what they made opens again with the password (in data folders of their own); a new vault left at its recovery key
+     is encrypted at the next sign-in;
+  9. the computer's log holds no rejected or quarantined event of the phone's; screenshots in light and dark throughout.
 
 Throwaway secrets (the vault's password, the node's internal key) exist only in this process and the processes it starts; nothing
 is written but the node's TLS key and data under --work. Nothing is removed: every run uses a new data folder of its own in the app and
@@ -28,6 +31,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -243,9 +247,15 @@ def main():
 
     sim = a.sim
     if a.new_sim:
-        runtimes = [l for l in simctl('list', 'runtimes').stdout.splitlines() if l.startswith('iOS ')]
-        runtime = runtimes[-1].split(' - ')[-1].strip()
-        sim = simctl('create', a.new_sim, 'com.apple.CoreSimulator.SimDeviceType.iPhone-17', runtime).stdout.strip()
+        # The plain runtimes only: Xcode 27.3 also lists one made for a single model (iOS-27-2-iPhone19-4), which refuses every other.
+        runtimes = re.findall(r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+)-(\d+)\s*$', simctl('list', 'runtimes').stdout, re.M)
+        if not runtimes:
+            sys.exit('no iOS simulator runtime is installed')
+        runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-%s-%s' % max(runtimes, key=lambda v: (int(v[0]), int(v[1])))
+        made = simctl('create', a.new_sim, 'com.apple.CoreSimulator.SimDeviceType.iPhone-17', runtime)
+        if made.returncode != 0:
+            sys.exit('no simulator could be made: ' + (made.stderr or made.stdout).strip())
+        sim = made.stdout.strip()
         say('new simulator %s (%s)' % (a.new_sim, sim))
     simctl('bootstatus', sim, '-b')
     check('app installs', simctl('install', sim, a.app).returncode == 0)
@@ -337,7 +347,25 @@ def main():
         check('leaving the app locks the vault (default: immediately)', 'locked' in events, str(events))
         check('the note written just before leaving is on the computer', node.find('Written just before leaving') is not None)
 
-        say('8. what the computer saw')
+        say("8. the pages' own buttons")
+        r = phone.launch('15-tap-unlock', password=node.password, show='tap-unlock')
+        check('the button of the unlock page opens the notes', ok(r, 'show', 'opened AppShell'), r.get('show', 'no show step'))
+        r = phone.launch('16-tap-join', data=run_id + '-join', password=node.password, code=node.join_code(), show='tap-join')
+        check('the button of the join page ends on the notes', ok(r, 'show', 'opened AppShell sealed=True'), r.get('show', 'no show step'))
+        r = phone.launch('17-tap-join-again', data=run_id + '-join', password=node.password, unlock='1', find='From the computer')
+        check('what it joined opens again', ok(r, 'unlock', 'True') and ok(r, 'find', 'present'), r.get('unlock', '') + ' ' + r.get('find', ''))
+        own = 'Own-' + secrets.token_urlsafe(12) + '-9a'
+        r = phone.launch('18-tap-create', data=run_id + '-create', password=own, show='tap-create')
+        check('the button of the create page goes by the recovery key to the notes', ok(r, 'show', 'opened AppShell sealed=True'), r.get('show', 'no show step'))
+        r = phone.launch('19-tap-create-again', data=run_id + '-create', password=own, unlock='1')
+        check('what it created opens again', ok(r, 'unlock', 'True'), r.get('unlock', ''))
+        # A person leaves the app at the recovery key, to keep it in another one: the vault locks before the database is encrypted.
+        r = phone.launch('20-left-at-the-key', data=run_id + '-left', password=own, show='tap-create-key', background=True)
+        check('leaving at the recovery key locks the new vault', 'locked' in r.get('events', []), str(r.get('events', [])))
+        r = phone.launch('21-unlocked-after-leaving', data=run_id + '-left', password=own, show='tap-unlock')
+        check('the next sign-in encrypts the database it left plain', ok(r, 'show', 'opened AppShell sealed=True'), r.get('show', 'no show step'))
+
+        say('9. what the computer saw')
         log = open(node.log, errors='replace').read()
         bad = [l for l in log.splitlines() if any(w in l.lower() for w in ('reject', 'quarantin', 'invalid signature', 'signature verification failed'))]
         check('no event of the phone was rejected or quarantined', not bad, ' | '.join(bad[:3]))

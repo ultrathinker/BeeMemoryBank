@@ -74,10 +74,8 @@ public partial class ArticleService(
             ProtectionHint = ProtectedContentCodec.IsProtected(plaintext) ? protectionHint : null
         };
 
-        // Note: Folder auto-vivification stays outside the transaction (an ancestor folder
-        // vivified by a write that later rolls back is an inert, harmless empty folder).
-        var folder = await EnsureFolderExistsAsync(treePath);
-        article.FolderId = folder?.Id;
+        // Refused before anything is written where the caller may not write: the folder the write makes is written first.
+        folderRepo.ThrowIfWriteDenied(treePath);
 
         var body = new EncryptedArticleBody
         {
@@ -98,6 +96,7 @@ public partial class ArticleService(
         {
             try
             {
+                await PlaceAsync(article, tx);
                 await articleRepo.CreateAsync(article, tx);
                 await bodyRepo.UpsertAsync(body, tx);
 
@@ -120,6 +119,7 @@ public partial class ArticleService(
                 throw;
             }
         }
+        folderRepo.FoldersCommitted();
 
         // No embedding-vector-cache invalidation here on purpose: this freshly-created Article's
         // EmbeddingProjection is never set above (embeddings are generated asynchronously, later,
@@ -371,9 +371,7 @@ public partial class ArticleService(
         if (title != null) article.Title = title;
         if (treePath != null)
         {
-            // Note: Folder auto-vivification stays outside the transaction (see CreateAsync)
-            var folder = await EnsureFolderExistsAsync(treePath);
-            article.FolderId = folder?.Id;
+            folderRepo.ThrowIfWriteDenied(treePath);
             article.TreePath = treePath;
         }
 
@@ -493,6 +491,8 @@ public partial class ArticleService(
                     await versionRepo.DeleteConflictCopiesAsync(id, tx);
                 }
 
+                // Every write says which folder it saw, one that leaves the article where it is as well.
+                await PlaceAsync(article, tx);
                 await articleRepo.UpdateAsync(article, tx);
 
                 if (tags != null)
@@ -525,6 +525,8 @@ public partial class ArticleService(
                 throw;
             }
         }
+
+        folderRepo.FoldersCommitted();
 
         // No embedding-vector-cache invalidation for ordinary edits: this method never sets
         // `article.EmbeddingProjection` itself (the background processor re-embeds later).
@@ -701,7 +703,15 @@ public partial class ArticleService(
         // Before the article lock, always: a rotation waits for the scopes in flight and holds new ones back (spec 4.4).
         using var authoring = await eventLogger.BeginAuthoringAsync();
         using var _ = await ArticleWriteLock.AcquireAsync(id);
-        if (await articleRepo.GetByIdAsync(id) is { } existing) ThrowIfMirrored(existing);
+        var existing = await articleRepo.GetByIdAsync(id);
+        if (existing != null) ThrowIfMirrored(existing);
+        else if (await articleRepo.GetByIdUnfilteredAsync(id, includeDeleted: true) is { Status: "D" })
+        {
+            // Deleted already: nothing to write, and an event sent now would name no folder. Who may ask at all is the
+            // deletion's guard's to say, by the folder the article was deleted from; it finds no live row to delete.
+            await articleRepo.SoftDeleteAsync(id, RowVersion.Of(0, null));
+            return;
+        }
 
         using (var conn = connFactory.CreateConnection())
         using (var tx = conn.BeginWriteTransaction())
@@ -713,8 +723,16 @@ public partial class ArticleService(
                 // exactly it. Deleting first would mean inventing a version here and hoping the
                 // logger picks the same one. Both writes are inside the caller's transaction, so
                 // nothing is observable in between.
-                var version = await eventLogger.LogDeleteAsync(id, tx);
+                var version = await eventLogger.LogDeleteAsync(id, tx, existing?.TreePath, existing?.FolderId);
+                // A host that logs no events gives no version: the deletion still comes after what was written.
+                if (version == default) version = RowVersion.Of(clock.Tick(), (await nodeRepo.GetAsync())?.NodeId);
                 await articleRepo.SoftDeleteAsync(id, version, tx);
+                if (existing != null)
+                    await folderRepo.ApplyFolderTrashAsync(new ArticleFolderWrite(id, existing.TreePath, version)
+                    {
+                        FolderId = existing.FolderId,
+                        FolderKey = existing.FolderId is { } folderId ? await folderRepo.FolderKeyAsync(folderId, tx) : null,
+                    }, tx);
 
                 tx.Commit();
             }
@@ -771,11 +789,12 @@ public partial class ArticleService(
         return articles.Count;
     }
 
-    private async Task<Folder?> EnsureFolderExistsAsync(string treePath)
+    /// <summary>The folder the article is written into, made where there is none, in the write's transaction.</summary>
+    private async Task PlaceAsync(Article article, System.Data.IDbTransaction tx)
     {
-        if (string.IsNullOrEmpty(treePath) || treePath == "/") return null;
-        await folderRepo.EnsureExistsAsync(treePath, (await nodeRepo.GetAsync())?.NodeId);
-        return await folderRepo.GetByPathAsync(treePath);
+        var version = RowVersion.Of(article.LamportTs, article.SourceNodeId);
+        var place = await folderRepo.PlaceLocalWriteAsync(article.Id, article.TreePath, version, tx);
+        (article.FolderId, article.TreePath) = (place.FolderId, place.Path);
     }
 
     private async Task LinkOrphanMediaAsync(Guid articleId, string body)
@@ -809,10 +828,8 @@ public partial class ArticleService(
 
         var lamportTs = clock.Tick();
         var identity = await nodeRepo.GetAsync();
-        var linked = await mediaRepo.LinkOrphanAttachmentsAsync(ids, articleId, uploadedBy, lamportTs, identity?.NodeId);
-        foreach (var id in linked)
-            await eventLogger.LogMediaLinkAsync(id, articleId, lamportTs);
-        return linked;
+        return await LinkAndLogAsync(articleId, lamportTs,
+            tx => mediaRepo.LinkOrphanAttachmentsAsync(ids, articleId, uploadedBy, lamportTs, identity?.NodeId, tx));
     }
 
     private async Task LinkOrphanMediaIdsAsync(Guid articleId, List<Guid> mediaIds)
@@ -831,8 +848,23 @@ public partial class ArticleService(
 
         var lamportTs = clock.Tick();
         var identity = await nodeRepo.GetAsync();
-        var linked = await mediaRepo.LinkOrphansToArticleAsync(mediaIds, articleId, lamportTs, identity?.NodeId);
-        foreach (var id in linked)
-            await eventLogger.LogMediaLinkAsync(id, articleId, lamportTs);
+        await LinkAndLogAsync(articleId, lamportTs,
+            tx => mediaRepo.LinkOrphansToArticleAsync(mediaIds, articleId, lamportTs, identity?.NodeId, tx));
+    }
+
+    /// <summary>The links and their events are committed together: no attachment is linked here and unknown to the peers.</summary>
+    private async Task<List<Guid>> LinkAndLogAsync(Guid articleId, long lamportTs, Func<IDbTransaction, Task<List<Guid>>> link)
+    {
+        List<Guid> linked;
+        using (var conn = connFactory.CreateConnection())
+        using (var tx = conn.BeginWriteTransaction())
+        {
+            linked = await link(tx);
+            foreach (var id in linked)
+                await eventLogger.LogMediaLinkAsync(id, articleId, lamportTs, tx);
+            tx.Commit();
+        }
+        if (linked.Count > 0) eventLogger.SignalSync();
+        return linked;
     }
 }

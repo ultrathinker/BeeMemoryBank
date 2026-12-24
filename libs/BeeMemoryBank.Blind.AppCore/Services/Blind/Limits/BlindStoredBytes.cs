@@ -104,7 +104,7 @@ public sealed class BlindStoredBytes
         if (stale) Resync();
     }
 
-    /// <summary>A batch has been persisted: the next admission walks the folders again before it decides. Cheap (a flag): it can be called after every page, blob or step.</summary>
+    /// <summary>A batch of work has been written: the next admission walks the folders again before it decides. Cheap (a flag): it can be called after every page, blob or step.</summary>
     public void Invalidate()
     {
         lock (_gate) _stale = true;
@@ -120,7 +120,7 @@ public sealed class BlindStoredBytes
     }
 
     /// <summary>
-    /// What a decision about to be taken calls (before it takes the budget lock): walks when a batch was persisted since the last walk, and otherwise as <see cref="EnsureMeasured"/>. A screen
+    /// What a decision about to be taken calls (before it takes the budget lock): walks when a batch was written since the last walk, and otherwise as <see cref="EnsureMeasured"/>. A screen
     /// calls <see cref="EnsureMeasured"/> instead, and keeps its 60 seconds.
     /// </summary>
     internal void EnsureFresh()
@@ -143,7 +143,7 @@ public sealed class BlindStoredBytes
             lock (_gate)
             {
                 chargedBefore = _charged;
-                _stale = false; // a batch persisted while the walk runs sets it again: the walk may have missed it
+                _stale = false; // a batch written while the walk runs sets it again: the walk may have missed it
             }
             var reading = Walk();
             lock (_gate)

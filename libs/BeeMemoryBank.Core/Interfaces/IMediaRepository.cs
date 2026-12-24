@@ -34,14 +34,15 @@ public interface IMediaRepository
     /// </summary>
     Task SoftDeleteAsync(Guid id, IDbTransaction? transaction = null);
     Task UpdateLamportTsAsync(Guid id, long lamportTs, Guid? sourceNodeId);
-    Task<List<Guid>> LinkOrphansToArticleAsync(IEnumerable<Guid> mediaIds, Guid articleId, long lamportTs, Guid? sourceNodeId);
+    Task<List<Guid>> LinkOrphansToArticleAsync(IEnumerable<Guid> mediaIds, Guid articleId, long lamportTs, Guid? sourceNodeId,
+        System.Data.IDbTransaction? transaction = null);
 
     /// <summary>
     /// Links still-unlinked, active ATTACHMENT rows to <paramref name="articleId"/>. When
     /// <paramref name="uploadedBy"/> is non-null only rows uploaded by that owner key are taken;
     /// null (superadmin) takes any. Returns the ids actually linked.
     /// </summary>
-    Task<List<Guid>> LinkOrphanAttachmentsAsync(IEnumerable<Guid> mediaIds, Guid articleId, string? uploadedBy, long lamportTs, Guid? sourceNodeId);
+    Task<List<Guid>> LinkOrphanAttachmentsAsync(IEnumerable<Guid> mediaIds, Guid articleId, string? uploadedBy, long lamportTs, Guid? sourceNodeId, System.Data.IDbTransaction? transaction = null);
 
     /// <summary>
     /// The row <paramref name="id"/> if it is active, unlinked and uploaded by

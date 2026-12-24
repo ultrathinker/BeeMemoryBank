@@ -25,7 +25,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
-    <PackageReference Include="Velopack" />
     <!-- The Linux native of the image library (the Docker image). The build with no system library dependencies: the aspnet base image
          has no libfontconfig. The Windows and macOS natives come with SkiaSharp itself. -->
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />

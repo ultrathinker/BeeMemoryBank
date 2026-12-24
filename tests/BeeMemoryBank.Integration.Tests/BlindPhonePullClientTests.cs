@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace BeeMemoryBank.Integration.Tests;
 
 /// <summary>Real protocol-3 pull from a listening blind node into a phone-shaped blind receiver.</summary>
-public sealed class BlindPhonePullClientTests : IDisposable
+public sealed partial class BlindPhonePullClientTests : IDisposable
 {
     private readonly BlindNodeFactory _source = new();
     private readonly BlindNodeFactory _phone = new();

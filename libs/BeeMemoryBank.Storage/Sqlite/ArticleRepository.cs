@@ -1,3 +1,4 @@
+using System.Data;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
@@ -28,11 +29,17 @@ public partial class ArticleRepository(
 
     // Chunk-embedding cache, same optional-DI/per-instance-fallback pattern as _vectorCache.
     private readonly ChunkEmbeddingVectorCache _chunkCache = chunkCache ?? new ChunkEmbeddingVectorCache(factory);
+    // Where the folder of a trashed article stands now. None: deleted, or one this node does not know.
+    public const string TrashFolderPathSql = @"
+        (SELECT h.path FROM tbl_folder h WHERE h.status = 'A' AND lower(h.id) = lower(a.trash_folder_id) LIMIT 1)";
+
     private static readonly string SelectCols = @"
         a.id              AS Id,
         a.title           AS Title,
-        COALESCE(f.path, '/') AS TreePath,
+        CASE WHEN a.status = 'D' THEN a.tree_path ELSE COALESCE(f.path, '/') END AS TreePath,
         a.folder_id       AS FolderId,
+        a.trash_folder_id AS TrashFolderId,
+        CASE WHEN a.status = 'D' THEN " + TrashFolderPathSql + @" END AS TrashFolderPath,
         a.embedding_projection     AS EmbeddingProjection,
         a.embedding_model_version  AS EmbeddingModelVersion,
         NOT EXISTS (SELECT 1 FROM tbl_search_state v WHERE v.article_id = a.id
@@ -57,6 +64,15 @@ public partial class ArticleRepository(
     {
         var article = await GetByIdUnfilteredAsync(id, includeDeleted);
         if (article == null) return null;
+        // The one place a deleted article is shown to a restricted caller: by the rights of its folder while that stands.
+        if (article.Status == "D")
+        {
+            if (_holder.Scope.SeesWholeBank) return article;
+            if (article.TrashFolderPath is not { } folder || _holder.Scope.IsAccessDenied(folder)) return null;
+            // Where the folder is now, not the path of the deletion: that one may name a place closed to this caller.
+            article.TreePath = folder;
+            return article;
+        }
         if (_holder.Scope.IsAccessDenied(article.TreePath)) return null;
         return article;
     }
@@ -319,14 +335,14 @@ public partial class ArticleRepository(
             throw new ReadOnlyAccessException(article.TreePath);
 
         const string insertSql = @"INSERT INTO tbl_article
-              (id, title, tree_path, folder_id, embedding_projection, embedding_model_version,
+              (id, title, tree_path, folder_id, trash_folder_id, embedding_projection, embedding_model_version,
                status, lamport_ts, source_node_id, created_at, updated_at,
                remote_subscription_id, remote_origin_id, remote_version, remote_updated_by,
-               protected, protection_hint)
-              VALUES (@Id, @Title, @TreePath, @FolderId, @EmbeddingProjection, @EmbeddingModelVersion,
+               protected, protection_hint, deleted_at)
+              VALUES (@Id, @Title, @TreePath, @FolderId, @TrashFolderId, @EmbeddingProjection, @EmbeddingModelVersion,
                       @Status, @LamportTs, @SourceNodeId, @CreatedAt, @UpdatedAt,
                       @RemoteSubscriptionId, @RemoteOriginId, @RemoteVersion, @RemoteUpdatedBy,
-                      @Protected, @ProtectionHint)";
+                      @Protected, @ProtectionHint, @DeletedAt)";
 
         if (transaction != null)
         {
@@ -354,8 +370,10 @@ public partial class ArticleRepository(
         if (_holder.Scope.IsReadOnly(article.TreePath))
             throw new ReadOnlyAccessException(article.TreePath);
 
+        // A trashed row keeps the place it was deleted from, whatever text arrives for it.
         const string updateSql = @"UPDATE tbl_article
-              SET title = @Title, tree_path = @TreePath, folder_id = @FolderId,
+              SET title = @Title, tree_path = CASE WHEN @Status = 'D' THEN tree_path ELSE @TreePath END,
+                  folder_id = CASE WHEN @Status = 'D' THEN NULL ELSE @FolderId END,
                   embedding_projection = @EmbeddingProjection,
                   embedding_model_version = @EmbeddingModelVersion,
                   lamport_ts = @LamportTs, source_node_id = @SourceNodeId,
@@ -445,16 +463,31 @@ public partial class ArticleRepository(
     /// separate connection here would reopen the TOCTOU race. The mirrored-share guard is in the
     /// same SELECT so we avoid a second round-trip.
     /// </summary>
+    /// <summary>
+    /// Over <c>tbl_article a</c> joined to its folder <c>f</c>: the folder whose rights judge a write of the row - for a
+    /// deleted one the folder it was deleted from, as it stands, or null when that is gone or unknown.
+    /// </summary>
+    private const string StoredPathSql =
+        "CASE WHEN a.status = 'D' THEN " + TrashFolderPathSql + " ELSE COALESCE(f.path, '/') END";
+
+    private void ThrowIfTrashOfNoKnownFolder(string? path, Guid id)
+    {
+        // Only a deleted row has no path here: its title is shown, and it is written, only by someone who sees everything.
+        if (path == null && !_holder.Scope.SeesWholeBank)
+            throw new UnauthorizedAccessException($"Write access denied for article {id}.");
+    }
+
     private async Task CheckStoredPathGuardAsync(System.Data.IDbConnection conn, System.Data.IDbTransaction? transaction, Article article)
     {
         var stored = await conn.QuerySingleOrDefaultAsync<ArticleUpdateGuardMeta>(
-            @"SELECT COALESCE(f.path, '/') AS StoredTreePath,
+            $@"SELECT {StoredPathSql} AS StoredTreePath,
                      a.remote_subscription_id AS RemoteSubId
                 FROM tbl_article a LEFT JOIN tbl_folder f ON f.id = a.folder_id
                WHERE a.id = @id",
             new { id = article.Id }, transaction: transaction);
         if (stored != null)
         {
+            ThrowIfTrashOfNoKnownFolder(stored.StoredTreePath, article.Id);
             if (!string.IsNullOrEmpty(stored.RemoteSubId))
                 throw new ReadOnlyAccessException($"Article {article.Id} is in a remote read-only share.");
             if (!string.IsNullOrEmpty(stored.StoredTreePath))
@@ -478,6 +511,19 @@ public partial class ArticleRepository(
             @"UPDATE tbl_article SET lamport_ts = @lamportTs, source_node_id = @sourceNodeId
                WHERE id = @id AND status = 'D'",
             new { id, lamportTs = version.LamportTs, sourceNodeId = version.SourceNodeId });
+    }
+
+    public async Task SetTrashPlaceAsync(Guid id, Guid? folderId, string? treePath, System.Data.IDbTransaction? transaction = null)
+    {
+        const string sql =
+            "UPDATE tbl_article SET trash_folder_id = @folderId, tree_path = ifnull(@treePath, tree_path) WHERE id = @id AND status = 'D'";
+        if (transaction != null)
+        {
+            await transaction.Connection!.ExecuteAsync(sql, new { id, folderId, treePath }, transaction);
+            return;
+        }
+        using var conn = OpenConnection();
+        await conn.ExecuteAsync(sql, new { id, folderId, treePath });
     }
 
     public async Task SoftDeleteAsync(Guid id, RowVersion version, System.Data.IDbTransaction? transaction = null)
@@ -540,12 +586,13 @@ public partial class ArticleRepository(
         // ACL/Read-only guard would silently no-op. Use a dedicated record so
         // properties bind by name.
         var meta = await conn.QuerySingleOrDefaultAsync<ArticleDeleteMeta>(
-            @"SELECT COALESCE(f.path, '/') AS TreePath, a.remote_subscription_id AS RemoteSubId
+            $@"SELECT {StoredPathSql} AS TreePath, a.remote_subscription_id AS RemoteSubId
               FROM tbl_article a LEFT JOIN tbl_folder f ON f.id = a.folder_id
               WHERE a.id = @id",
             new { id }, transaction: transaction);
         if (meta != null)
         {
+            ThrowIfTrashOfNoKnownFolder(meta.TreePath, id);
             if (!string.IsNullOrEmpty(meta.TreePath))
             {
                 if (_holder.Scope.IsAccessDenied(meta.TreePath))
@@ -768,20 +815,39 @@ public partial class ArticleRepository(
     // Marked `internal` on the interface (see IArticleRepository's doc comment) so the compiler,
     // not a comment someone has to notice, keeps it off the API/MCP surface. The two remaining
     // callers are safe DESPITE the missing check: FolderService.DeleteAsync (Core, same assembly)
-    // calls folderRepo.SoftDeleteByPathPrefixAsync first, which walks every descendant and throws
+    // calls folderRepo.DeleteTreeAsync first, which walks every descendant and throws
     // on the first ACL violation — see the descendant-scan comment there — so a denied descendant aborts the
     // whole cascade before this is ever reached; EventApplier.Folder (Sync, granted access) runs
     // under SystemCallerScope, where every check would be a no-op anyway. Do not add a new call
     // site ahead of an equivalent guard.
+    public async Task<RowVersion?> GetTextVersionAsync(Guid articleId)
+    {
+        using var conn = OpenConnection();
+        var row = await conn.QuerySingleOrDefaultAsync<(long? LamportTs, string? SourceNodeId)>(
+            "SELECT text_lamport_ts, text_source_node_id FROM tbl_article WHERE id = @articleId", new { articleId });
+        return row.LamportTs is { } lamportTs
+            ? new RowVersion(lamportTs, Guid.TryParse(row.SourceNodeId, out var node) ? node : Guid.Empty)
+            : null;
+    }
+
+    public async Task SetTextVersionAsync(Guid articleId, RowVersion version, IDbTransaction transaction) =>
+        await transaction.Connection!.ExecuteAsync(
+            "UPDATE tbl_article SET text_lamport_ts = @lamportTs, text_source_node_id = @sourceNodeId WHERE id = @articleId",
+            new { articleId, lamportTs = version.LamportTs, sourceNodeId = version.SourceNodeId }, transaction);
+
     async Task IArticleRepository.ClearFolderIdUnscopedAsync(Guid folderId)
     {
         using var conn = OpenConnection();
         using var tx = conn.BeginWriteTransaction();
-        await conn.ExecuteAsync(
-            "UPDATE tbl_article SET folder_id = NULL, tree_path = '/' WHERE folder_id = @folderId",
-            new { folderId }, tx);
+        await ((IArticleRepository)this).DetachFolderArticlesUnscopedAsync(folderId, tx);
         tx.Commit();
     }
+
+    // A deleted article keeps the path it had: who may see its title in the history is judged by it.
+    async Task IArticleRepository.DetachFolderArticlesUnscopedAsync(Guid folderId, IDbTransaction transaction) =>
+        await transaction.Connection!.ExecuteAsync(
+            "UPDATE tbl_article SET folder_id = NULL, tree_path = CASE WHEN status = 'A' THEN '/' ELSE tree_path END WHERE folder_id = @folderId",
+            new { folderId }, transaction);
 
     async Task<List<Article>> IArticleRepository.ListByFolderIdUnscopedAsync(Guid folderId)
     {
@@ -797,7 +863,7 @@ public partial class ArticleRepository(
         using var conn = OpenConnection();
         using var tx = conn.BeginWriteTransaction();
         await conn.ExecuteAsync(
-            "UPDATE tbl_article SET folder_id = NULL, tree_path = '/' WHERE id IN @articleIds",
+            "UPDATE tbl_article SET folder_id = NULL, tree_path = CASE WHEN status = 'A' THEN '/' ELSE tree_path END WHERE id IN @articleIds",
             new { articleIds }, tx);
         tx.Commit();
     }

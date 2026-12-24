@@ -4,6 +4,7 @@ using BeeMemoryBank.Api.Services.Providers;
 using BeeMemoryBank.Infrastructure.AutoUnlock;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync;
 using Dapper;
 
@@ -91,9 +92,8 @@ public sealed partial class OffboardingService
 
         var invites = new List<ServerCheckItem>();
         foreach (var (label, createdBy) in await conn.QueryAsync<(string, string)>(
-                     @"SELECT label, created_by FROM tbl_blind_invite
-                        WHERE (state = 'issued' AND expires_at > @now) OR (state IN ('redeemed', 'confirming') AND confirm_deadline > @now)
-                        ORDER BY invite_id", new { now = DateTime.UtcNow }))
+                     $"SELECT label, created_by FROM tbl_blind_invite WHERE {BlindInviteRepository.OpenWhere} ORDER BY invite_id",
+                     new { now = DateTime.UtcNow }))
         {
             // Who made an invitation is kept as their account number here ("system" when no person did).
             (string Name, bool Attention) who = int.TryParse(createdBy, NumberStyles.Integer, CultureInfo.InvariantCulture, out var maker) ? Account(maker) : ("the system", false);

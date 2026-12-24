@@ -1,9 +1,7 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Services;
-using BeeMemoryBank.FullIos.Services;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Platforms.Android;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -97,6 +95,13 @@ public partial class RecoveryKeyPage : ContentPage
 
         if (ran && key is not null)
         {
+            // The vault can lock while the key is derived (the app left): the key resets the administrator's password, so it is not put on
+            // the screen then. Another one is made here after the next unlock.
+            if (!_services.GetRequiredService<SessionService>().IsUnlocked)
+            {
+                await Shell.Current.GoToAsync("//unlock");
+                return;
+            }
             _key = key;
             KeyLabel.Text = FormatKey(key);
             SavedCheck.IsChecked = false;

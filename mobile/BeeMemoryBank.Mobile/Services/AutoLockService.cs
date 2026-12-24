@@ -1,5 +1,4 @@
 using BeeMemoryBank.Core.Services;
-using BeeMemoryBank.FullIos.Services;
 using BeeMemoryBank.Vault.Sealed;
 using Microsoft.Extensions.DependencyInjection;
 

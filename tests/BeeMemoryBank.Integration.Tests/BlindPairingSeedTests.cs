@@ -35,19 +35,7 @@ public class BlindPairingSeedTests : IAsyncLifetime
     // connection across the drain holds it for longer than this; the one that releases it does so
     // after 2 s, well inside it.
     private readonly BlindNodeFactory _blind = new(drainWaitSeconds: 10);
-    private readonly BmbWebApplicationFactory _pc = new()
-    {
-        TestServices = services =>
-        {
-            for (var i = services.Count - 1; i >= 0; i--)
-            {
-                var d = services[i];
-                if (d.ServiceType == typeof(IHostedService) &&
-                    (d.ImplementationType == typeof(SyncScheduler) || d.ImplementationFactory is Func<IServiceProvider, SyncScheduler>))
-                    services.RemoveAt(i);
-            }
-        }
-    };
+    private readonly BmbWebApplicationFactory _pc = new() { TestServices = NoBackgroundSyncFactory.DropSyncScheduler };
     private HttpClient _pcClient = null!;
 
     public async Task InitializeAsync()

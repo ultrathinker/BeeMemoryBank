@@ -10,6 +10,7 @@ public partial class App : Application
     private static string? _pendingJoinCode;
     private readonly IServiceProvider _services;
     private readonly AppFlow _flow;
+    private bool _hadWindow;
 
     public App(IServiceProvider services)
     {
@@ -20,7 +21,7 @@ public partial class App : Application
         ThemeManager.ApplySaved();
         // A failure of the one busy helper is said in the app's own dialog, not the grey system
         // alert (the same headline and text, only the skin changes; BusyAction.cs itself is shared).
-        BeeMemoryBank.Busy.BusyAction.FailureDialog = (page, title, text) => Controls.AppDialog.AlertAsync(page, title, text);
+        BeeMemoryBank.Busy.BusyAction.FailureDialog = (page, title, text) => AppDialog.AlertAsync(page, title, text);
     }
 
     protected override Window CreateWindow(IActivationState? activationState)
@@ -30,7 +31,27 @@ public partial class App : Application
         window.Activated += (_, _) => _flow.Activated();
         window.Stopped += (_, _) => _flow.Stopped();
         window.Resumed += (_, _) => _flow.Resumed();
+        // The cover lies on this window: it goes with it, so that the next window gets one of its own.
+        window.Destroying += (_, _) => Platforms.iOS.PrivacyCover.Hide();
+        // iOS may take the window of an app in the background away, keep the process, and ask for a new one later. OnStart runs once in a
+        // process, so a later window is given its page here; it would stay on the start page otherwise.
+        if (_hadWindow) window.Created += (_, _) => ShowInNewWindow();
+        _hadWindow = true;
         return window;
+    }
+
+    private async void ShowInNewWindow()
+    {
+        try
+        {
+            await _flow.ShowInNewWindowAsync();
+            if (Interlocked.Exchange(ref _pendingJoinCode, null) is { } code) ShowJoinCode(code);
+        }
+        catch (Exception ex)
+        {
+            _services.GetService<ILogger<App>>()?.LogError(ex, "Showing the app in a new window failed");
+            (Windows.FirstOrDefault()?.Page as StartPage)?.ShowProblem(AppStrings.Get("OpenPrepareError"));
+        }
     }
 
     /// <summary>
@@ -51,7 +72,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             _services.GetService<ILogger<App>>()?.LogError(ex, "The start failed");
-            (Windows.FirstOrDefault()?.Page as StartPage)?.ShowProblem(Localization.AppStrings.Get("OpenPrepareError"));
+            (Windows.FirstOrDefault()?.Page as StartPage)?.ShowProblem(AppStrings.Get("OpenPrepareError"));
         }
     }
 
@@ -80,6 +101,8 @@ public partial class App : Application
             var join = _services.GetRequiredService<JoinPage>();
             join.UseCode(code);
             if (Windows.FirstOrDefault()?.Page is NavigationPage nav) await nav.PushAsync(join);
+            // No window to show it on (iOS took it away during the start): the link waits for the next one, unless a newer one came.
+            else Interlocked.CompareExchange(ref _pendingJoinCode, code, null);
         }
         catch (Exception ex)
         {

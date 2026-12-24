@@ -203,7 +203,7 @@ public sealed class IosPageRouteGuardTests
     [Fact]
     public void TheSharedBusyHelpersRoute_TellsEveryFailureThroughDescribe_WhichUsesTheAppsDescriber()
     {
-        var helper = File.ReadAllText(Path.Combine(VaultBoundary.RepoRoot(), "mobile", "BeeMemoryBank.Mobile", "Services", "BusyAction.cs")).ReplaceLineEndings("\n");
+        var helper = File.ReadAllText(Path.Combine(VaultBoundary.RepoRoot(), "mobile", "BeeMemoryBank.Phone.Shared", "Services", "BusyAction.cs")).ReplaceLineEndings("\n");
 
         helper.Should().Contain("public static string Describe(Exception ex) => (Describer ?? BeeMemoryBank.Sync.FailureText.Story)(ex);");
         helper.Should().Contain("await ShowResultAsync(options, ok: false, Describe(ex));", "the catch of the helper shows nothing but Describe(ex)");

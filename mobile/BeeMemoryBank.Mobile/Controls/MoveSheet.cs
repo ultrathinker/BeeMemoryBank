@@ -1,5 +1,4 @@
 using BeeMemoryBank.Core.Interfaces;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Services;
 using Microsoft.Extensions.DependencyInjection;
 

@@ -32,19 +32,6 @@ public static class ConflictResolver
     /// re-applying it must be a no-op rather than a second conflict-version row.
     /// </para>
     /// </summary>
-    public static bool IncomingWins(RowVersion existing, RowVersion incoming)
-    {
-        if (incoming.LamportTs > existing.LamportTs) return true;
-        if (incoming.LamportTs < existing.LamportTs) return false;
-
-        // Equal Lamport: deterministic tiebreak by node_id (higher wins). Compared as the "D"
-        // string rather than by Guid.CompareTo, because .NET orders Guid fields in a way that does
-        // not match their textual form, and the textual form is what every node's log, every audit
-        // row and every debugging session shows. Two nodes must reach the same answer, and the
-        // answer has to be one a human can reproduce by looking at the two ids.
-        return string.Compare(
-            incoming.SourceNodeId.ToString("D"),
-            existing.SourceNodeId.ToString("D"),
-            StringComparison.Ordinal) > 0;
-    }
+    public static bool IncomingWins(RowVersion existing, RowVersion incoming) =>
+        incoming.IsNewerThan(existing);
 }

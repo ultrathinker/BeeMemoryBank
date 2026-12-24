@@ -23,7 +23,7 @@ public sealed record NoteView(Guid Id, string Title, string Path, DateTime Updat
     string? Version = null);
 
 /// <summary>A note in the trash.</summary>
-public sealed record TrashItem(Guid Id, string Title, string Path, DateTime DeletedAt);
+public sealed record TrashItem(Guid Id, string Title, string Path, DateTime DeletedAt, string? RestoreFolder);
 
 /// <summary>A concept tag as the tags page lists it: its name and how many articles carry it.</summary>
 public sealed record TagItem(string Name, int Count);
@@ -219,15 +219,18 @@ public sealed class NotesService(IServiceProvider services)
         return page.Items
             .Where(i => i.Type == "article" && i.Id is not null)
             .OrderByDescending(i => i.UpdatedAt)
-            .Select(i => new TrashItem(i.Id!.Value, i.Title, NormalizePath(i.Path), i.UpdatedAt))
+            .Select(i => new TrashItem(i.Id!.Value, i.Title, NormalizePath(i.Path), i.UpdatedAt, i.RestoreFolder))
             .ToList();
     }
 
-    /// <summary>Brings a note back from the trash as a new note "[RESTORED] title" at the top level (RestoreService's rule on every node).</summary>
-    public async Task<Guid> RestoreAsync(Guid id)
+    /// <summary>
+    /// Brings a note back from the trash as a new note "[RESTORED] title" in the folder it was in (RestoreService's rule
+    /// on every node); <paramref name="intoFolder"/> says where when that folder is gone.
+    /// </summary>
+    public async Task<Guid> RestoreAsync(Guid id, string? intoFolder = null)
     {
         using var scope = services.CreateScope();
-        return (await scope.ServiceProvider.GetRequiredService<RestoreService>().RestoreArticleAsync(id)).NewArticleId;
+        return (await scope.ServiceProvider.GetRequiredService<RestoreService>().RestoreArticleAsync(id, intoFolder: intoFolder)).NewArticleId;
     }
 
     // ---- parity with the Android tree: rename, move, delete (folders and articles) ----

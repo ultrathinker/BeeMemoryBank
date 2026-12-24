@@ -308,12 +308,25 @@ public record ArticleEventPayload(
     [property: JsonPropertyName("base_version")] string? BaseVersion = null,
     // Password protection was switched on, or the password changed: the receiver drops the article's earlier texts.
     // An ordinary edit of a protected article does not set it. Older receivers ignore both members.
-    [property: JsonPropertyName("protection_reset")] bool? ProtectionReset = null
+    [property: JsonPropertyName("protection_reset")] bool? ProtectionReset = null,
+    // The newest rename or move the writer knew of that took a folder away from tree_path or above it (an
+    // ArticleVersionToken): the writer meant the folder that is at this path since, not the one that left. Absent when it
+    // knew of none, and from a sender of release 2.12 or older. Older receivers ignore it.
+    [property: JsonPropertyName("folder_base"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderBase = null,
+    // The folder written into, by the writer's id of it, and the id a folder from before the folder history shares with
+    // other nodes. Absent for the root and from a sender of release 2.13 or older; older receivers ignore both members.
+    [property: JsonPropertyName("folder_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FolderId = null,
+    [property: JsonPropertyName("folder_key"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FolderKey = null
 );
 
 /// <summary>Payload for soft-deleting an article.</summary>
 public record ArticleDeletePayload(
-    [property: JsonPropertyName("deleted_at")] DateTime DeletedAt
+    [property: JsonPropertyName("deleted_at")] DateTime DeletedAt,
+    // The folder the article was in where it was deleted: the trash row keeps it on every node, whatever has happened
+    // to the folder meanwhile. Absent from a sender of release 2.12 or older. Older receivers ignore both members.
+    [property: JsonPropertyName("tree_path"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TreePath = null,
+    [property: JsonPropertyName("folder_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FolderId = null,
+    [property: JsonPropertyName("folder_key"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FolderKey = null
 );
 
 /// <summary>
@@ -425,14 +438,19 @@ public record FolderRenamePayload(
     [property: JsonPropertyName("new_path")]        string  NewPath,
     [property: JsonPropertyName("new_name")]        string  NewName,
     [property: JsonPropertyName("new_parent_path")] string? NewParentPath,
-    [property: JsonPropertyName("updated_at")]      DateTime UpdatedAt
+    [property: JsonPropertyName("updated_at")]      DateTime UpdatedAt,
+    // "rename" (the name only) or "move" (the parent only). Absent from a sender of release 2.13 or older, whose event
+    // sets the whole path.
+    [property: JsonPropertyName("kind"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null,
+    [property: JsonPropertyName("folder_key"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FolderKey = null
 );
 
 /// <summary>Payload for deleting a folder.</summary>
 public record FolderDeletePayload(
     [property: JsonPropertyName("folder_id")]  Guid     FolderId,
     [property: JsonPropertyName("path")]       string   Path,
-    [property: JsonPropertyName("deleted_at")] DateTime DeletedAt
+    [property: JsonPropertyName("deleted_at")] DateTime DeletedAt,
+    [property: JsonPropertyName("folder_key"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FolderKey = null
 );
 
 // CiphertextB64 / CiphertextSha256: same by-reference scheme as ArticleEventPayload — see there.

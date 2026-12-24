@@ -2,7 +2,7 @@
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:services="clr-namespace:BeeMemoryBank.FullIos.Services"
-             xmlns:loc="clr-namespace:BeeMemoryBank.FullIos.Localization"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.FullIos.Pages.TrashPage"
              Title="Trash">
     <!-- Bottom room for the tab bar: the list's last row must end above it, not under it. -->

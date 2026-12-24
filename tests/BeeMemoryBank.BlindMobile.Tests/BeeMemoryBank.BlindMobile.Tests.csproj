@@ -31,7 +31,7 @@
     <Compile Include="..\..\mobile\BeeMemoryBank.BlindMobile\Services\Blind\IBlindQrScanner.cs" Link="Shared\IBlindQrScanner.cs" />
     <Compile Include="..\..\mobile\BeeMemoryBank.BlindMobile\Services\Blind\BlindInviteInput.cs" Link="Shared\BlindInviteInput.cs" />
     <Compile Include="..\..\mobile\BeeMemoryBank.BlindMobile\Services\Blind\BlindManualBackup.cs" Link="Shared\BlindManualBackup.cs" />
-    <Compile Include="..\..\mobile\BeeMemoryBank.Mobile\Services\BusyAction.cs" Link="Shared\BusyAction.cs" />
+    <Compile Include="..\..\mobile\BeeMemoryBank.Phone.Shared\Services\BusyAction.cs" Link="Shared\BusyAction.cs" />
     <Compile Include="..\..\mobile\BeeMemoryBank.BlindMobile\Services\Blind\BlindFailureSetup.cs" Link="Shared\BlindFailureSetup.cs" />
     <Compile Include="..\..\mobile\BeeMemoryBank.BlindMobile\Services\Blind\BlindNotificationText.cs" Link="Shared\BlindNotificationText.cs" />
     <Compile Include="..\..\mobile\BeeMemoryBank.BlindMobile\Services\Blind\BlindPageSentences.cs" Link="Shared\BlindPageSentences.cs" />

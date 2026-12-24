@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Crypto;
 using BeeMemoryBank.Vault.Metadata;
 using Microsoft.Data.Sqlite;
@@ -68,7 +69,8 @@ public static class JoinSnapshotCipher
                 if (await check.ReadAsync(head, ct) != head.Length || !head.AsSpan().SequenceEqual(SqliteMagic))
                     throw new InvalidOperationException("The opened snapshot is not a database; nothing was imported.");
             }
-            File.Move(openedPath, dbPath, overwrite: true);
+            // A program looking at a file just written keeps Windows from moving it, for a moment.
+            await OwnerOnlyFile.MoveReplaceAsync(openedPath, dbPath, ct);
         }
         finally
         {

@@ -1,5 +1,6 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
+using BeeMemoryBank.Storage.Sqlite;
 using Dapper;
 
 namespace BeeMemoryBank.Sync.Metadata;
@@ -42,8 +43,7 @@ public sealed class HeldEventStatus(IDbConnectionFactory connFactory) : IHeldEve
     public async Task<bool> AnyHeldAsync(CancellationToken ct = default)
     {
         using var conn = connFactory.CreateConnection();
-        return await conn.ExecuteScalarAsync<long>(
-            $"SELECT EXISTS (SELECT 1 FROM tbl_event WHERE apply_state = {EventApplyStates.Held})") == 1;
+        return await conn.ExecuteScalarAsync<long>(EventLogRepository.AnyHeldSql) == 1;
     }
 
     public async Task<HeldEventSummary> GetSummaryAsync(CancellationToken ct = default)

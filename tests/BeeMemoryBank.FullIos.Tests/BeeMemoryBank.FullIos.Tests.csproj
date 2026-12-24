@@ -17,7 +17,8 @@
 
   <ItemGroup>
     <Compile Include="..\..\mobile\BeeMemoryBank.FullIos\Services\*.cs" Link="App\%(Filename)%(Extension)" />
-    <Compile Include="..\..\mobile\BeeMemoryBank.Mobile\Services\NodeSetupService.cs" Link="App\NodeSetupService.cs" />
+    <!-- The platform-free services of the library the two ordinary phone apps share (its controls need MAUI and are not compiled here). -->
+    <Compile Include="..\..\mobile\BeeMemoryBank.Phone.Shared\Services\*.cs" Exclude="..\..\mobile\BeeMemoryBank.Phone.Shared\Services\BusyAction.cs" Link="Shared\Phone\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,6 +34,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="FluentAssertions" />
+    <Using Include="BeeMemoryBank.Phone.Shared.Services" />
   </ItemGroup>
 
   <ItemGroup>

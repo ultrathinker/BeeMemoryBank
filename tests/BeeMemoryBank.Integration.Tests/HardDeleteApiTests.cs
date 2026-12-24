@@ -78,6 +78,32 @@ public sealed class HardDeleteApiTests : IAsyncLifetime
             .StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
+    public async Task ADeletedArticleOfAGoneFolder_IsListedAsNeedingOne_AndRestoredWhereItIsSaid()
+    {
+        await CreateFolderAsync("/Kept");
+        var inKept = await CreateArticleAsync("Stays", "/Kept");
+        (await _client.DeleteAsync($"/api/articles/{inKept}")).EnsureSuccessStatusCode();
+        await CreateFolderAsync("/Gone");
+        var inGone = await CreateArticleAsync("Orphan", "/Gone");
+        (await _client.DeleteAsync($"/api/articles/{inGone}")).EnsureSuccessStatusCode();
+        (await _client.DeleteAsync("/api/folders?path=/Gone")).EnsureSuccessStatusCode();
+
+        var list = await _client.GetFromJsonAsync<JsonElement>("/api/hard-delete/list?status=DeletedOnly");
+        var places = list.GetProperty("items").EnumerateArray()
+            .Where(i => i.GetProperty("type").GetString() == "article")
+            .ToDictionary(i => i.GetProperty("id").GetGuid(), i => i.GetProperty("restoreFolder").GetString());
+        places[inKept].Should().Be("/Kept");
+        places[inGone].Should().BeNull();
+
+        (await _client.PostAsync($"/api/hard-delete/restore/article/{inGone}", null))
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var restored = await _client.PostAsync($"/api/hard-delete/restore/article/{inGone}?folder=/Back", null);
+        restored.StatusCode.Should().Be(HttpStatusCode.OK);
+        var copy = (await restored.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("newArticleId").GetGuid();
+        (await _client.GetFromJsonAsync<JsonElement>($"/api/articles/{copy}")).GetProperty("treePath").GetString().Should().Be("/Back");
+    }
+
     private async Task<Guid> CreateFolderAsync(string path)
     {
         var created = await _client.PostAsJsonAsync("/api/folders", new { path });

@@ -663,7 +663,8 @@ public class LanChannelsTests
         await using var vault = await VaultAsync("lan-add-silent");
         var peer = await AddPeerAsync(vault, "Desktop", spki: SpkiPin.Of(cert));
         PeerChannels.ProbeTimeout = TimeSpan.FromSeconds(5);
-        var silent = $"127.0.0.1:{FreePort()}";
+        // Port 1 on loopback: refused at once, nothing listens there.
+        const string silent = "127.0.0.1:1";
 
         var first = await PeerChannels.AddAsync(vault.Services, peer.NodeId, silent);
 
@@ -767,15 +768,6 @@ public class LanChannelsTests
         using var scope = vault.Services.CreateScope();
         return (await scope.ServiceProvider.GetRequiredService<PeerChannelStore>().GetAsync(peer))
             .Where(r => r.Source == ChannelSources.Manual).Select(r => r.Address).ToList();
-    }
-
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
     }
 
     private static X509Certificate2 Certificate()

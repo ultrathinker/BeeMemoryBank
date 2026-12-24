@@ -54,8 +54,9 @@ public class MigrationRunner
     /// 55 is <c>055_event_indexes.sql</c> (three indexes on tbl_event: article history, recent by type, case-insensitive event_id).
     /// 57 is <c>057_removal_checks.sql</c> (tbl_removal_check, tbl_recovery_box_covered and four columns with defaults or NULL: two of tbl_user, tbl_node_key_history.reason, tbl_recovery_box_pending_retire.same_door).
     /// 58 is <c>058_media_received.sql</c> (tbl_media.received_at with a trigger that sets it, and the local tables tbl_sync_covered_event and tbl_media_waiting_link).
+    /// 59 is <c>059_name_operation_versions.sql</c> (three new tables: the history of folder and tag operations, the tags an article's writer named, the folder of every article write; the version of an article's text on tbl_article, with two triggers).
     /// </summary>
-    internal static readonly int[] AdditiveMigrations = [41, 42, 43, 44, 45, 46, 47, 49, 50, 51, 52, 53, 54, 55, 57, 58];
+    internal static readonly int[] AdditiveMigrations = [41, 42, 43, 44, 45, 46, 47, 49, 50, 51, 52, 53, 54, 55, 57, 58, 59];
 
     /// <summary>The resource name of the baseline, which is also its ledger row's file name.</summary>
     public const string BaselineResourceName = LegacyMigrationChain.ResourcePrefix + "040_baseline.sql";
@@ -250,6 +251,9 @@ public class MigrationRunner
         // Every start of every kind of node, and every open of an encrypted one, comes through here: an attachment waiting for
         // an article that is here (the process died between the two writes) is linked.
         await connection.ExecuteAsync(WaitingAttachments.AttachSql);
+
+        // Folders and articles from before the folder history are taken into it, once for a database.
+        await FolderRepository.AdoptOnceAsync(connection);
     }
 
     /// <summary>The migration files this program applies, in order, and by number.</summary>

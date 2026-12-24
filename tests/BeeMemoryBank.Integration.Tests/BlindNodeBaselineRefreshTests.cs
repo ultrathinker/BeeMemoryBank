@@ -43,9 +43,14 @@ public class BlindNodeBaselineRefreshTests : IAsyncLifetime
     {
         public RecordingScheduler Scheduler { get; } = new();
 
+        /// <summary>When set, the only baseline this PC has to give, whatever is on its disk.</summary>
+        public ServableBaseline? Pinned { get; set; }
+
         protected override void ConfigureStepAServices(IServiceCollection services)
         {
             services.Replace(ServiceDescriptor.Singleton<IBaselineScheduler>(Scheduler));
+            services.Replace(ServiceDescriptor.Scoped<IBaselineSource>(sp => new PinnableSource(this,
+                ActivatorUtilities.CreateInstance<FullNodeBaselineSource>(sp))));
             services.TryAddScoped<IBlindPackageV2Writer>(sp => new BlindPackageV2Writer(
                 sp.GetRequiredService<IDbConnectionFactory>(), sp.GetRequiredService<INodeIdentityRepository>(),
                 sp.GetRequiredService<IWhitelistRepository>(), sp.GetRequiredService<ISyncPositionRepository>(),
@@ -55,6 +60,12 @@ public class BlindNodeBaselineRefreshTests : IAsyncLifetime
                     Path.Combine(Path.GetTempPath(), "bmb_blind_refresh_out"), Path.Combine(Path.GetTempPath(), "bmb_blind_refresh_stage"),
                     ServingNodeIsSuperadmin: _ => Task.FromResult(true))));
         }
+    }
+
+    private sealed class PinnableSource(RefreshPcFactory pc, IBaselineSource real) : IBaselineSource
+    {
+        public Task<ServableBaseline?> GetServableAsync(CancellationToken ct = default) =>
+            pc.Pinned is { } pinned ? Task.FromResult<ServableBaseline?>(pinned) : real.GetServableAsync(ct);
     }
 
     private sealed class RecordingScheduler : IBaselineScheduler
@@ -69,6 +80,9 @@ public class BlindNodeBaselineRefreshTests : IAsyncLifetime
         public SeedCatcher(BlindNodeFactory blind) : base(blind.Server.CreateHandler()) { }
 
         public bool Recording { get; set; }
+
+        /// <summary>A blind node of a release that does not say where its baseline was cut.</summary>
+        public bool HideBaselineCut { get; set; }
         public List<string> BlobBatches { get; } = [];
         public Dictionary<Guid, MemoryStream> Seeds { get; } = [];
 
@@ -85,7 +99,14 @@ public class BlindNodeBaselineRefreshTests : IAsyncLifetime
                 parts.Write(bytes);
                 request.Content = new ByteArrayContent(bytes);
             }
-            return await base.SendAsync(request, ct);
+            var response = await base.SendAsync(request, ct);
+            if (HideBaselineCut && path == "/api/sync/my-standing" && response.IsSuccessStatusCode)
+            {
+                var standing = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))!;
+                (standing["store"] as JsonObject)?.Remove("baselineCut");
+                response.Content = new StringContent(standing.ToJsonString(), Encoding.UTF8, "application/json");
+            }
+            return response;
         }
     }
 
@@ -224,6 +245,74 @@ public class BlindNodeBaselineRefreshTests : IAsyncLifetime
                 .BeEquivalentTo(second.Manifest.BaselineId.ToString(), "the blind node adopted the newer baseline without asking for it");
         await manager.AfterSyncAsync(row, http, failure: null, CancellationToken.None);
         _catcher.Seeds.Should().ContainSingle("a baseline is offered once: the next cycle finds the blind node current");
+    }
+
+    /// <summary>The first baseline kept aside, then a second one made and adopted by the blind node.</summary>
+    private async Task<(Guid BlindId, ServableBaseline Old, BaselineFiles Held)> BlindNodeAheadOfThisPcAsync()
+    {
+        var (blindId, _) = await PairBeforeActivationAsync();
+        await StepANode.ActivateAsync(_pc);
+        var producer = _pc.Services.GetRequiredService<IBaselineProducer>();
+        var first = await producer.ProduceAsync(BaselineReasons.OnDemand);
+        var kept = Path.Combine(_work, "kept", first.Manifest.BaselineId.ToString("N"));
+        Directory.CreateDirectory(kept);
+        foreach (var file in Directory.EnumerateFiles(first.Directory))
+            File.Copy(file, Path.Combine(kept, Path.GetFileName(file)));
+        using (var scope = _pc.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<BeeMemoryBank.Core.Services.ArticleService>().CreateAsync("Newer", "/Newer", [], "written after the first baseline");
+        var second = await producer.ProduceAsync(BaselineReasons.OnDemand);
+        await _pc.Services.GetRequiredService<BlindNodeManager>().ReseedAsync(blindId, CancellationToken.None);
+        return (blindId, new ServableBaseline(first with { Directory = kept }, first.Manifest.ProducerLogHead), second);
+    }
+
+    private async Task<string?> HeldByTheBlindNodeAsync()
+    {
+        using var db = _blind.Services.GetRequiredService<DbConnectionFactory>().CreateConnection();
+        return await db.ExecuteScalarAsync<string>("SELECT baseline_id FROM tbl_baseline WHERE is_current = 1");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]   // only the refusal tells
+    public async Task A_blind_node_with_a_newer_baseline_than_this_pc_has_is_not_a_failed_cycle_and_a_fresh_one_is_asked_for(bool blindSaysItsCut)
+    {
+        var (blindId, old, held) = await BlindNodeAheadOfThisPcAsync();
+        _catcher.HideBaselineCut = !blindSaysItsCut;
+        _pc.Pinned = old;   // as after a long time off: this PC has not made a baseline of what it has since taken in
+        _pc.Scheduler.Requests.Clear();
+        _catcher.Recording = true;
+        var row = (await _pc.Services.GetRequiredService<IWhitelistRepository>().GetByNodeIdAsync(blindId))!;
+        using var http = _pc.Services.GetRequiredService<IHttpClientFactory>().CreateClient(SyncScheduler.HttpClientName);
+
+        var act = () => _pc.Services.GetRequiredService<BlindNodeManager>().AfterSyncAsync(row, http, new PushGapException("gap", blindId, 1, 1, 1), CancellationToken.None);
+
+        await act.Should().NotThrowAsync();
+        if (blindSaysItsCut) _catcher.Seeds.Should().BeEmpty("the old baseline is not offered");
+        (await HeldByTheBlindNodeAsync()).Should().BeEquivalentTo(held.Manifest.BaselineId.ToString());
+        _pc.Scheduler.Requests.Should().Contain(BaselineReasons.BlindReseed);
+
+        var byHand = await _pcClient.PostAsync($"/api/blind-nodes/{blindId}/reseed", null);
+        byHand.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await byHand.Content.ReadAsStringAsync()).Should().Contain("newer baseline");
+    }
+
+    [Fact]
+    public async Task A_baseline_made_later_but_cut_earlier_than_the_blind_nodes_is_not_offered_to_it()
+    {
+        var (blindId, old, held) = await BlindNodeAheadOfThisPcAsync();
+        // Made before this PC had taken in what it lacks: newer by the clock, older by what it covers.
+        _pc.Pinned = old with
+        {
+            Files = old.Files with { Manifest = old.Files.Manifest with { CreatedAt = held.Manifest.CreatedAt.AddMinutes(5) } }
+        };
+        _catcher.Recording = true;
+        var row = (await _pc.Services.GetRequiredService<IWhitelistRepository>().GetByNodeIdAsync(blindId))!;
+        using var http = _pc.Services.GetRequiredService<IHttpClientFactory>().CreateClient(SyncScheduler.HttpClientName);
+
+        var act = () => _pc.Services.GetRequiredService<BlindNodeManager>().AfterSyncAsync(row, http, failure: null, CancellationToken.None);
+
+        await act.Should().NotThrowAsync();
+        _catcher.Seeds.Should().BeEmpty();
     }
 
     [Fact]

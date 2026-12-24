@@ -97,6 +97,12 @@ public interface IArticleRepository : ISearchStateRepository
     Task SetDeleteVersionAsync(Guid id, RowVersion version);
 
     /// <summary>
+    /// Records on a trash row the folder and path its winning deletion saw; a deletion that did not say leaves the path
+    /// and no folder. No scope check: the sync applier only.
+    /// </summary>
+    Task SetTrashPlaceAsync(Guid id, Guid? folderId, string? treePath, IDbTransaction? transaction = null);
+
+    /// <summary>
     /// Invalidates the process-wide embedding and chunk-embedding vector caches. Call exactly once,
     /// after a transaction passed to <see cref="CreateAsync"/>/<see cref="UpdateAsync"/> actually
     /// commits — those methods do NOT invalidate the caches themselves when given a transaction, since
@@ -147,13 +153,25 @@ public interface IArticleRepository : ISearchStateRepository
     /// <see cref="SetFolderIdUnscopedAsync"/>: the compiler, not a comment, keeps it off the
     /// API/MCP surface. The two callers are safe DESPITE the missing check:
     /// <c>FolderService.DeleteAsync</c> (Core, same assembly) calls
-    /// <c>folderRepo.SoftDeleteByPathPrefixAsync</c> first, which walks every descendant and throws
+    /// <c>folderRepo.DeleteTreeAsync</c> first, which walks every descendant and throws
     /// on the first ACL violation, so a denied descendant aborts the whole cascade before this is
     /// ever reached; <c>EventApplier.Folder</c> (Sync, granted access via InternalsVisibleTo) runs
     /// under SystemCallerScope, where every check would be a no-op anyway. Do not add a new call
     /// site ahead of an equivalent guard.
     /// </summary>
     internal Task ClearFolderIdUnscopedAsync(Guid folderId);
+
+    /// <summary><see cref="ClearFolderIdUnscopedAsync"/> inside the caller's write transaction.</summary>
+    internal Task DetachFolderArticlesUnscopedAsync(Guid folderId, IDbTransaction transaction);
+
+    /// <summary>
+    /// The version of the write the article's title and text came from: the row's version while it is live, and what it was
+    /// before the deletion for a trashed one. Null for a row trashed before this was kept.
+    /// </summary>
+    Task<RowVersion?> GetTextVersionAsync(Guid articleId);
+
+    /// <summary>For a trashed row that takes an edit the deletion outranks; a live row's text version follows its version.</summary>
+    Task SetTextVersionAsync(Guid articleId, RowVersion version, IDbTransaction transaction);
 
     /// <summary>
     /// Every article row attached to <paramref name="folderId"/>, any status, with NO caller-scope

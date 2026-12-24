@@ -1,4 +1,5 @@
-﻿using BeeMemoryBank.Core;
+﻿using System.Text.RegularExpressions;
+using BeeMemoryBank.Core;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 
@@ -17,6 +18,8 @@ public class FolderService(
     {
         path = NormalizePath(path);
 
+        if (path == "/")
+            throw new InvalidOperationException("The root is there already: a new folder needs a name.");
         if (SystemFolders.IsReservedSystemPath(path))
             throw new InvalidOperationException(
                 $"Folder name '{path}' is reserved for the system and cannot be created by users.");
@@ -68,13 +71,6 @@ public class FolderService(
         // with folder names (plaintext metadata, visible to everyone).
         folderRepo.ThrowIfWriteDenied(path);
 
-        // Ancestors, explicitly unchecked. EnsureExistsAsync checks whatever it is given as the
-        // leaf, and what we hand it is the PARENT — so an allow-list user creating the very folder
-        // their allow entry names (/Work/Project) would be refused because /Work lies outside their
-        // scope. The real leaf is authorized on the line above instead.
-        if (parentPath != null)
-            await folderRepo.EnsureAncestorsExistAsync(parentPath, identity?.NodeId);
-
         var folder = new Folder
         {
             Id = Guid.NewGuid(),
@@ -89,12 +85,22 @@ public class FolderService(
             IsSystem = isSystem
         };
 
-        await folderRepo.CreateAsync(folder);
-        await eventLogger.LogFolderCreateAsync(folder);
+        // The folder, its parents, its history and its event: all or nothing. The parents are made for it, unchecked: an
+        // allow-list user creating the very folder their allow entry names (/Work/Project) may not see /Work.
+        await folderRepo.InWriteTransactionAsync(async tx =>
+        {
+            if (await folderRepo.GetActiveByPathUnscopedAsync(path, tx) != null)
+                throw new InvalidOperationException($"Folder already exists at path '{path}'.");
+            await folderRepo.ApplyFolderChangesAsync(
+                [new FolderChange(FolderChangeKind.Create, folder.Id, folder.Path, RowVersion.Of(lamportTs, identity?.NodeId))], now, tx);
+            await eventLogger.LogFolderCreateAsync(folder, tx);
+        });
+        eventLogger.SignalSync();
         return folder;
     }
 
-    public async Task RenameAsync(Guid folderId, string newName)
+    /// <returns>The path the folder stands at afterwards.</returns>
+    public async Task<string> RenameAsync(Guid folderId, string newName)
     {
         if (string.IsNullOrWhiteSpace(newName))
             throw new ArgumentException("Folder name cannot be empty.");
@@ -145,28 +151,49 @@ public class FolderService(
         var updatedAt = DateTime.UtcNow;
         var identity = await nodeRepo.GetAsync();
 
-        // 1. Rename in DB (atomic: folder + sub-folders + articles)
-        await folderRepo.RenamePathAsync(oldPath, newPath, folderId, lamportTs, identity?.NodeId, updatedAt);
-
-        await eventLogger.LogFolderRenameAsync(folderId, oldPath, newPath, newName, newParentPath, lamportTs, updatedAt);
+        await ChangePathAsync(folderId, oldPath, newPath, newName, newParentPath, lamportTs, identity?.NodeId, updatedAt);
 
         // ACL cache holds resolved path strings; path changes here must invalidate dependent user caches.
         var allFolderIds = descendantIds.Prepend(folderId);
         await folderAccessService.InvalidateCacheForFoldersAsync(allFolderIds);
+        return (await folderRepo.GetByIdAsync(folderId))?.Path ?? newPath;
     }
 
-    public async Task MoveAsync(Guid folderId, string newParentPath)
-    {
-        if (string.IsNullOrWhiteSpace(newParentPath) || !newParentPath.StartsWith('/'))
-            throw new ArgumentException("Path must start with '/'.");
+    /// <summary>What a caller is told when the parent it gave for a move is not a tree path.</summary>
+    public const string BadMoveParent = "Path must start with '/' and may not contain '.' or '..' segments or control characters.";
 
+    private static readonly Regex NumberedName = new(@" \(\d+\)$", RegexOptions.Compiled);
+
+    /// <summary>The parent a move was given, in its canonical form; null when it is no tree path.</summary>
+    public static string? MoveParent(string? newParentPath) =>
+        newParentPath?.StartsWith('/') == true ? TreePathCanonicalizer.TryCanonicalize(newParentPath) : null;
+
+    /// <summary>
+    /// Where a move under <paramref name="newParentPath"/> puts the folder: by its own name, without the number it is shown
+    /// with here while another has that name. Under the parent it has, the folder stays where it is. What a caller checks
+    /// before the move has to be this path.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="newParentPath"/> is no tree path.</exception>
+    public async Task<string> MoveTargetAsync(Folder folder, string newParentPath)
+    {
+        var parent = MoveParent(newParentPath) ?? throw new ArgumentException(BadMoveParent);
+        if (parent == (folder.ParentPath ?? "/")) return folder.Path;
+        var name = GetLastSegment(folder.Path);
+        if (NumberedName.IsMatch(name))
+            await folderRepo.InWriteTransactionAsync(async tx => name = await folderRepo.AskedNameAsync(folder.Id, tx) ?? name);
+        return parent.TrimEnd('/') + "/" + name;
+    }
+
+    /// <returns>The path the folder stands at afterwards.</returns>
+    public async Task<string> MoveAsync(Guid folderId, string newParentPath)
+    {
         // Canonicalize the caller-supplied parent path through TreePathCanonicalizer, or
         // "/Work/../.." or "//Archive" would go straight into tbl_folder.path via the TrimEnd('/')
         // join below. A non-canonical path is REJECTED by peers (EventApplier), so the move would
         // succeed locally and every peer would silently drop the FolderRename event — permanent
         // mesh divergence. Canonicalize also collapses "//" so the deny-prefix matcher (which
         // compares raw strings) can't be evaded by an extra slash.
-        newParentPath = TreePathCanonicalizer.Canonicalize(newParentPath);
+        newParentPath = MoveParent(newParentPath) ?? throw new ArgumentException(BadMoveParent);
 
         using var authoring = await eventLogger.BeginAuthoringAsync();
         var folder = await folderRepo.GetByIdAsync(folderId)
@@ -183,22 +210,18 @@ public class FolderService(
         await EnsureNoRemoteDescendantsAsync(folder.Path, "moved");
 
         var oldPath = folder.Path;
-        var folderName = GetLastSegment(oldPath);
-        var newPath = newParentPath.TrimEnd('/') + "/" + folderName;
+        var newPath = await MoveTargetAsync(folder, newParentPath);
+        if (newPath == oldPath) return oldPath;
+        var folderName = GetLastSegment(newPath);
 
         if (SystemFolders.IsReservedSystemPath(newPath))
             throw new InvalidOperationException(
                 $"Cannot move to reserved system path '{newPath}'.");
 
-        if (newPath == oldPath) return;
         // Ordinal, like RenamePathAsync's descendant rewrite (TreePathSql): paths are case-sensitive,
         // so only a true descendant of oldPath would make the rewrite nest the folder into itself.
         if (newPath.StartsWith(oldPath + "/", StringComparison.Ordinal))
             throw new ArgumentException("Cannot move a folder into itself.");
-
-        var existing = await folderRepo.GetByPathAsync(newPath);
-        if (existing != null)
-            throw new InvalidOperationException($"A folder named '{folderName}' already exists at '{newParentPath}'.");
 
         var descendantIds = await folderRepo.ListIdsByPathPrefixAsync(oldPath);
 
@@ -206,12 +229,52 @@ public class FolderService(
         var updatedAt = DateTime.UtcNow;
         var identity = await nodeRepo.GetAsync();
 
-        await folderRepo.RenamePathAsync(oldPath, newPath, folderId, lamportTs, identity?.NodeId, updatedAt);
-        await eventLogger.LogFolderRenameAsync(folderId, oldPath, newPath, folderName, newParentPath, lamportTs, updatedAt);
+        await ChangePathAsync(folderId, oldPath, newPath, folderName, newParentPath, lamportTs, identity?.NodeId, updatedAt);
 
         // ACL cache holds resolved path strings; path changes here must invalidate dependent user caches.
         var allFolderIds = descendantIds.Prepend(folderId);
         await folderAccessService.InvalidateCacheForFoldersAsync(allFolderIds);
+        return (await folderRepo.GetByIdAsync(folderId))?.Path ?? newPath;
+    }
+
+    /// <summary>
+    /// What stands in the way of a rename or move to <paramref name="newPath"/>, so a caller can be told before it tries:
+    /// a folder below that the caller may not change (which one is not said), or a neighbour that has the name. The change
+    /// itself checks both again inside its transaction.
+    /// </summary>
+    public async Task<(bool ClosedSubfolder, bool NameTaken)> PathChangeBlockersAsync(Guid folderId, string newPath)
+    {
+        var folder = await folderRepo.GetByIdAsync(folderId);
+        if (folder == null) return (false, false);
+        try
+        {
+            await folderRepo.ThrowIfAnyDescendantWriteDeniedAsync(folder.Path);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return (true, false);
+        }
+        return (false, newPath != folder.Path && await folderRepo.GetByPathAsync(newPath) != null);
+    }
+
+    /// <summary>A rename or a move: the folder with everything below it, its history and its event, in one transaction.</summary>
+    private async Task ChangePathAsync(Guid folderId, string oldPath, string newPath, string name, string? newParentPath,
+        long lamportTs, Guid? nodeId, DateTime updatedAt)
+    {
+        // Before anything is looked up: a caller who may not write there learns nothing about what is there.
+        folderRepo.ThrowIfWriteDenied(newPath);
+
+        await folderRepo.InWriteTransactionAsync(async tx =>
+        {
+            if ((await folderRepo.GetActiveByPathUnscopedAsync(oldPath, tx))?.Id != folderId)
+                throw new InvalidOperationException("The folder changed meanwhile; try again.");
+            if (newPath != oldPath && await folderRepo.GetActiveByPathUnscopedAsync(newPath, tx) != null)
+                throw new InvalidOperationException($"A folder named '{name}' already exists there.");
+
+            await folderRepo.RenamePathAsync(oldPath, newPath, folderId, lamportTs, nodeId, updatedAt, tx);
+            await eventLogger.LogFolderRenameAsync(folderId, oldPath, newPath, name, newParentPath, lamportTs, updatedAt, tx);
+        });
+        eventLogger.SignalSync();
     }
 
     /// <summary>
@@ -242,7 +305,7 @@ public class FolderService(
 
         await EnsureNoRemoteDescendantsAsync(folder.Path, "deleted");
 
-        // The authoritative descendant write-ACL check — the same one SoftDeleteByPathPrefixAsync
+        // The authoritative descendant write-ACL check — the same one DeleteTreeAsync
         // runs, so the two can't drift. Superadmin/System scope is skipped inside the repository.
         await folderRepo.ThrowIfAnyDescendantWriteDeniedAsync(folder.Path);
     }
@@ -262,56 +325,23 @@ public class FolderService(
         // Restore can later recreate exactly the subtree that went down together.
         var cascadeOpId = Guid.NewGuid();
 
-        // Capture the descendant id list up front — read-only, no ACL check needed for a bare
-        // id list — BEFORE SoftDeleteByPathPrefixAsync flips their status to 'D' (it only returns
-        // status='A' rows, so calling it after would silently return an empty list and skip the
-        // ClearFolderIdUnscopedAsync loop below entirely).
-        var subfolderIds = await folderRepo.ListIdsByPathPrefixAsync(folder.Path);
-
-        // SoftDeleteByPathPrefixAsync walks every descendant folder under folder.Path and
-        // throws if this caller is denied or read-only on ANY of them, not just on folder.Path
-        // itself — a caller can be authorized on the top of a subtree (allow=/, deny=/Work/Secret)
-        // while a descendant is individually denied. Running it BEFORE the loop below means a
-        // denied descendant aborts the whole cascade instead of the loop already having relocated
-        // its articles to '/' via ClearFolderIdUnscopedAsync — which carries no ACL check of its own (by
-        // design: it's also called from sync/background code) and must never be reachable for a
-        // denied path from this user-facing method.
-        await folderRepo.SoftDeleteByPathPrefixAsync(folder.Path, deletedAt, cascadeOpId);
-
-        foreach (var subId in subfolderIds)
-            await articleRepo.ClearFolderIdUnscopedAsync(subId);
-
-        await folderRepo.SoftDeleteAsync(folderId, deletedAt, cascadeOpId);
-        await articleRepo.ClearFolderIdUnscopedAsync(folderId);
-
-        // Emit a delete event for EVERY folder this cascade took down, not just the one the caller
-        // named. The local cascade above is a bulk UPDATE that writes no events, and
-        // EventApplier.ApplyFolderDeleteAsync only ever acts on the single folder id inside the
-        // event it is given — so logging only the top folder would make a peer delete `/Work` and
-        // leave `/Work/Reports` alive, with its articles still attached, forever. Nothing detects
-        // or repairs that.
-        //
-        // One event per folder rather than one "delete this subtree" event, so each folder keeps
-        // its own Lamport comparison on the receiving side — a peer that has a genuinely newer
-        // version of one subfolder still wins for that subfolder instead of being flattened by a
-        // coarse subtree delete. ListSoftDeletedByCascadeOpIdAsync returns exactly the rows this
-        // op just marked (id and path), so the events describe what actually happened.
-        //
-        // Each folder's row is then stamped with the version of its OWN event. The bulk
-        // SoftDeleteByPathPrefixAsync above cannot do it: it runs before any event exists, and the
-        // ticks are per folder. Without the stamp every row in the cascade keeps whatever version
-        // its last rename left behind, and the applier's already-deleted branch — which compares an
-        // incoming delete against tbl_folder.lamport_ts — answers with a number describing a
-        // rename that happened at an unrelated time.
-        foreach (var cascaded in await folderRepo.ListSoftDeletedByCascadeOpIdAsync(cascadeOpId, folder.Path))
+        // The whole cascade and its events are one transaction. An event for every folder that goes, not one for the subtree:
+        // each keeps its own version, so what another node did to one of them meanwhile is compared with that one.
+        await folderRepo.InWriteTransactionAsync(async tx =>
         {
-            if (cascaded.Id == folderId) continue; // logged below as the named folder
-            var cascadedVersion = await eventLogger.LogFolderDeleteAsync(cascaded.Id, cascaded.Path, deletedAt);
-            await folderRepo.SetDeleteVersionAsync(cascaded.Id, cascadedVersion);
-        }
+            // Read again under the write lock: a rename that came in meanwhile would leave the subfolders behind.
+            if ((await folderRepo.GetActiveByPathUnscopedAsync(folder.Path, tx))?.Id != folderId)
+                throw new InvalidOperationException($"Folder '{folder.Path}' changed while it was being deleted. Try again.");
 
-        var namedVersion = await eventLogger.LogFolderDeleteAsync(folderId, folder.Path, deletedAt);
-        await folderRepo.SetDeleteVersionAsync(folderId, namedVersion);
+            var identity = await nodeRepo.GetAsync();
+            await folderRepo.DeleteTreeAsync(folderId, folder.Path, cascadeOpId, deletedAt, async (id, path) =>
+            {
+                var version = await eventLogger.LogFolderDeleteAsync(id, path, deletedAt, tx);
+                // A host that logs no events gives no version: the deletion still comes after what is there.
+                return version == default ? RowVersion.Of(clock.Tick(), identity?.NodeId) : version;
+            }, tx);
+        });
+        eventLogger.SignalSync();
     }
 
     // Single source of truth in TreePathCanonicalizer — rejects "." / ".."

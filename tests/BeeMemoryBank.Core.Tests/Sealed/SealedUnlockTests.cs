@@ -123,6 +123,31 @@ public sealed class SealedUnlockTests : IAsyncDisposable
         Session.IsUnlocked.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task A_refused_key_unlock_during_a_temporary_open_leaves_that_open_alone()
+    {
+        await NodeAsync();
+        var stale = await DoorAsync("recovery");
+        await ChangeSealedDatabaseWithoutMirrorAsync(c =>
+        {
+            c.Execute("DELETE FROM tbl_key_slot WHERE slot_id = @id", new { id = stale.SourceId });
+            return Task.CompletedTask;
+        });
+
+        await using (var lease = (await Session.OpenForPasswordAsync(SealedGateNode.Password))!)
+        {
+            (await Session.TryUnlockWithDekAsync(_node.MasterDek, stale)).Should().BeFalse("the database no longer knows the door");
+
+            Gate.State.Should().Be(VaultState.Opening, "the other action still has the database open");
+            (await _node.CountUsersAsync()).Should().Be(1);
+            Session.IsUnlocked.Should().BeFalse();
+        }
+
+        Gate.State.Should().Be(VaultState.Closed, "it closes when the other action gives it back");
+        Gate.IsOpen.Should().BeFalse();
+        Gate.LastRefusal.Should().Be(VaultOpenRefusals.DoorNotAuthorized);
+    }
+
     // ---- the password ----------------------------------------------------------------------------------------------------------------
 
     [Fact]

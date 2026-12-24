@@ -127,21 +127,36 @@ public class SlidingWindowRateLimiterTests
     }
 
     [Fact]
-    public void Refund_TakesBackTheNewestAttempt_AndDropsAKeyThatHasNone()
+    public void Refund_TakesTheAttemptBack_AndDropsAKeyThatHasNone()
     {
         var limiter = new SlidingWindowRateLimiter(2, TimeSpan.FromMinutes(10), maxKeys: 10);
         var t0 = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
         limiter.TryAcquire("a", t0);
-        limiter.TryAcquire("a", t0.AddSeconds(1));
-        limiter.TryAcquire("b", t0);
+        limiter.TryAcquire("a", out var second, t0.AddSeconds(1));
+        limiter.TryAcquire("b", out var only, t0);
 
-        limiter.Refund("a");
-        limiter.Refund("b");
+        limiter.Refund("a", second);
+        limiter.Refund("b", only);
 
         limiter.CountFor("a", t0.AddSeconds(2)).Should().Be(1);
         limiter.KeyCount.Should().Be(1, "b has no attempt left, so it holds no room");
         limiter.TryAcquire("a", t0.AddSeconds(3)).Should().BeTrue("the refunded attempt is available again");
-        limiter.Refund("nobody");   // nothing to take back, nothing to fail
+        limiter.Refund("nobody", t0);   // nothing to take back, nothing to fail
+        limiter.Refund("a", t0.AddDays(1));   // not an attempt that is counted: nothing else is taken for it
+        limiter.CountFor("a", t0.AddSeconds(4)).Should().Be(2);
+    }
+
+    [Fact]
+    public void Refund_TakesBackTheAttemptOfItsOwnRequest_NotOneThatCameLater()
+    {
+        var limiter = new SlidingWindowRateLimiter(3, TimeSpan.FromMinutes(5));
+        var t0 = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        limiter.TryAcquire("a", out var first, t0);   // the request that is turned away
+        limiter.TryAcquire("a", t0.AddMinutes(4));    // another one, counted while the first was in flight
+
+        limiter.Refund("a", first);                   // the first gives its attempt back
+
+        limiter.CountFor("a", t0.AddMinutes(5.5)).Should().Be(1, "the later request's attempt still counts");
     }
 
     [Fact]

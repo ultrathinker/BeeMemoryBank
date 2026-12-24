@@ -8,9 +8,11 @@ public class FullIosSourceTests
 {
     private static string App(params string[] parts) => Path.Combine([FullIosBoundaryTests.RepoRoot(), "mobile", "BeeMemoryBank.FullIos", .. parts]);
 
-    private static Dictionary<string, XElement> Plist(string file)
+    private static Dictionary<string, XElement> Plist(string file) => Dict(XDocument.Load(file).Root!.Element("dict")!);
+
+    private static Dictionary<string, XElement> Dict(XElement element)
     {
-        var dict = XDocument.Load(file).Root!.Element("dict")!.Elements().ToList();
+        var dict = element.Elements().ToList();
         var map = new Dictionary<string, XElement>();
         for (var i = 0; i + 1 < dict.Count; i += 2) map[dict[i].Value] = dict[i + 1];
         return map;
@@ -31,6 +33,38 @@ public class FullIosSourceTests
     }
 
     /// <summary>
+    /// iOS 27 ends an app built with its SDK at launch when the app has not adopted the scene life cycle (seen on a phone: 2.13.0 built with
+    /// Xcode 27.3 never showed its window). The manifest must name MAUI's own configuration and the class that is registered in the code; with
+    /// scenes the links come to the scene delegate, both the one that started the app and a later one.
+    /// </summary>
+    [Fact]
+    public void TheApp_AdoptsTheSceneLifeCycle_WithOneWindow_AndTakesItsLinksThere()
+    {
+        var manifest = Dict(Plist(App("Platforms", "iOS", "Info.plist"))["UIApplicationSceneManifest"]);
+        manifest["UIApplicationSupportsMultipleScenes"].Name.LocalName.Should().Be("false");
+        var scene = Dict(Dict(manifest["UISceneConfigurations"])["UIWindowSceneSessionRoleApplication"].Elements("dict").Single());
+        scene["UISceneConfigurationName"].Value.Should().Be("__MAUI_DEFAULT_SCENE_CONFIGURATION__");
+
+        var source = File.ReadAllText(App("Platforms", "iOS", "SceneDelegate.cs"));
+        source.Should().Contain($"[Register(\"{scene["UISceneDelegateClassName"].Value}\")]").And.Contain(": MauiUISceneDelegate");
+        source.Should().Contain("HandleLinks(connectionOptions.UrlContexts)").And.Contain("HandleLinks(urlContexts)");
+        File.ReadAllText(App("Platforms", "iOS", "AppDelegate.cs")).Should().NotContain("OpenUrl", "with scenes iOS never calls it there");
+    }
+
+    /// <summary>
+    /// A window iOS makes later in the same process gets its page before the app hears that it is back (MAUI: Created, then Resumed), so the
+    /// grace has not been asked yet: the vault is locked before a page is chosen. The cover goes with the window it lies on.
+    /// </summary>
+    [Fact]
+    public void A_later_window_locks_the_vault_before_it_shows_a_page_and_the_cover_goes_with_its_window()
+    {
+        var body = MethodBody(File.ReadAllText(App("AppFlow.cs")), "ShowInNewWindowAsync");
+        body.IndexOf("vault.Lock()", StringComparison.Ordinal).Should().BePositive()
+            .And.BeLessThan(body.IndexOf("ShowForStateAsync()", StringComparison.Ordinal));
+        File.ReadAllText(App("App.xaml.cs")).Should().Contain("window.Destroying += (_, _) => Platforms.iOS.PrivacyCover.Hide();");
+    }
+
+    /// <summary>
     /// What runs before the unlock on an encrypted phone reads nothing from the closed database. The unlock page asks FullVault
     /// (which reads the boot store's mirror while closed) and resolves no repository itself; and the async void events of the cold start, the
     /// join link and the unlock page catch what they throw - an exception there ended the app before the password could be typed.
@@ -41,7 +75,7 @@ public class FullIosSourceTests
         var unlock = File.ReadAllText(App("Pages", "UnlockPage.xaml.cs"));
         Regex.IsMatch(unlock, @"Get(Required)?Service<I\w+Repository>").Should().BeFalse("the unlock page reads through FullVault, never a repository");
 
-        foreach (var (file, method) in new[] { (App("Pages", "UnlockPage.xaml.cs"), "OnAppearing"), (App("App.xaml.cs"), "OnStart"), (App("App.xaml.cs"), "ShowJoinCode") })
+        foreach (var (file, method) in new[] { (App("Pages", "UnlockPage.xaml.cs"), "OnAppearing"), (App("App.xaml.cs"), "OnStart"), (App("App.xaml.cs"), "ShowJoinCode"), (App("App.xaml.cs"), "ShowInNewWindow") })
         {
             var source = File.ReadAllText(file);
             var head = Regex.Match(source, @"async void " + method + @"\([^)]*\)\s*\{");
@@ -76,6 +110,86 @@ public class FullIosSourceTests
         ("TrashPage.xaml.cs", "OnAppearing"),
         ("EditNotePage.xaml.cs", "OnAppearing"),
     ];
+
+    /// <summary>
+    /// The window can be gone when the first start ends (iOS took it away while the database was being prepared): the join page then has
+    /// no navigation to be pushed on, and the link must wait for the next window instead of being dropped.
+    /// </summary>
+    [Fact]
+    public void A_join_link_with_no_page_to_show_it_on_waits_for_the_next_window()
+    {
+        var body = MethodBody(File.ReadAllText(App("App.xaml.cs")), "ShowJoinCode");
+        var shown = body.IndexOf("is NavigationPage nav", StringComparison.Ordinal);
+        shown.Should().BePositive();
+        body.IndexOf("Interlocked.CompareExchange(ref _pendingJoinCode, code, null)", StringComparison.Ordinal)
+            .Should().BeGreaterThan(shown, "the link is kept when there is no page to show it on");
+    }
+
+    /// <summary>
+    /// A key derivation, a join or the encryption takes seconds, and iOS can take the window away meanwhile; the next window starts
+    /// locked. Work begun in the old window opens no notes in the next one: one rule in AppFlow, asked by every page that begins such work
+    /// with the window it began in.
+    /// </summary>
+    [Fact]
+    public void Work_begun_in_a_window_that_is_gone_opens_no_notes_in_the_next_one()
+    {
+        var flow = File.ReadAllText(App("AppFlow.cs"));
+        flow.Should().Contain("public static bool IsGone(Window? begun) => begun is null || begun != CurrentWindow;")
+            .And.Contain("public static Window? CurrentWindow => Application.Current?.Windows.FirstOrDefault();");
+        var rule = flow[flow.IndexOf("public bool LeftBehind(Window? begun)", StringComparison.Ordinal)..];
+        rule = rule[..rule.IndexOf("return true;", StringComparison.Ordinal)];
+        rule.Should().Contain("if (!IsGone(begun)) return false;").And.Contain("vault.Lock();");
+
+        var unlock = File.ReadAllText(App("Pages", "UnlockPage.xaml.cs"));
+        foreach (var method in new[] { "OnUnlock", "QuickUnlockAsync" })
+            InOrder(MethodBody(unlock, method), method, "var window = AppFlow.CurrentWindow;", "UnlockAsync(", "_flow.LeftBehind(window)",
+                "_flow.EncryptThenShowMainAsync(window)");
+        // Every way in pays an owed encryption first: the unlock page opens the notes by no other road.
+        unlock.Should().NotContain("_flow.ShowMain()");
+        InOrder(MethodBody(flow, "EncryptThenShowMainAsync"), "EncryptThenShowMainAsync", "await _encrypting", "sealing.IsOwed",
+            "sealing.SealOwedAsync()", "LeftBehind(begun)", "ShowMain();");
+
+        InOrder(MethodBody(File.ReadAllText(App("Pages", "JoinPage.xaml.cs")), "OnJoin"), "OnJoin",
+            "var window = AppFlow.CurrentWindow;", "_vault.JoinAsync(", "if (!AppFlow.IsGone(window)) await _flow.OfferQuickUnlockAsync(this);",
+            "_flow.EncryptThenShowMainAsync(window)");
+        InOrder(MethodBody(File.ReadAllText(App("Pages", "RecoveryKeyPage.xaml.cs")), "OnContinue"), "OnContinue",
+            "var window = AppFlow.CurrentWindow;", "_flow.OfferQuickUnlockAsync(this)", "_flow.EncryptThenShowMainAsync(window)");
+        // A new vault: the key is a secret too. The next window gets neither it nor the notes, and the database is encrypted all the same.
+        InOrder(MethodBody(File.ReadAllText(App("Pages", "CreateVaultPage.xaml.cs")), "OnCreate"), "OnCreate",
+            "var window = AppFlow.CurrentWindow;", "_vault.CreateAsync(", "if (AppFlow.IsGone(window))", "_flow.EncryptThenShowMainAsync(window)",
+            "_flow.ShowRecoveryKey(");
+        InOrder(MethodBody(File.ReadAllText(App("Pages", "SettingsPage.xaml.cs")), "OnNewRecoveryKey"), "OnNewRecoveryKey",
+            "var window = AppFlow.CurrentWindow;", "_vault.NewRecoveryKeyAsync", "!AppFlow.IsGone(window)", "_flow.ShowRecoveryKey(");
+
+        var encrypt = MethodBody(flow, "EncryptThenShowMainAsync");
+        var opens = Regex.Matches(encrypt, @"ShowMain\(\);");
+        opens.Should().NotBeEmpty();
+        foreach (Match open in opens)
+            encrypt[..open.Index].Should().Contain("LeftBehind(begun)", "no way to the notes goes round the rule");
+    }
+
+    /// <summary>
+    /// A recovery key resets the administrator's password. The vault can lock in the very window that made it (the app left while the key
+    /// was derived), and the key must not come up over the unlock page: the one place that shows it asks first.
+    /// </summary>
+    [Fact]
+    public void A_recovery_key_is_not_shown_while_the_vault_is_locked()
+    {
+        var flow = File.ReadAllText(App("AppFlow.cs"));
+        var show = flow[flow.IndexOf("public void ShowRecoveryKey(", StringComparison.Ordinal)..];
+        InOrder(show[..show.IndexOf("page.Show(", StringComparison.Ordinal)], "ShowRecoveryKey", "if (!vault.IsUnlocked)", "ShowUnlock();", "return;");
+    }
+
+    private static void InOrder(string body, string method, params string[] steps)
+    {
+        var at = 0;
+        foreach (var step in steps)
+        {
+            var next = body.IndexOf(step, at, StringComparison.Ordinal);
+            next.Should().BeGreaterThanOrEqualTo(0, $"{method} has \"{step}\" after what comes before it");
+            at = next + step.Length;
+        }
+    }
 
     /// <summary>The body of the async method <paramref name="method"/> (braces matched), for the source guards.</summary>
     private static string MethodBody(string source, string method)
@@ -157,7 +271,7 @@ public class FullIosSourceTests
         page.Should().Contain("_quickTurnedOff = true;").And.Contain("if (_quickTurnedOff) _ = _flow.OfferQuickUnlockAgainAsync();");
         // An older Face ID that opened the vault but could not be kept on: the notes, then the same question.
         var unlockedButOff = page[page.IndexOf("case QuickUnlockResult.UnlockedButTurnedOff:", StringComparison.Ordinal)..];
-        unlockedButOff[..unlockedButOff.IndexOf("break;", StringComparison.Ordinal)].Should().Contain("_flow.ShowMain();").And.Contain("_ = _flow.OfferQuickUnlockAgainAsync();");
+        unlockedButOff[..unlockedButOff.IndexOf("break;", StringComparison.Ordinal)].Should().Contain("_flow.EncryptThenShowMainAsync(window);").And.Contain("_ = _flow.OfferQuickUnlockAgainAsync();");
         File.ReadAllText(App("AppFlow.cs")).Should().Contain("public async Task OfferQuickUnlockAgainAsync()").And.Contain("quick.ForgetSecret();");
     }
 

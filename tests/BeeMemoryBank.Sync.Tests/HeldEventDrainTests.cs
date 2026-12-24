@@ -197,6 +197,66 @@ public class HeldEventDrainTests : IAsyncLifetime
         _log.Scan(canaries).Should().BeEmpty();
     }
 
+    /// <summary>A drain asked for while a page is applied is a flow of its own: it takes neither the page's kept connections
+    /// nor the page's pass through the write gate.</summary>
+    [Theory]
+    [InlineData(true)]  // asked by the key that arrived
+    [InlineData(false)] // asked by the event that was held
+    public async Task TheDrainAskedForDuringAPage_SeesNeitherTheBatchNorThePassThroughTheGate(bool askedByTheKey)
+    {
+        _node.Session.UnlockWithDek((byte[])_dek.Clone());
+        var writer = new StepAAuthor();
+        await _node.WhitelistRepo.CreateAsync(writer.Entry("Writer", superadmin: true));
+        var key = writer.NewKey(_dek);
+        var early = writer.Sealed(EventTypes.FolderCreate, null, StepAAuthor.FolderCreate(Guid.NewGuid(), "/Early", "Early"));
+
+        var seen = new TaskCompletionSource<(bool Batch, bool Pass)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var watched = System.Reflection.DispatchProxy.Create<IEventLogRepository, WatchedLog>();
+        ((WatchedLog)(object)watched).Inner = _node.EventLogRepo;
+        ((WatchedLog)(object)watched).HeldAsked = () =>
+        {
+            using var admission = EventWriteGate.Instance.EnterAsync().GetAwaiter().GetResult();
+            seen.TrySetResult((ReceiveBatch.Of(_node.Factory) is not null, admission.GetType().Name == "Passed"));
+        };
+        var drain = DrainFor(_node, log: watched);
+
+        using var batch = _node.EventApplier.BeginReceiveBatch();
+        if (!askedByTheKey) _node.Drain.OnRequest = drain.RequestDrain;
+        (await _node.EventApplier.ApplyAsync(early)).Should().Be(EventApplyResult.Held);
+        if (askedByTheKey)
+        {
+            _node.Drain.OnRequest = drain.RequestDrain;
+            (await _node.EventApplier.ApplyAsync(key)).Should().Be(EventApplyResult.Applied);
+        }
+
+        (await seen.Task.WaitAsync(TimeSpan.FromSeconds(30))).Should().Be((false, false), "the run takes nothing of the page's flow");
+        await drain.DrainAsync(); // and it ends before the page does
+    }
+
+    [Fact]
+    public async Task ADrainCanBeAskedForWhereTheFlowIsAlreadyNotPassedOn()
+    {
+        _node.Session.UnlockWithDek((byte[])_dek.Clone());
+        var drain = DrainFor(_node);
+
+        using (ExecutionContext.SuppressFlow())
+            drain.RequestDrain();
+
+        await drain.DrainAsync();
+    }
+
+    public class WatchedLog : System.Reflection.DispatchProxy
+    {
+        public IEventLogRepository Inner = null!;
+        public Action HeldAsked = null!;
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            if (method!.Name == nameof(IEventLogRepository.GetHeldSequencesAsync)) HeldAsked();
+            return method.Invoke(Inner, args);
+        }
+    }
+
     /// <summary>Folder, article create and update, sealed, delivered to the locked node: all held.</summary>
     private async Task<(Guid Article, List<SyncEvent> Events)> HoldAnArticleAsync(string title, string newTitle)
     {
@@ -213,10 +273,10 @@ public class HeldEventDrainTests : IAsyncLifetime
         return (article, events);
     }
 
-    private HeldEventDrainService DrainFor(SyncTestFixture node, TimeProvider? time = null)
+    private HeldEventDrainService DrainFor(SyncTestFixture node, TimeProvider? time = null, IEventLogRepository? log = null)
     {
         var provider = new ServiceCollection()
-            .AddSingleton(node.EventLogRepo)
+            .AddSingleton(log ?? node.EventLogRepo)
             .AddSingleton(node.EventApplier)
             .BuildServiceProvider();
         _providers.Add(provider);

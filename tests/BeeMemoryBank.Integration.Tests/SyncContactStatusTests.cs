@@ -35,24 +35,6 @@ public sealed class SyncContactStatusTests : IAsyncLifetime
         }
     }
 
-    private sealed class NoBackgroundSyncFactory : BmbWebApplicationFactory
-    {
-        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
-        {
-            base.ConfigureWebHost(builder);
-            builder.ConfigureServices(services =>
-            {
-                for (var i = services.Count - 1; i >= 0; i--)
-                {
-                    var d = services[i];
-                    if (d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) &&
-                        (d.ImplementationType == typeof(SyncScheduler) || d.ImplementationFactory is Func<IServiceProvider, SyncScheduler>))
-                        services.RemoveAt(i);
-                }
-            });
-        }
-    }
-
     private readonly DoorToB _toB = new();
     private BmbWebApplicationFactory _a = null!;
     private BmbWebApplicationFactory _b = null!;

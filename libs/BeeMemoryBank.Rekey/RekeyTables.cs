@@ -77,6 +77,8 @@ public static class RekeyTables
             "tbl_migration", "tbl_migration_marker", "sqlite_sequence",
             "tbl_folder", "tbl_article", "tbl_concept_tag", "tbl_article_concept_tag", "tbl_concept_tag_edge",
             "tbl_tombstone",
+            // The history of folder and tag operations (migration 059): names and paths, as in tbl_folder and tbl_concept_tag.
+            "tbl_name_operation", "tbl_article_tag_origin", "tbl_folder_use",
             "tbl_user", "tbl_role", "tbl_role_folder_acl_entry", "tbl_folder_acl_entry",
             // Rules kept by path after their folder was deleted for good (migration 053): paths, not secrets sealed under the DEK.
             "tbl_folder_acl_path", "tbl_role_folder_acl_path",

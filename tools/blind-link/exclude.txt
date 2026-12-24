@@ -26,10 +26,7 @@ api:Endpoints/Dream*
 # the full node's own flows
 api:Services/RestoreInitiatorService.cs
 api:Services/DekRotationService*
-api:Services/UpdateService.cs
 api:Services/UpdateModels.cs
-api:Services/IUpdateArtifactSource.cs
-api:Services/IUpdateHealthCheck.cs
 api:Services/ZipExportService.cs
 api:Services/CompactionService.cs
 api:Services/OpenRouterClient.cs

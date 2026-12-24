@@ -1,7 +1,6 @@
 using System.Text.Json;
 using BeeMemoryBank.Cli.Tests;
 using BeeMemoryBank.Core.Interfaces;
-using BeeMemoryBank.Mobile.Services;
 using BeeMemoryBank.Sync.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 

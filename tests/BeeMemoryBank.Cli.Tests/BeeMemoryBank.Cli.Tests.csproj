@@ -31,10 +31,13 @@
     <Compile Include="..\shared\MetadataCanariesRescanTests.cs" Link="Shared\MetadataCanariesRescanTests.cs" />
     <!-- A copy of a data folder taken as the image of a cut, with the seal-intent marker pointed at the files of the copy: one source in tests/shared. -->
     <Compile Include="..\shared\CutImage.cs" Link="Shared\CutImage.cs" />
+    <!-- OS-specific fact attributes (WindowsOnlyFact, UnixOnlyFact, LinuxOnlyFact): one source in tests/shared. -->
+    <Compile Include="..\shared\PlatformFacts.cs" Link="Shared\PlatformFacts.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- A test that names the port of its server before it binds it: one source in tests/shared (the pick is repeated when the address was taken). -->
+    <Compile Include="..\shared\DeadPort.cs" Link="Shared\DeadPort.cs" />
     <Compile Include="..\shared\PortBinding.cs" Link="Shared\PortBinding.cs" />
     <Compile Include="..\shared\PortBindingTests.cs" Link="Shared\PortBindingTests.cs" />
   </ItemGroup>

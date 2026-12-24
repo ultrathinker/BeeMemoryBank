@@ -16,6 +16,9 @@ public interface ICallerScope
 
     bool IsAccessDenied(string? treePath);
 
+    /// <summary>Nothing of the bank is closed to this caller: no denial and no list of allowed folders.</summary>
+    bool SeesWholeBank { get; }
+
     // True when path is accessible for read but read-only for write — i.e. the
     // caller has an allow-ACL with is_read_only=1 covering this path. Repo-level
     // write methods use this on top of IsAccessDenied to refuse mutations.

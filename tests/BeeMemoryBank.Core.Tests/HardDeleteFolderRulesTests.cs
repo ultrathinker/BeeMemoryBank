@@ -22,7 +22,7 @@ public class HardDeleteFolderRulesTests : TestFixture
         await InitService.InitializeAsync("admin", "TestNode", "password123");
         await Session.UnlockAsync("password123");
 
-        _purge = new HardDeleteService(Factory, new NullEventLogger(), new LamportClock(), new NodeIdentityRepository(Factory),
+        _purge = new HardDeleteService(Factory, new NullEventLogger(), Clock, new NodeIdentityRepository(Factory),
             new MediaStorageOptions(Path.Combine(Path.GetTempPath(), "bmb_media_" + Guid.NewGuid().ToString("N"))));
         var services = new ServiceCollection()
             .AddSingleton<IDbConnectionFactory>(_ => Factory)

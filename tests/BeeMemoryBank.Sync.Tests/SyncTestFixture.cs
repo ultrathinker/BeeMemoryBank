@@ -94,10 +94,10 @@ public abstract class SyncTestFixture : IAsyncLifetime
         InitService = new InitializationService(NodeRepo, keySlotRepo, userRepo, Factory);
         CommentRepo = new CommentRepository(Factory, new CallerScopeHolder());
         var commentRepo = CommentRepo;
-        EventLogger = new EventLogger(NodeRepo, EventLogRepo, Clock, new BeeMemoryBank.Core.Services.NullActorProvider(), new BeeMemoryBank.Sync.SyncTrigger(), Session, new BlobRepository(Factory),
-            ProtocolPolicy, KeyRing);
-        var mediaRepo = new MediaRepository(Factory, new CallerScopeHolder());
         var folderRepo = new BeeMemoryBank.Storage.Sqlite.FolderRepository(Factory, new CallerScopeHolder());
+        EventLogger = new EventLogger(NodeRepo, EventLogRepo, Clock, new BeeMemoryBank.Core.Services.NullActorProvider(), new BeeMemoryBank.Sync.SyncTrigger(), Session, new BlobRepository(Factory),
+            ProtocolPolicy, KeyRing, folders: folderRepo);
+        var mediaRepo = new MediaRepository(Factory, new CallerScopeHolder());
         var versionRepo = new ArticleVersionRepository(Factory, new CallerScopeHolder());
         var conceptTagRepo = ConceptTagRepo = new ConceptTagRepository(Factory, new CallerScopeHolder(), VectorCache);
         var conceptTagService = new ConceptTagService(conceptTagRepo, new FakeEmbeddingGenerator(), EventLogger);
@@ -123,7 +123,7 @@ public abstract class SyncTestFixture : IAsyncLifetime
         FolderRepo = folderRepo;
         FolderService = new FolderService(folderRepo, ArticleRepo, NodeRepo, Clock, EventLogger, folderAccess, new CallerScopeHolder());
         EventApplier = new EventApplier(ArticleRepo, BodyRepo, EventLogRepo, WhitelistRepo,
-            ConflictRepo, TombstoneRepo, WhitelistRepo, commentRepo, folderRepo, Clock, ApplierMediaRepository(mediaRepo), NodeRepo, conceptTagService, conceptTagRepo,
+            ApplierConflictRepository(ConflictRepo), TombstoneRepo, WhitelistRepo, commentRepo, folderRepo, Clock, ApplierMediaRepository(mediaRepo), NodeRepo, conceptTagService, conceptTagRepo,
             new FakeEmbeddingGenerator(), HardDeleteService, null,
             replayShieldRepo, restoreEventStateRepo, CreateRestoreInitiator(),
             dekRotationStateRepo, CreateDekRotationApplier(), folderAccess, Factory, new BlobRepository(Factory),
@@ -136,6 +136,9 @@ public abstract class SyncTestFixture : IAsyncLifetime
 
     /// <summary>The media repository the applier writes through; a test of two applies at once puts its own step in front.</summary>
     protected virtual IMediaRepository ApplierMediaRepository(IMediaRepository repository) => repository;
+
+    /// <summary>The conflict repository the applier reads and writes through; a test of what it asks puts itself in front.</summary>
+    protected virtual IConflictVersionRepository ApplierConflictRepository(IConflictVersionRepository repository) => repository;
 
     /// <summary>
     /// What this node does with a sealed event (step-a-spec 6.3): a full node opens it with its key ring. A test of a blind
@@ -171,6 +174,25 @@ public abstract class SyncTestFixture : IAsyncLifetime
     /// runs. Handing an article/media event straight to EventApplier without this step fails with
     /// BlobMissingException, by design. Hand-built events with inline ciphertext are unaffected.
     /// </summary>
+    /// <summary>What is computed from the folder history: the folder rows, and the folder each article is in.</summary>
+    public string FolderRows()
+    {
+        using var conn = Factory.CreateConnection();
+        var folders = Dapper.SqlMapper.Query<string>(conn,
+            "SELECT id || ' ' || path || ' ' || name || ' ' || ifnull(parent_path, '') || ' ' || status || ' ' || lamport_ts || ' ' || ifnull(source_node_id, '') FROM tbl_folder ORDER BY id");
+        var articles = Dapper.SqlMapper.Query<string>(conn,
+            "SELECT id || ' ' || ifnull(folder_id, '-') || ' ' || ifnull(trash_folder_id, '-') || ' ' || tree_path FROM tbl_article ORDER BY id");
+        return string.Join("\n", folders.Concat(articles));
+    }
+
+    /// <summary>Computing everything again from what was recorded: the rows before and after.</summary>
+    public async Task<(string Before, string After)> RebuildFoldersAsync()
+    {
+        var before = FolderRows();
+        await FolderRepo.RebuildFoldersAsync();
+        return (before, FolderRows());
+    }
+
     public async Task<EventApplyResult> ApplyFromAsync(SyncTestFixture source, SyncEvent evt)
     {
         var mine = new BlobRepository(Factory);
@@ -198,7 +220,15 @@ public abstract class SyncTestFixture : IAsyncLifetime
     public sealed class RecordingHeldEventDrain : BeeMemoryBank.Sync.Metadata.IHeldEventDrain
     {
         public int Requests;
-        public void RequestDrain() => Interlocked.Increment(ref Requests);
+
+        /// <summary>Runs where the applier asks for a drain, in the applier's own flow.</summary>
+        public Action? OnRequest;
+
+        public void RequestDrain()
+        {
+            Interlocked.Increment(ref Requests);
+            OnRequest?.Invoke();
+        }
     }
 
     private sealed class NullRestoreInitiator : BeeMemoryBank.Sync.IRestoreInitiator

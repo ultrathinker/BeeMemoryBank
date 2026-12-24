@@ -1,6 +1,5 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.FullIos.Controls;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 
 namespace BeeMemoryBank.FullIos.Pages;
@@ -39,6 +38,7 @@ public partial class CreateVaultPage : ContentPage
             ShowError(hintProblem);
             return;
         }
+        var window = AppFlow.CurrentWindow;
         // A long operation (BMB-311): the one busy helper puts up the "please wait" pop-up, so Create cannot be tapped twice; the whole error
         // is written under the button when it fails.
         string? recoveryKey = null;
@@ -55,7 +55,11 @@ public partial class CreateVaultPage : ContentPage
             Message = AppStrings.Get("CreateBusyMessage"),
             ResultLabel = ErrorLabel,
         });
-        if (ran && recoveryKey is not null) _flow.ShowRecoveryKey(recoveryKey, firstTime: true);
+        if (!ran || recoveryKey is null) return;
+        // The window went away during the creation: neither the key, which is a secret, nor the notes go to the next one. The database
+        // is encrypted now if the vault is still open, at the next sign-in otherwise; another recovery key is made in Settings.
+        if (AppFlow.IsGone(window)) await _flow.EncryptThenShowMainAsync(window);
+        else _flow.ShowRecoveryKey(recoveryKey, firstTime: true);
     }
 
     private void ShowError(string text)
@@ -63,4 +67,15 @@ public partial class CreateVaultPage : ContentPage
         ErrorLabel.Text = text;
         ErrorLabel.IsVisible = true;
     }
+
+#if DEBUG || BMB_E2E
+    /// <summary>The end-to-end check creates a vault through the page: the fields filled, the button's own handler run.</summary>
+    internal void TapForE2E(string name, string password, string hint)
+    {
+        NameEntry.Text = name;
+        PasswordEntry.Text = RepeatEntry.Text = password;
+        HintEntry.Text = hint;
+        OnCreate(null, EventArgs.Empty);
+    }
+#endif
 }

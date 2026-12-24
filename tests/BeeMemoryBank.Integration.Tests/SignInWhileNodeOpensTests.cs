@@ -77,7 +77,7 @@ public sealed class SignInWhileNodeOpensTests(SealedNodeTemplate template) : ICl
         second.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
         var body = await second.Content.ReadFromJsonAsync<JsonElement>();
         body.GetProperty("code").GetString().Should().Be("vault_busy");
-        body.GetProperty("error").GetString().Should().Contain("still opening").And.Contain("Sign in again in a minute");
+        body.GetProperty("error").GetString().Should().Contain("Another sign-in is opening the database").And.Contain("Sign in again in a minute");
 
         update.Finish();
         (await first.WaitAsync(Soon)).StatusCode.Should().Be(HttpStatusCode.OK);
@@ -112,6 +112,47 @@ public sealed class SignInWhileNodeOpensTests(SealedNodeTemplate template) : ICl
         while (node.Gate.State != VaultState.Open) await Task.Delay(100, patience.Token);
         patienceOfThePage = Soon;   // half a second is the test's way to run out of patience; a sign-in on an open node takes longer
         (await SignInAsync(visitor)).StatusCode.Should().Be(HttpStatusCode.Redirect, "the update finished though nobody waited");
+    }
+
+    /// <summary>A step of the open that fails, as a migration that ran out of disk does, until the test lets it pass.</summary>
+    private sealed class FailingStep : IVaultOpenStep
+    {
+        public const string Inside = "C:/secret-folder/bank.db of user lee";
+
+        public bool Passes { get; set; }
+
+        public int Order => 9000;
+
+        public Task RunAsync(bool firstOpenInProcess, CancellationToken ct) =>
+            Passes ? Task.CompletedTask : throw new BeeMemoryBank.Core.Exceptions.InsufficientDiskSpaceException("No room in " + Inside);
+    }
+
+    [Fact]
+    public async Task A_node_whose_open_failed_says_so_in_its_status_and_on_the_sign_in_page_until_it_opens()
+    {
+        var step = new FailingStep();
+        using var node = await SealedApiNode.StartAsync(template, services => services.AddSingleton<IVaultOpenStep>(step));
+        using var client = node.Client();
+        async Task<JsonElement> StatusAsync() => await SealedApiNode.GetJsonAsync(client, "/api/vault/status");
+
+        (await StatusAsync()).TryGetProperty("last_open_error", out var none).Should().BeTrue();
+        none.ValueKind.Should().Be(JsonValueKind.Null);
+
+        (await node.LoginAsync(client, SealedNodeTemplate.Password)).IsSuccessStatusCode.Should().BeFalse();
+
+        var status = await StatusAsync();
+        status.GetProperty("state").GetString().Should().Be("Closed");
+        var told = status.GetProperty("last_open_error").GetString();
+        told.Should().Contain("not enough free disk space").And.NotContain("secret-folder").And.NotContain("lee").And.NotContain(node.Dir);
+        using var web = new BmbWebHostFactory();
+        web.RouteOutboundHttpThrough(node.Factory.Server.CreateHandler());
+        using var visitor = web.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        (await (await visitor.GetAsync("/Login")).Content.ReadAsStringAsync()).Should().Contain("not enough free disk space").And.NotContain("secret-folder");
+        (await (await SignInAsync(visitor)).Content.ReadAsStringAsync()).Should().Contain("last-open-error").And.Contain("not enough free disk space").And.NotContain("secret-folder");
+
+        step.Passes = true;
+        (await node.LoginAsync(client, SealedNodeTemplate.Password)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await StatusAsync()).GetProperty("last_open_error").ValueKind.Should().Be(JsonValueKind.Null);
     }
 
     /// <summary>

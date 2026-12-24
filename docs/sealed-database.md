@@ -369,12 +369,16 @@ it is the last one: it moves and removes the write-ahead log, and what either of
 .NET also takes an advisory lock on every file it opens, which macOS treats like SQLite's own, so a busy database
 refused to be opened and looked encrypted.
 
-So every look at a database file goes through `DatabaseFileReader` (one source, compiled into `AppPaths` and `Storage`):
+So every look at a database file goes through `DatabaseFileReader` (one source, compiled into `AppPaths` and `Storage`),
+except the places listed in `DatabaseFileOpensGuardTests`:
 
 - On Linux and macOS a live file (`beememorybank.db`, `chat.db`, `beememorybank.boot.db`, their `-shm` files, and any
-  file with a second name) is opened with the C library's `open`, without a lock, and the descriptor is kept for as long as
-  the file has a name. Windows locks belong to a handle, so there the file is opened the ordinary way. A database in a
-  copy taken before an update (`pre-update/<copy>/`) has such a name and is not live: it is opened the ordinary way too.
+  non-empty file with a second name) is opened with the C library's `open`, without a lock, and the descriptor is kept for
+  as long as the file has a name. At most 64 non-live files with a second name are kept at once; past that limit opening
+  another one fails with an `IOException` rather than closing a kept descriptor or falling back to an ordinary open.
+  Windows locks belong to a handle, so there the file is opened the ordinary way. A database in a copy taken before an
+  update (`pre-update/<copy>/`) has such a name and is not live: it is opened the ordinary way too (unless it has a second
+  name or is a link).
 - A header has three answers: a plain SQLite file, not one, or **unavailable**. Unavailable is waited for a short time
   and then refused by name (`database_unavailable`); it is never read as "encrypted" or as "plain".
 - A test (`DatabaseFileOpensGuardTests`) fails on a new direct open in a source file that handles databases, unless it
@@ -391,7 +395,7 @@ nothing**. The reasons:
 | Reason | What it means | What to do |
 |---|---|---|
 | `plain_companion` | The folder is encrypted, but `chat.db` (a plain SQLite file), or a `-wal` or `-journal` of either database holds unencrypted data of this node: a set assembled from a plain backup and an encrypted one, or a half-done restore. | Move the named file out of the data folder (keep it elsewhere if you need its content), or restore the folder from one backup set. Then start again. |
-| `companion_unreadable` | One of those files exists but cannot be read (a lock, a permission). | Close the program that holds it and start again. |
+| `companion_unreadable` | One of those files exists but cannot be read (a permission or a disk error; on Windows also another program that holds it). | Close the program that holds it, or fix the permission, and start again. |
 | `database_unavailable` | A database file is there and cannot be read, after a short wait: another program holds it, or access is denied. Nothing is guessed about whether it is encrypted. | Close the program that holds it, or fix the permission, and start again. |
 | `db_without_boot` | An encrypted database without its boot store. Nothing can open it. | Restore `beememorybank.boot.db` from the **same backup** as the database, or restore the vault from a snapshot, a peer or a blind copy. |
 | `boot_beside_plain_db` | A boot store lies beside a database that is not encrypted: the two do not belong together. | Restore the folder from one backup set. |
@@ -472,7 +476,17 @@ old sync format is named as the reason. The "no other copy" question is answered
 nothing yet, and a joined one is also on the computer it came from. The encrypt button, its card and its page are gone
 from both apps; the Security page (Android) and Settings (iPhone) keep their other functions.
 
-**A plain copy left by an older build is not converted.** An unlock never encrypts: such a phone is set up again (the
+**The encryption is owed until it is done.** Before a create or a join writes anything, the phone leaves a small note
+beside the database (`beememorybank.encrypt-owed`; it says only which of the two it was). Whatever cuts the encryption
+short - the app left to save the recovery key, the screen taken away, the app killed - the next sign-in does it, by
+password, Face ID or fingerprint, before any note is shown. The note goes when the database is encrypted, and with the
+data on a wipe; a setup that fails and leaves nothing behind takes its note back, and a note found beside an encrypted
+database is dropped at the next start. A join that was cut short is encrypted once the database holds the network's
+activation of the sync format (the snapshot brings it); until then the phone says nothing and keeps the note. A vault
+made on the phone that finds its network on the old sync format is told once and the note goes; any other failure is
+tried again at the next sign-in.
+
+**A plain copy left by an older build is not converted.** It carries no such note: that phone is set up again (the
 notes come back from a peer by joining again, and a join is accepted only by a node that is on protocol 4). Going back
 on an encrypted phone is to remove the vault and join again from a peer.
 

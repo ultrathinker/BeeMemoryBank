@@ -34,14 +34,6 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      # VelopackIntegrationTests shells out to the vpk packaging CLI (not the Velopack
-      # NuGet library referenced by the test project - that's the update-client API, this
-      # is the separate global tool that builds release packages). Version pinned to match
-      # the Velopack entry in Directory.Packages.props (versions moved there when the repo
-      # switched to Central Package Management).
-      - name: Install vpk (Velopack CLI)
-        run: dotnet tool install --global vpk --version 1.2.0
-
       # Cache the ~113 MB quantized ONNX model so we do not re-download it on every push.
       # The cache key includes the on-disk path so an old entry (which stored the model under
       # the pre-split Core/Embeddings/Models location) cannot satisfy a hit here and silently

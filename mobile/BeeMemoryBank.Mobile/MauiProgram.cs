@@ -21,6 +21,9 @@ public static class MauiProgram
 {
     public static MauiApp CreateMauiApp()
     {
+        // The shared screens ask the app how Android looks and behaves: set before anything can show one.
+        PhoneLook.Current = new AndroidPhoneLook();
+
         var builder = MauiApp.CreateBuilder();
         builder.UseMauiApp<App>();
 
@@ -165,6 +168,7 @@ public static class MauiProgram
             .AddSingleton<SyncNotificationService>()
             .AddSingleton<SyncStatusService>()
             .AddSingleton<PhoneSealing>()
+            .AddSingleton<PhoneEncryption>()
             .AddScoped<NodeSetupService>()
             .AddScoped<PeerChannelService>()
             .AddSingleton<IngestKeyEnroller>()
@@ -257,7 +261,7 @@ public static class MauiProgram
     private static bool IsInPasswordBox(Microsoft.Maui.IElement view)
     {
         for (var e = view as Microsoft.Maui.Controls.Element; e is not null; e = e.Parent)
-            if (e is BeeMemoryBank.Mobile.Controls.PasswordBox) return true;
+            if (e is PasswordBox) return true;
         return false;
     }
 #endif

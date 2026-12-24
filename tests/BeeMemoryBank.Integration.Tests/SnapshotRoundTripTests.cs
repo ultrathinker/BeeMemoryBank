@@ -186,6 +186,40 @@ public class SnapshotRoundTripTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ABackupOfRelease213_IsRestoredWithItsFoldersArticlesAndRules()
+    {
+        var factory = _factory.Services.GetRequiredService<DbConnectionFactory>();
+        List<string> folders, articles, rules;
+        using (var conn = factory.CreateConnection())
+        {
+            await conn.ExecuteAsync(PreHistoryBank.WithoutTheHistory + PreHistoryBank.TheLedgerToo);
+            await PreHistoryBank.FillAsync(conn);
+            folders = (await conn.QueryAsync<string>(PreHistoryBank.Folders)).ToList();
+            articles = (await conn.QueryAsync<string>(PreHistoryBank.ArticlesBefore)).ToList();
+            rules = (await conn.QueryAsync<string>(PreHistoryBank.Rules)).ToList();
+        }
+        var fileName = await CreateSnapshotThroughTheApiAsync();
+
+        var restore = await RestoreAsync(fileName);
+        restore.StatusCode.Should().Be(HttpStatusCode.OK, await restore.Content.ReadAsStringAsync());
+        (await UnlockAsync()).StatusCode.Should().Be(HttpStatusCode.OK);
+        // The next start, and the one after: nothing is taken over twice.
+        await new MigrationRunner(factory).RunMigrationsAsync();
+        await new MigrationRunner(factory).RunMigrationsAsync();
+
+        for (var computed = 0; computed < 2; computed++)
+        {
+            using (var conn = factory.CreateConnection())
+            {
+                (await conn.QueryAsync<string>(PreHistoryBank.Folders)).Should().Equal(folders);
+                (await conn.QueryAsync<string>(PreHistoryBank.ArticlesAfter)).Should().Equal(articles);
+                (await conn.QueryAsync<string>(PreHistoryBank.Rules)).Should().Equal(rules);
+            }
+            await new FolderRepository(factory, new CallerScopeHolder()).RebuildFoldersAsync();
+        }
+    }
+
+    [Fact]
     public async Task ABackupMadeByAReleaseBefore26_IsRefusedBeforeAnythingIsReplaced()
     {
         await ForgeLedgerAsync(35); // the ledger of 2.3.0 .. 2.5.2: this is what the backup's database will carry

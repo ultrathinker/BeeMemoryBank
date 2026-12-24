@@ -16,6 +16,7 @@ using BeeMemoryBank.TestSupport;
 using BeeMemoryBank.Vault.Sealed;
 using Dapper;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 
 namespace BeeMemoryBank.Integration.Tests;
 
@@ -48,6 +49,24 @@ public sealed class SnapshotSealedRestoreTests(SealedNodeTemplate template) : IC
         {
             Calls.Add("after");
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ReleaseOnWarningLogger(Action onWarning) : ILogger<SnapshotService>
+    {
+        private int _warnings;
+        public int Warnings => Volatile.Read(ref _warnings);
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel != LogLevel.Warning) return;
+            var message = formatter(state, exception);
+            lock (Messages) Messages.Add(message);
+            if (Interlocked.Increment(ref _warnings) == 1) onWarning();
         }
     }
 
@@ -359,12 +378,11 @@ public sealed class SnapshotSealedRestoreTests(SealedNodeTemplate template) : IC
     /// BMB-304: a join import of a sealed node's snapshot could not put its finished staging copy over the extracted container on Windows (the
     /// move answered "access denied"): a destination with the read-only attribute, or one that a scanner has open for a moment, is replaced all the same.
     /// </summary>
-    [Theory]
+    [WindowsOnlyTheory]
     [InlineData("read-only")]
     [InlineData("open without sharing delete for a moment")]
     public async Task The_sealed_staging_copy_replaces_an_extracted_container_that_is_read_only_or_briefly_open(string state)
     {
-        if (!OperatingSystem.IsWindows()) return;   // elsewhere a rename replaces both
         using var node = await SealedNode.CreateAsync(template);
         var info = await node.Snapshots.CreateAsync(filterSecrets: false, sign: false);
         var articles = Count(node.Factory, "SELECT COUNT(*) FROM tbl_article");
@@ -382,6 +400,41 @@ public sealed class SnapshotSealedRestoreTests(SealedNodeTemplate template) : IC
         await node.Snapshots.DecryptDbIfNeededAsync(extracted);
         if (release is not null) await release;
 
+        using (var conn = node.Factory.OpenFile(extracted))
+            conn.ExecuteScalar<long>("SELECT COUNT(*) FROM tbl_article").Should().Be(articles, "the file now under that name is the sealed copy of the snapshot's database");
+        File.Exists(extracted + ".sealing").Should().BeFalse();
+        SqliteConnection.ClearAllPools();
+    }
+
+    [WindowsOnlyFact]
+    public async Task The_sealed_staging_copy_retries_the_rename_when_the_extracted_container_is_held_open()
+    {
+        using var node = await SealedNode.CreateAsync(template);
+        var info = await node.Snapshots.CreateAsync(filterSecrets: false, sign: false);
+        var articles = Count(node.Factory, "SELECT COUNT(*) FROM tbl_article");
+        var folder = Path.Combine(SnapshotStaging.DirIn(node.Dir), "g4-retry-" + Guid.NewGuid().ToString("N"));
+        var extracted = await ExtractContainerAsync(node.Snapshots.GetSnapshotPath(info.FileName), folder);
+        FileStream? holder = new(extracted, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var logger = new ReleaseOnWarningLogger(() =>
+        {
+            holder?.Dispose();
+            holder = null;
+        });
+        var snapshots = new SnapshotService(node.Dir, node.Factory, node.NodeRepo, new NullLamportClock(),
+            logger: logger, keys: new SessionSnapshotKeyOperations(node.Session));
+
+        try
+        {
+            await snapshots.DecryptDbIfNeededAsync(extracted);
+        }
+        finally
+        {
+            holder?.Dispose();
+        }
+
+        logger.Warnings.Should().BeGreaterThanOrEqualTo(1, "the outer retry loop must log a warning before retrying the blocked rename");
+        logger.Messages.Should().Contain(m => m.Contains("Database file swap blocked", StringComparison.OrdinalIgnoreCase));
+        holder.Should().BeNull("the file handle is released when the retry loop logs its first warning");
         using (var conn = node.Factory.OpenFile(extracted))
             conn.ExecuteScalar<long>("SELECT COUNT(*) FROM tbl_article").Should().Be(articles, "the file now under that name is the sealed copy of the snapshot's database");
         File.Exists(extracted + ".sealing").Should().BeFalse();
@@ -796,10 +849,9 @@ public sealed class SnapshotSealedRestoreTests(SealedNodeTemplate template) : IC
         }
     }
 
-    [Fact]
+    [LinuxOnlyFact]
     public void ReleaseUnlinkedDatabaseHandles_closes_unlinked_files_from_both_reader_copies()
     {
-        if (!OperatingSystem.IsLinux()) return;
         var dir = Path.Combine(Path.GetTempPath(), "bmb-release-both-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try

@@ -1,6 +1,5 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Services;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 
 namespace BeeMemoryBank.FullIos.Controls;

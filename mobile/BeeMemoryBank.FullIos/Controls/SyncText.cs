@@ -1,4 +1,3 @@
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 using BeeMemoryBank.Sync.Channels;
 

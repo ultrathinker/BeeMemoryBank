@@ -1,9 +1,11 @@
 using System.Data;
 using System.Globalization;
 using System.Security.Cryptography;
+using BeeMemoryBank.Core.Exceptions;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Storage.Boot;
 using BeeMemoryBank.Storage.Sealed;
+using BeeMemoryBank.Storage.Sqlite;
 using Dapper;
 using Microsoft.Extensions.Logging;
 
@@ -62,6 +64,7 @@ public sealed class VaultGate : IVaultGate, IVaultKeySource, ISealedVaultKeys, I
     private bool _sessionClaim;
     private bool _openedOnce;
     private volatile string? _lastRefusal;
+    private volatile string? _lastOpenFailure;
     private TaskCompletionSource _usable = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public VaultGate(BootStore boot, IDatabaseKeyService keyService, Func<IReadOnlyList<SealedFile>> files, Func<IReadOnlyList<IVaultOpenStep>> steps,
@@ -172,6 +175,23 @@ public sealed class VaultGate : IVaultGate, IVaultKeySource, ISealedVaultKeys, I
     /// <summary>The code of the last refused unlock (spec 4.4, 6.7), or null. Never a name or a key.</summary>
     public string? LastRefusal => _lastRefusal;
 
+    /// <summary>
+    /// Why the last open that got past its key failed (a migration, a step, the disk), until one succeeds; null otherwise. One of a few fixed
+    /// sentences: it is read before anybody is signed in, so it names no path, no person and no word of the failure.
+    /// </summary>
+    public string? LastOpenFailure => _lastOpenFailure;
+
+    private static string SentenceOf(Exception failure) => failure switch
+    {
+        InsufficientDiskSpaceException or Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 13 } =>
+            "The node could not open its database: there is not enough free disk space.",
+        NotEnoughMemoryException => "The node could not open its database: there is not enough memory.",
+        MigrationRefusedException => "The node could not open its database: this version cannot use it. The node's log says why.",
+        IOException or UnauthorizedAccessException =>
+            "The node could not open its database: a file in its data folder could not be read or written. The node's log says which.",
+        _ => "The node could not open its database. The node's log says why.",
+    };
+
     private static bool IsUsableState(VaultState state) => state is VaultState.Plain or VaultState.Importing or VaultState.Open;
 
     public async Task<VaultOpenResult> OpenAsync(byte[] masterDek, CancellationToken ct = default) =>
@@ -277,10 +297,16 @@ public sealed class VaultGate : IVaultGate, IVaultKeySource, ISealedVaultKeys, I
 
                 await RunOpenStepsAsync(ct).ConfigureAwait(false);
                 if (_relay() is { } relay) await relay.OnOpenedAsync(ct).ConfigureAwait(false);
+                _lastOpenFailure = null;
                 return VaultOpenResult.Done;   // still Opening: no request is served until the unlock accepted this door
             }
-            catch
+            catch (Exception ex)
             {
+                if (ex is not OperationCanceledException) _lastOpenFailure = SentenceOf(ex);
+                // Whoever is signing in reads the answer, and nothing is unlocked: these two types are answered with their own text,
+                // which names whatever failed. The two refusals written for that reader keep theirs.
+                if (ex is UnauthorizedAccessException or InvalidOperationException and not (MigrationRefusedException or NotEnoughMemoryException))
+                    ex.Data[IVaultGate.AnswerInstead] = _lastOpenFailure;
                 // A failing open step, a cancelled open: nothing stays open, no key stays in memory.
                 if (dbk is not null) Zero(dbk);
                 await CloseCoreAsync("open_failed", rewrite: false, relayClosing: false, CancellationToken.None).ConfigureAwait(false);
@@ -398,6 +424,31 @@ public sealed class VaultGate : IVaultGate, IVaultKeySource, ISealedVaultKeys, I
 
     public Task CloseAsync(string reason, CancellationToken ct = default) => CloseUnderTransitionAsync(reason, ct);
 
+    public async Task GiveBackOpenAsync(string reason, CancellationToken ct = default)
+    {
+        if (!IsSealed) return;
+        await _transition.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            bool close;
+            lock (_stateLock)
+            {
+                if (_state == VaultState.Opening) _sessionClaim = false;
+                // Closing: a close that threw is finished, as any close would.
+                close = _state == VaultState.Closing || (_state == VaultState.Opening && _tempLeases == 0);
+            }
+            if (close) await CloseCoreAsync(reason, RewritesAt(reason), relayClosing: true, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _transition.Release();
+        }
+    }
+
+    // A refused door must not rewrite the boot store from a database that may be the older of the pair (spec 4.4 step 5): the rewrite
+    // belongs to the end of a successful unlock and to a normal close. The relay still records the close.
+    private static bool RewritesAt(string reason) => reason is not ("refused" or ResetReason);
+
     private async Task CloseUnderTransitionAsync(string reason, CancellationToken ct)
     {
         if (!IsSealed) return;
@@ -406,9 +457,7 @@ public sealed class VaultGate : IVaultGate, IVaultKeySource, ISealedVaultKeys, I
         {
             VaultState state;
             lock (_stateLock) state = _state;
-            // A refused door must not rewrite the boot store from a database that may be the older of the pair (spec 4.4 step 5): the rewrite
-            // belongs to the end of a successful unlock and to a normal close. The relay still records the close.
-            if (state != VaultState.Closed) await CloseCoreAsync(reason, rewrite: reason is not ("refused" or ResetReason), relayClosing: true, ct).ConfigureAwait(false);
+            if (state != VaultState.Closed) await CloseCoreAsync(reason, RewritesAt(reason), relayClosing: true, ct).ConfigureAwait(false);
             if (reason == ShutdownReason) await CheckpointBootStoreAsync().ConfigureAwait(false);
         }
         finally

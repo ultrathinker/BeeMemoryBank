@@ -1,4 +1,3 @@
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Services;
 using BeeMemoryBank.Sync.Channels;
 

@@ -29,4 +29,13 @@ public readonly record struct RowVersion(long LamportTs, Guid SourceNodeId)
     /// </summary>
     public static RowVersion Of(long lamportTs, Guid? sourceNodeId) =>
         new(lamportTs, sourceNodeId ?? Guid.Empty);
+
+    /// <summary>
+    /// Strictly newer: the higher Lamport timestamp, and on a tie the higher node id, compared as the "D" string (the textual
+    /// form every log and row shows, which .NET's own Guid order does not match).
+    /// </summary>
+    public bool IsNewerThan(RowVersion other) =>
+        LamportTs != other.LamportTs
+            ? LamportTs > other.LamportTs
+            : string.Compare(SourceNodeId.ToString("D"), other.SourceNodeId.ToString("D"), StringComparison.Ordinal) > 0;
 }

@@ -181,7 +181,8 @@ public sealed record AdoptedBaseline(BaselineFiles Files, long LocalCut, DateTim
 
 public enum AdoptOutcome { Adopted, AlreadyCurrent, Refused }
 
-public sealed record AdoptResult(AdoptOutcome Outcome, string? Reason, int TrimmedEvents, int CollectedBlobs);
+/// <param name="HoldsNewer">Refused because this node's current baseline is ahead of the offered one: nothing is wrong with either.</param>
+public sealed record AdoptResult(AdoptOutcome Outcome, string? Reason, int TrimmedEvents, int CollectedBlobs, bool HoldsNewer = false);
 
 /// <summary>A blind host's baseline store (spec 9). Never opens a baseline.</summary>
 public interface IBaselineStore

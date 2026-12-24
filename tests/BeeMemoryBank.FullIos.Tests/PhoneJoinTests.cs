@@ -6,7 +6,6 @@ using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.FullIos.Services;
-using BeeMemoryBank.Mobile.Services;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Sync.Blind;
 using BeeMemoryBank.TestSupport;
@@ -33,6 +32,8 @@ public class PhoneJoinTests
             using var scope = first.CreateScope();
             await scope.ServiceProvider.GetRequiredService<NodeSetupService>().JoinAsync("Phone", server.Url, TestVault.Password);
             first.GetRequiredService<LamportClock>().Current.Should().BeGreaterThanOrEqualTo(4_242, "in the process that joined, the clock was moved");
+            File.ReadAllText(Path.Combine(paths.DataDirectory, BeeMemoryBank.Vault.Sealed.PhoneVaultLifecycle.EncryptionOwedFile))
+                .Should().Be("join", "a joined database is owed its encryption, and a joined phone never switches the sync format on for others");
         }
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
 
@@ -103,6 +104,7 @@ public class PhoneJoinTests
             .And.Contain("revoke it").And.NotContain(TestVault.Password);
         (await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync()).Should().BeNull("a retry starts clean");
         (await scope.ServiceProvider.GetRequiredService<IWhitelistRepository>().GetAllActiveAsync()).Should().BeEmpty();
+        OwesEncryption(test.Paths).Should().BeFalse("a join that left no node owes nothing");
     }
 
     [Fact]
@@ -208,6 +210,7 @@ public class PhoneJoinTests
         server.Paths.Count(p => p == "/api/join/abort").Should().Be(1);
         using var scope = test.Services.CreateScope();
         (await scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>().GetAsync()).Should().BeNull("a retry starts clean");
+        OwesEncryption(test.Paths).Should().BeFalse("a join that left no node owes nothing");
     }
 
     [Fact]
@@ -221,6 +224,7 @@ public class PhoneJoinTests
 
         await act.Should().ThrowAsync<InvalidOperationException>();
         server.Paths.Should().Equal("/api/join");
+        OwesEncryption(test.Paths).Should().BeFalse("nothing was joined");
     }
 
     [Fact]
@@ -265,6 +269,7 @@ public class PhoneJoinTests
             await Task.Delay(50);
         }
         archive.Should().NotBeEmpty("the archive being downloaded is a file in the data folder's staging folder, not in the OS temp folder");
+        OwesEncryption(paths).Should().BeTrue("the node can already be opened: a join killed from here on is encrypted at a sign-in");
         if (!OperatingSystem.IsWindows())
             File.GetUnixFileMode(archive).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite, "nobody else on the machine may read the vault being downloaded");
 
@@ -288,6 +293,9 @@ public class PhoneJoinTests
         File.Exists(archive).Should().BeFalse();
         Directory.Exists(extracted).Should().BeFalse();
     }
+
+    private static bool OwesEncryption(FullNodePaths paths) =>
+        File.Exists(Path.Combine(paths.DataDirectory, BeeMemoryBank.Vault.Sealed.PhoneVaultLifecycle.EncryptionOwedFile));
 
     private static (int Status, IReadOnlyDictionary<string, string> Headers, byte[] Body) Json(string body) =>
         (200, new Dictionary<string, string>(), Encoding.UTF8.GetBytes(body));
