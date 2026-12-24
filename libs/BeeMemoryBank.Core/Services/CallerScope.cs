@@ -11,6 +11,8 @@ public sealed class SystemCallerScope : ICallerScope
 
     public bool IsSuperadmin => true;
 
+    public bool SeesWholeBank => true;
+
     public bool IsAccessDenied(string? treePath) => false;
 
     public bool IsWriteDenied(string? treePath) => false;
@@ -44,6 +46,8 @@ public sealed class DenyAllScope : ICallerScope
     public static readonly DenyAllScope Instance = new();
 
     public bool IsSuperadmin => false;
+
+    public bool SeesWholeBank => false;
 
     public bool IsAccessDenied(string? treePath) => true;
 
@@ -105,6 +109,8 @@ public sealed class HttpCallerScope : ICallerScope
             : new HashSet<string>(StringComparer.Ordinal);
         _readScopeFingerprint = ComputeReadScopeFingerprint(isSuperadmin, denyPaths, allowPaths);
     }
+
+    public bool SeesWholeBank => IsSuperadmin || (_denyPaths.Count == 0 && _allowPaths.Count == 0);
 
     public bool IsAccessDenied(string? treePath)
         => IsSuperadmin ? false : FolderAccessService.IsAccessDenied(_denyPaths, _allowPaths, treePath);

@@ -2611,12 +2611,6 @@
 "BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.TwoNodeSyncTests": {
 "secs": 62.59
 },
-"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.UpdateServiceSealedBackupTests": {
-"secs": 0.77
-},
-"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.UpdateServiceTests": {
-"secs": 1.5
-},
 "BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.UploadScriptTests": {
 "secs": 1.41
 },
@@ -2631,12 +2625,6 @@
 },
 "BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VaultEncryptionPageTests": {
 "secs": 6.95
-},
-"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VelopackArtifactSourceTests": {
-"secs": 0.02
-},
-"BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VelopackIntegrationTests": {
-"secs": 0.06
 },
 "BeeMemoryBank.Integration.Tests|BeeMemoryBank.Integration.Tests.VersionOrderingTests": {
 "secs": 0.05
@@ -3516,12 +3504,6 @@
 },
 "BeeMemoryBank.Sync.Tests|BeeMemoryBank.TestSupport.MetadataCanariesRescanTests": {
 "secs": 3.74
-},
-"BeeMemoryBank.Updater.Tests|BeeMemoryBank.TestSupport.PortBindingTests": {
-"secs": 0.03
-},
-"BeeMemoryBank.Updater.Tests|BeeMemoryBank.Updater.Tests.UpdaterTests": {
-"secs": 0.65
 }
 }
 }

@@ -18,7 +18,7 @@ public sealed record OffboardingView(
     Guid ProcessId, Guid PersonId, string Person, string Target, string? TargetRole, int Step, int StepCount, bool Open, bool DrivenHere,
     bool CanTakeOver, string? Outcome, DateTime StartedAt, DateTime? ClosedAt, string StartedBy, bool NeedsPassword,
     IReadOnlyList<OffboardingStepView> Steps, IReadOnlyList<OffboardingReviewItem> Review, IReadOnlyList<string> Bridges, IReadOnlyList<string> Reminders,
-    IReadOnlyList<OffboardingServerView> Servers)
+    IReadOnlyList<OffboardingServerView> Servers, string? Blocked = null)
 {
     /// <summary>"being removed, step k of n" (plan E5).</summary>
     public string Status => Open ? $"being removed, step {Math.Min(Step, OffboardingSteps.Count - 1) + 1} of {StepCount}" : $"{Outcome ?? "closed"}";
@@ -172,7 +172,8 @@ public sealed partial class OffboardingService
 
         return new OffboardingView(record.ProcessId, record.PersonId, person, record.Target, record.TargetRole, record.IsOpen ? current : OffboardingSteps.Closed,
             OffboardingSteps.Count, record.IsOpen, drivenHere, canTakeOver, record.Outcome, record.StartedAt, record.ClosedAt, record.StartedBy, needsPassword,
-            steps, record.Review ?? [], p.Bridges, record.IsOpen ? [] : Reminders, servers);
+            steps, record.Review ?? [], p.Bridges, record.IsOpen ? [] : Reminders, servers,
+            drivenHere && record.IsOpen ? await WaitingForRightsAsync() : null);
     }
 
     /// <summary>

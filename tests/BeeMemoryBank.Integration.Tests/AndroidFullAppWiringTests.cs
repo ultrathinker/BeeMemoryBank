@@ -137,6 +137,12 @@ public class AndroidFullAppWiringTests
     private static string App(params string[] path) =>
         File.ReadAllText(Path.Combine([Root, "mobile", "BeeMemoryBank.Mobile", .. path]));
 
+    /// <summary>A file of the library the two ordinary phone apps share.</summary>
+    private static string Shared(params string[] path) =>
+        File.ReadAllText(Path.Combine([Root, "mobile", "BeeMemoryBank.Phone.Shared", .. path]));
+
+    private const string SharedReference = @"..\BeeMemoryBank.Phone.Shared\BeeMemoryBank.Phone.Shared.csproj";
+
     [Fact]
     public void The_app_composes_the_shared_sync_stack_and_keeps_no_client_of_its_own()
     {
@@ -289,11 +295,11 @@ public class AndroidFullAppWiringTests
         var unlock = App("Pages", "UnlockPage.xaml.cs");
         var program = App("MauiProgram.cs");
         var shell = App("AppShell.xaml.cs");
-        var sealing = App("Services", "PhoneSealing.cs");
+        var sealing = Shared("Services", "PhoneSealing.cs");
 
-        // every database is encrypted with no button - right after a create and right
-        // after a join, never at unlock. The encrypt button, its card and the page it opened are gone;
-        // the composition still wires the phone vault lifecycle the sealing runs on.
+        // every database is encrypted with no button - right after a create or a join, and at a later sign-in when that was cut short.
+        // The encrypt button, its card and the page it opened are gone; the composition still wires the phone vault lifecycle the
+        // sealing runs on.
         Assert.DoesNotContain("EncryptDatabaseButton", securityXaml);
         Assert.DoesNotContain("OnEncryptDatabaseClicked", securityCode);
         Assert.DoesNotContain("EncryptionCard", securityXaml);
@@ -304,12 +310,32 @@ public class AndroidFullAppWiringTests
         Assert.Contains("AddPhoneVault(dataDir, phoneStart, PhoneVaultLifecycle.PhoneEncryptionAvailable)", program);
         Assert.True(BeeMemoryBank.Vault.Sealed.PhoneVaultLifecycle.PhoneEncryptionAvailable, "the build offers the phone's own encryption");
         Assert.Contains("class PhoneSealing", sealing);
-        Assert.Contains("Task SealAsync(bool startsNetwork", sealing);
-        Assert.Contains("await EncryptIfNeededAsync()", setup);
-        Assert.Contains("sealing.SealAsync(await StartsNetworkAsync())", setup);
-        // An unlock never encrypts: a phone holding an old plain copy is set up again.
-        Assert.DoesNotContain("PhoneSealing", unlock);
-        Assert.DoesNotContain("SealAsync", unlock);
+        Assert.Contains("Task<bool> SealOwedAsync(", sealing);
+        var encryption = App("Services", "PhoneEncryption.cs");
+        Assert.Contains("sealing.SealOwedAsync()", encryption);
+        Assert.Contains("AddSingleton<PhoneEncryption>()", program);
+        // Before the system prompts of the setup: they take the app out of the foreground, where the encryption refuses to run.
+        var afterSetup = setup.IndexOf("await _encryption.RunIfOwedAsync()", StringComparison.Ordinal);
+        Assert.True(afterSetup >= 0 && afterSetup < setup.IndexOf("RequestBatteryOptimizationException();", StringComparison.Ordinal));
+        // Both ways in of the unlock page pay an owed encryption before anything of the vault is shown.
+        var ways = unlock.Split("await _router.RouteAsync();");
+        Assert.Equal(3, ways.Length);
+        Assert.All(ways.Take(2), before => Assert.Contains("await _encryption.RunIfOwedAsync()", before));
+        // A vault that locked meanwhile is routed to the unlock page, not to the notes.
+        var router = App("Services", "PostUnlockRouter.cs");
+        Assert.Contains("IsUnlocked", router[router.IndexOf("public async Task RouteAsync()", StringComparison.Ordinal)..router.IndexOf("TryEnrollAsync", StringComparison.Ordinal)]);
+    }
+
+    [Fact]
+    public void A_new_recovery_key_is_not_shown_when_the_vault_locked_while_it_was_made()
+    {
+        var page = App("Pages", "RecoveryKeyPage.xaml.cs");
+        var from = page.IndexOf("void OnCreateKeyClicked(", StringComparison.Ordinal);
+        var create = page[from..page.IndexOf("string FormatKey(", from, StringComparison.Ordinal)];
+
+        var asks = create.IndexOf("IsUnlocked", StringComparison.Ordinal);
+        Assert.True(asks >= 0 && asks < create.IndexOf("KeyLabel.Text = FormatKey(key)", StringComparison.Ordinal),
+            "a key that resets the administrator's password is not put on the screen of a locked vault");
     }
 
     [Fact]
@@ -345,7 +371,8 @@ public class AndroidFullAppWiringTests
     public void Unreachable_peers_stay_yellow_on_the_badge_and_the_status_page()
     {
         var status = App("Services", "SyncStatusService.cs");
-        var badge = App("Controls", "SyncIndicatorView.xaml.cs");
+        var badge = App("AndroidPhoneLook.cs");
+        var drawing = Shared("Controls", "SyncIndicatorView.xaml.cs");
         var page = App("Pages", "StatusPage.xaml.cs");
         var xaml = App("Pages", "StatusPage.xaml");
 
@@ -354,8 +381,9 @@ public class AndroidFullAppWiringTests
         Assert.Contains("public static string Classify(Exception ex, bool pinned)", status);
         Assert.Contains("ProblemUnreachable", status);
         Assert.Contains("LastUnreachable", badge);
-        Assert.Contains("SyncBadgeUnreachable", badge);
-        Assert.Contains("case \"unreachable\":", badge);
+        Assert.Contains("return \"unreachable\";", badge);
+        Assert.Contains("SyncBadgeUnreachable", drawing);
+        Assert.Contains("case \"unreachable\":", drawing);
         Assert.Contains("UnreachableBanner", xaml);
         Assert.Contains("SyncText.Unreachable", page);
         Assert.Contains("SyncStateUnreachable", page);
@@ -395,7 +423,7 @@ public class AndroidFullAppWiringTests
 
     /// <summary>
     /// 2.12: a recovery key is personal. The phone issues it for the person whose master password was just confirmed (PhoneOwner, run on a real vault by the
-    /// iPhone's PhoneOwnerTests: the Android app links the same file), never with no owner; and no slot of a kind the vault refuses is asked for (the
+    /// iPhone's PhoneOwnerTests: both phones take it from the shared library), never with no owner; and no slot of a kind the vault refuses is asked for (the
     /// "dev" password was always refused; a recovery key goes only through its own issue).
     /// </summary>
     [Fact]
@@ -405,7 +433,7 @@ public class AndroidFullAppWiringTests
         var security = App("Pages", "SecurityPage.xaml.cs");
         var project = App("BeeMemoryBank.Mobile.csproj");
 
-        Assert.Contains(@"..\BeeMemoryBank.FullIos\Services\PhoneOwner.cs", project);
+        Assert.Contains(SharedReference, project);
         Assert.Contains("_owner = await Task.Run(() => PhoneOwner.ForPasswordAsync(scope.ServiceProvider, password));", page);
         Assert.Contains("PhoneOwner.IssueRecoveryKeyAsync(sp.GetRequiredService<KeyManagementService>(), _owner, name)", page);
         foreach (var source in Directory.GetFiles(Path.Combine(Root, "mobile", "BeeMemoryBank.Mobile"), "*.cs", SearchOption.AllDirectories)
@@ -420,7 +448,7 @@ public class AndroidFullAppWiringTests
 
     /// <summary>
     /// the Debug slot card offers to delete a "user" slot only when it is the dev password's slot the card added itself
-    /// (DevSlot, linked from the iPhone app and run in FullIos.Tests' DevSlotTests); a "user" slot no account points at may still be a person's door.
+    /// (DevSlot, of the shared library and run in FullIos.Tests' DevSlotTests); a "user" slot no account points at may still be a person's door.
     /// </summary>
     [Fact]
     public void The_debug_slot_card_offers_no_user_slot_but_its_own_dev_password()
@@ -428,7 +456,7 @@ public class AndroidFullAppWiringTests
         var security = App("Pages", "SecurityPage.xaml.cs");
         var project = App("BeeMemoryBank.Mobile.csproj");
 
-        Assert.Contains(@"..\BeeMemoryBank.FullIos\Services\DevSlot.cs", project);
+        Assert.Contains(SharedReference, project);
         Assert.Contains("CanDelete = DevSlot.CanDelete(s, loginSlots, devSlotId, slots.Count),", security);
         Assert.Contains("Preferences.Default.Set(DevSlot.PreferenceKey, added)", security);
         Assert.DoesNotContain("CanDelete = !loginSlots.Contains(s.SlotId)", security);

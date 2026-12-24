@@ -74,6 +74,89 @@ public sealed class NetworkRestoreLocalStateTests(SealedNodeTemplate template) :
         (await positions.GetAsync(behind))!.LastSequenceNum.Should().Be(320, "a position is the peer's number, never a number of this node's log");
     }
 
+    // ------------------------------------------------------------ a snapshot of an earlier release
+
+    /// <summary>
+    /// A release without the history of names and the writers' tags takes a snapshot without their tables. What the node
+    /// has recorded in them describes the content the restore replaces, and refers to articles that may be gone.
+    /// </summary>
+    [Fact]
+    public async Task A_snapshot_without_a_table_leaves_that_table_empty()
+    {
+        using var node = await SealedNode.CreateAsync(template);
+        var service = Restorer(node);
+        string[] tables = ["tbl_article_tag_origin", "tbl_name_operation"];
+        var schema = tables.SelectMany(table =>
+        {
+            using var c = node.Factory.CreateConnection();
+            return c.Query<string>("SELECT sql FROM sqlite_master WHERE tbl_name = @table AND sql IS NOT NULL ORDER BY type DESC", new { table }).ToList();
+        }).ToList();
+        foreach (var table in tables)
+            Execute(node, $"DROP TABLE {table}");
+        var snapshot = await service.CreateAsync(filterSecrets: false, sign: false);
+        foreach (var statement in schema)
+            Execute(node, statement);
+        var article = Guid.NewGuid();
+        Execute(node,
+            "INSERT INTO tbl_article (id, title, tree_path, status, created_at, updated_at) VALUES (@article, 't', '/', 'A', @now, @now)",
+            new { article, now = DateTime.UtcNow });
+        Execute(node, "INSERT INTO tbl_article_tag_origin (article_id, name, lamport_ts) VALUES (@article, 'todo', 7)", new { article });
+        Execute(node, "INSERT INTO tbl_name_operation (kind, subject, target, lamport_ts) VALUES ('tag_rename', 'todo', 'tasks', 8)");
+
+        await service.ApplyNetworkRestoreAsync(service.GetSnapshotPath(snapshot.FileName), Payload(), await RestoreEventAsync(node));
+
+        Scalar<long>(node, "SELECT COUNT(*) FROM tbl_article WHERE id = @article", new { article }).Should().Be(0);
+        Scalar<long>(node, "SELECT COUNT(*) FROM tbl_article_tag_origin").Should().Be(0);
+        Scalar<long>(node, "SELECT COUNT(*) FROM tbl_name_operation").Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_snapshot_of_release_2_13_is_restored_with_its_folders_articles_and_rules()
+    {
+        using var node = await SealedNode.CreateAsync(template);
+        var service = Restorer(node);
+        List<string> folders, articles, rules;
+        using (var conn = node.Factory.CreateConnection())
+        {
+            await conn.ExecuteAsync(PreHistoryBank.WithoutTheHistory + PreHistoryBank.TheLedgerToo);
+            await PreHistoryBank.FillAsync(conn);
+            folders = (await conn.QueryAsync<string>(PreHistoryBank.Folders)).ToList();
+            articles = (await conn.QueryAsync<string>(PreHistoryBank.ArticlesBefore)).ToList();
+            rules = (await conn.QueryAsync<string>(PreHistoryBank.Rules)).ToList();
+        }
+        var snapshot = await service.CreateAsync(filterSecrets: false, sign: false);
+        // The node that restores has been updated.
+        await new MigrationRunner(node.Factory).RunMigrationsAsync();
+
+        await service.ApplyNetworkRestoreAsync(service.GetSnapshotPath(snapshot.FileName), Payload(), await RestoreEventAsync(node));
+
+        for (var computed = 0; computed < 2; computed++)
+        {
+            using (var conn = node.Factory.CreateConnection())
+            {
+                (await conn.QueryAsync<string>(PreHistoryBank.Folders)).Should().Equal(folders);
+                (await conn.QueryAsync<string>(PreHistoryBank.ArticlesAfter)).Should().Equal(articles);
+                (await conn.QueryAsync<string>(PreHistoryBank.Rules)).Should().Equal(rules);
+            }
+            await new FolderRepository(node.Factory, new CallerScopeHolder()).RebuildFoldersAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_stand_in_above_a_mirror_is_not_restored_as_a_folder(bool mirrorGone)
+    {
+        using var node = await SealedNode.CreateAsync(template);
+        var service = Restorer(node);
+        var team = await RenamedFolderOverAMirror.MakeAsync(node.Factory, mirrorGone);
+        var snapshot = await service.CreateAsync(filterSecrets: false, sign: false);
+
+        await service.ApplyNetworkRestoreAsync(service.GetSnapshotPath(snapshot.FileName), Payload(), await RestoreEventAsync(node));
+
+        RenamedFolderOverAMirror.IsAsItWas(node.Factory, team, mirrorGone);
+    }
+
     // ------------------------------------------------------------ waiting attachments
 
     [Fact]
@@ -338,5 +421,26 @@ public sealed class NetworkRestoreLocalStateTests(SealedNodeTemplate template) :
 
         outcome.Warnings.Should().NotBeEmpty("the administrator hears that the attachments are not in place");
         Scalar<long>(node, "SELECT COUNT(*) FROM tbl_folder WHERE path = '/Only-local'").Should().Be(0, "the database was restored");
+    }
+
+    // ------------------------------------------------------------ the clock
+
+    [Fact]
+    public async Task What_is_written_after_a_restore_is_above_every_version_the_restore_brought()
+    {
+        using var node = await SealedNode.CreateAsync(template);
+        Folder(node, Guid.NewGuid(), "/Far");
+        Execute(node, "UPDATE tbl_folder SET lamport_ts = 5000 WHERE path = '/Far'");
+        var clock = new LamportClock();
+        var service = new SnapshotService(node.Dir, node.Factory, node.NodeRepo, clock,
+            replayShieldRepo: new RestoreReplayShieldRepository(node.Factory), whitelistRepo: new WhitelistRepository(node.Factory),
+            keys: new SessionSnapshotKeyOperations(node.Session));
+        var snapshot = await service.CreateAsync(filterSecrets: false, sign: false);
+
+        await service.ApplyNetworkRestoreAsync(service.GetSnapshotPath(snapshot.FileName), Payload(), await RestoreEventAsync(node));
+
+        clock.Current.Should().BeGreaterThanOrEqualTo(5000);
+        using var c = node.Factory.CreateConnection();
+        LamportFloor.Read(c).Should().BeGreaterThanOrEqualTo(5000, "the event log need not carry it after a restart");
     }
 }

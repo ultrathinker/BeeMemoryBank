@@ -5,6 +5,7 @@ using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync.Blind;
 using Microsoft.Extensions.Logging;
 
@@ -377,11 +378,15 @@ public class SyncClient(
             }
             logger.LogDebug("Received {Count} events from {NodeId}", remoteEvents.Count, remoteIdentity.NodeId);
 
+            // What the page writes is put on disk once, before the cursor moves over it and the peer is told (batch.Persist).
+            using var batch = eventApplier.BeginReceiveBatch();
+
             // Protocol 2: events name their ciphertext by hash. Fetch every blob this page needs
             // that we do not already hold BEFORE applying anything, so EventApplier never touches
             // the network — a blob still missing after this step fails its event with
             // BlobMissingException and goes through the ordinary retry/quarantine path below.
-            await BlobTransport.FetchForAsync(http, remoteApiBase, token, remoteEvents, blobRepo, logger, ct);
+            using (ReceiveBatch.Defer())
+                await BlobTransport.FetchForAsync(http, remoteApiBase, token, remoteEvents, blobRepo, logger, ct);
 
             long lastApplied = afterSeq;
             int droppedCount = 0;
@@ -474,12 +479,14 @@ public class SyncClient(
             // and in a quiet network nothing ever moves the sequence number, so a row only written
             // when events arrive ages out and no anchor is published again. The sequence number still
             // only moves when something was applied (or skipped): an empty pull says nothing new.
+            batch.Persist();
             await syncPositionRepo.UpsertAsync(new SyncPosition
             {
                 RemoteNodeId = remoteIdentity.NodeId,
                 LastSequenceNum = lastApplied,
                 UpdatedAt = DateTime.UtcNow
             });
+            batch.Dispose(); // what follows is not part of the page
             if (remoteEvents.Count > 0)
                 logger.LogInformation("Pull: applied {Applied}, held {Held}, dropped {Dropped}, own {Own}. Position: {Seq}",
                     appliedCount, heldCount, droppedCount, ownCount, lastApplied);

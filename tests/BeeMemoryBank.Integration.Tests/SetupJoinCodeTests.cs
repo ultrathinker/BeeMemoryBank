@@ -1,7 +1,7 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using BeeMemoryBank.Core.Models;
+using BeeMemoryBank.TestSupport;
 using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace BeeMemoryBank.Integration.Tests;
@@ -75,7 +75,7 @@ public sealed class SetupJoinCodeTests : IAsyncLifetime
     [Fact]
     public async Task AValidCode_IsHandedToTheApi_AndTheClosedDoorIsSaidInWords()
     {
-        var code = new JoinCode($"https://127.0.0.1:{FreePort()}", Token, Pin).ToString();
+        var code = new JoinCode(DeadPort.HttpsUrl, Token, Pin).ToString();
 
         var html = await PostJoinAsync(joinCode: code);
 
@@ -87,7 +87,7 @@ public sealed class SetupJoinCodeTests : IAsyncLifetime
     [Fact]
     public async Task TheCodesAddress_WinsOverWhatWasTyped()
     {
-        var code = new JoinCode($"https://127.0.0.1:{FreePort()}", Token, Pin).ToString();
+        var code = new JoinCode(DeadPort.HttpsUrl, Token, Pin).ToString();
 
         var html = await PostJoinAsync(joinCode: code, remoteUrl: "https://elsewhere.invalid");
 
@@ -133,15 +133,6 @@ public sealed class SetupJoinCodeTests : IAsyncLifetime
         using var answer = await browser.SendAsync(post);
         answer.StatusCode.Should().Be(HttpStatusCode.OK, "a refused join shows the form again with the reason");
         return await answer.Content.ReadAsStringAsync();
-    }
-
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
     }
 
     private static string FindRepoRoot()

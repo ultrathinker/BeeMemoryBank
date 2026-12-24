@@ -132,6 +132,7 @@ public partial class SnapshotService
                     }
                     SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
                     SnapshotTableImport.ImportJoinState(conn, tx, manifest.RootElement);
+                    await FolderRepository.TakeInImportedAsync(conn, tx, SnapshotTableImport.SnapshotHasHistory(conn, tx));
 
                     using (var fkCheckCmd = conn.CreateCommand())
                     {
@@ -231,6 +232,7 @@ public partial class SnapshotService
 
         var warnings = new List<string>();
         var committed = false;
+        long newest = 0;
         Action? takeBackTheMark = null;
 
         // Writes, sync and event writes held off and any in-flight compaction waited for, in the one order of ExclusiveVault.
@@ -321,7 +323,19 @@ public partial class SnapshotService
 
                     foreach (var table in importTables)
                     {
-                        if (!SnapshotTableImport.SnapshotHasTable(conn, tx, table)) continue;
+                        if (!SnapshotTableImport.SnapshotHasTable(conn, tx, table))
+                        {
+                            // A snapshot of a release that did not have the table restores it empty: what stands in it describes
+                            // the replaced content. What only grows or is merged stays.
+                            if (!SnapshotTables.Monotonic.Contains(table) && table != "tbl_accounts_home")
+                            {
+                                using var clearCmd = conn.CreateCommand();
+                                clearCmd.Transaction = tx;
+                                clearCmd.CommandText = $"DELETE FROM [{table}]";
+                                clearCmd.ExecuteNonQuery();
+                            }
+                            continue;
+                        }
 
                         // A table that only grows is merged, never replaced (SnapshotTables.Monotonic): an older snapshot does not undo a
                         // retired link written since.
@@ -350,6 +364,7 @@ public partial class SnapshotService
                         SnapshotTableImport.CopyTable(conn, tx, table, orIgnore: false);
                     }
                     SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+                    await FolderRepository.TakeInImportedAsync(conn, tx, SnapshotTableImport.SnapshotHasHistory(conn, tx));
                     SnapshotFolderRules.Reattach(conn, tx, folderRules);
 
                     // Node-local tables that reference an imported one are NOT in importTables:
@@ -489,6 +504,9 @@ public partial class SnapshotService
                     }
 
                     RecordApplied(conn, tx, restoreEvent.EventId);
+                    // The snapshot may be of a node that had counted further than this one: what is written next goes above it.
+                    newest = SnapshotJoin.NewestLamport(conn, tx);
+                    LamportFloor.Raise(conn, tx, newest);
                     // Before the commit: a process that dies right after it must still bring what lives beside the database in line.
                     takeBackTheMark = DatabaseReplaced.Mark(_dataPath);
                     BeforeCommit?.Invoke();
@@ -526,6 +544,7 @@ public partial class SnapshotService
             }
 
             // The restore is done from here on: whatever fails now is reported, never thrown.
+            _clock?.RaiseTo(newest);
             PlaceRestoredMedia(mediaStagingDir, mediaDir, warnings);
             // What follows may author events of its own (the tombstones close accounts), so writes and sync go on.
             vault.Resume();

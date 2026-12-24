@@ -6,7 +6,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:idk="clr-namespace:Indiko.Maui.Controls.Markdown;assembly=Indiko.Maui.Controls.Markdown"
              xmlns:controls="clr-namespace:BeeMemoryBank.Mobile.Controls"
-             xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+             xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.Mobile.Pages.ArticleDetailPage"
              Title="Article">
 
@@ -55,7 +56,7 @@
                     </Border>
                     <Label x:Name="UpdatedLabel" Style="{StaticResource ItemMeta}" Margin="0,0,8,8" VerticalOptions="Center" />
                 </FlexLayout>
-                    <controls:TagLine x:Name="ConceptTagsLayout" IsVisible="False" />
+                    <shared:TagLine x:Name="ConceptTagsLayout" IsVisible="False" />
                 </VerticalStackLayout>
 
                 <!-- Lock card for password-protected articles: enter the passphrase to decrypt locally.

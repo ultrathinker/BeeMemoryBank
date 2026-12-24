@@ -12,7 +12,7 @@ namespace BeeMemoryBank.Storage.Sqlite;
 /// 7.1-7.3): every connection is keyed with the page key of <c>purpose</c> while the key source is open, a closed key source throws
 /// <see cref="VaultSealedException"/> before any file is touched, and nothing ever falls back to an unkeyed open.
 /// </summary>
-public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, IDisposable
+public partial class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, IDisposable
 {
     private readonly string _connectionString;
     private readonly string _path;
@@ -191,7 +191,10 @@ public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, I
     private TaskCompletionSource? _drained;
     private static readonly AsyncLocal<DbConnectionFactory?> Quiescer = new();
 
-    public IDbConnection CreateConnection()
+    public IDbConnection CreateConnection() =>
+        Quiescer.Value != this && ReceiveBatch.Of(this) is { } batch ? Lend(batch) : OpenNew(batch: null);
+
+    private SqliteConnection OpenNew(ReceiveBatch? batch)
     {
         if (IsKeyed) ThrowIfClosed(); // before the file or the switch gate is touched
         var counted = EnterOpen();
@@ -212,8 +215,24 @@ public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, I
             }
         }
 
-        var connection = new SqliteConnection(connectionString);
-        if (counted)
+        var connection = batch is null ? new SqliteConnection(connectionString) : new BatchConnection(connectionString, this, batch);
+        if (connection is BatchConnection lent)
+        {
+            // Counted by the batch connection itself: it is counted again every time it is handed out.
+            lent.Counted = counted;
+            lent.KeyedGeneration = keyed ? generation : null;
+            try
+            {
+                connection.Open();
+            }
+            catch
+            {
+                if (counted) ExitOpen();
+                lent.Counted = false;
+                throw;
+            }
+        }
+        else if (counted)
         {
             var released = 0;
             void Release()
@@ -259,7 +278,9 @@ public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, I
             // received. The pool is cleared straight after, which is what this factory already does
             // before it touches a moved file and in Dispose, for the same reason. (A sealed pool
             // string is key-free, so clearing it from here is safe too.)
-            connection.Dispose();
+            // One that failed here is never kept by a batch.
+            if (connection is BatchConnection failed) failed.CloseForGood();
+            else connection.Dispose();
             SqliteConnection.ClearPool(new SqliteConnection(connectionString));
             throw;
         }
@@ -448,6 +469,8 @@ public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, I
         }
         // Set here, in a synchronous method, so it stays set in the caller's flow.
         Quiescer.Value = this;
+        // What a receive batch keeps for later holds the file open: closed now, and from here on a batch waits like anyone.
+        ReceiveBatch.ReleaseIdle(this);
         return new QuiesceHandle(this);
     }
 
@@ -482,6 +505,7 @@ public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, I
     /// </summary>
     public async Task<bool> CloseForSealAsync(TimeSpan timeout, CancellationToken ct = default)
     {
+        ReceiveBatch.ReleaseIdle(this);
         if (!IsKeyed) return true;
         // The generation ends first, whoever else holds the quiesce: from this line no connection is handed out for it and the drain below converges
         // without a barrier of our own. A close must never wait for, or give up because of, a file switch that is under way.
@@ -555,7 +579,7 @@ public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, I
         }
     }
 
-    private void ExitOpen()
+    internal void ExitOpen()
     {
         lock (_lifetimes)
         {
@@ -593,6 +617,7 @@ public class DbConnectionFactory : IDbConnectionFactory, ISealableConnections, I
         if (_disposed) return;
         _disposed = true;
 
+        ReceiveBatch.ReleaseIdle(this);
         _keepAlive?.Dispose();
         _keepAlive = null;
 

@@ -31,10 +31,8 @@ public class SourcePathsGuardTests
     // to COPY data away from it, never to write mutable user data there. They are not
     // regressions and must remain in the allowlist for the lifetime of the rescue feature.
     // EXCEPTION — feat/3-transit-guards:
-    // Two more legitimate sites, same read-only-legacy-source pattern as Stage 2 above:
-    // the VelopackApp post-update hook re-runs rescue as a belt-and-suspenders safety net,
-    // and UpdateService's pre-apply guard reads (never writes) the legacy path to refuse
-    // applying an update that would still wipe it.
+    // One more legitimate site, same read-only-legacy-source pattern as Stage 2 above:
+    // the VelopackApp post-update hook re-runs rescue as a belt-and-suspenders safety net.
     //
     // The allow-list counts matches PER FILE instead of pinning file:line: unrelated edits above
     // a call site kept shifting its line and failing this test. A NEW match in one of these
@@ -44,9 +42,8 @@ public class SourcePathsGuardTests
         // Stage 2 rescue sources: read the legacy Velopack path as a read-only source
         ["desktop/BeeMemoryBank.Desktop/Services/NodeLifecycleService.cs"] = 1,
         ["desktop/BeeMemoryBank.Node/Program.cs"] = 1,
-        // Stage 3 transit guards: same rationale
+        // Stage 3 transit guard: same rationale
         ["desktop/BeeMemoryBank.Desktop/Program.cs"] = 1,
-        ["server/BeeMemoryBank.Api/Services/UpdateService.cs"] = 1,
     };
 
     private static string FindRepoRoot()

@@ -27,7 +27,7 @@ public partial class App : Application
     {
         InitializeComponent();
         // The saved appearance (dark / light / system) before the first page is shown.
-        Services.ThemeManager.ApplySaved();
+        ThemeManager.ApplySaved();
         // A BusyAction failure with no result label is said in the app's own dialog, not the grey
         // system alert (the shared helper's hook; the other apps keep the platform alert).
         BusyAction.FailureDialog = (page, title, text) => AppDialog.AlertAsync(page, title, text);

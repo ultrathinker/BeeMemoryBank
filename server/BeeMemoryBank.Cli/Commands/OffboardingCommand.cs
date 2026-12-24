@@ -241,6 +241,8 @@ public static class OffboardingCommand
     internal static async Task PrintAsync(JsonElement view, TextWriter output)
     {
         await output.WriteLineAsync($"{view.GetProperty("person").GetString()}: {view.GetProperty("status").GetString()}  (process {view.GetProperty("processId").GetString()})");
+        if (view.TryGetProperty("blocked", out var blocked) && blocked.ValueKind == JsonValueKind.String)
+            await output.WriteLineAsync($"  ! {blocked.GetString()}");
         foreach (var step in view.GetProperty("steps").EnumerateArray())
         {
             await output.WriteLineAsync($"  [{step.GetProperty("state").GetString()}] {step.GetProperty("number").GetInt32() + 1}. {step.GetProperty("title").GetString()}" +

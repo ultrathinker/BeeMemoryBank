@@ -1,6 +1,5 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.FullIos.Controls;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 using System.Collections.ObjectModel;
 using System.ComponentModel;

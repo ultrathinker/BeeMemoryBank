@@ -36,6 +36,7 @@ internal static class ExpectedMigrations
         (55, "055_event_indexes.sql"),
         (57, "057_removal_checks.sql"),
         (58, "058_media_received.sql"),
+        (59, "059_name_operation_versions.sql"),
     ];
 
     public static int Count => All.Length;

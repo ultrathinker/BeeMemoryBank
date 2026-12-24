@@ -32,7 +32,7 @@ internal static class PlatformFieldBackground
         var drawable = new GradientDrawable();
         drawable.SetCornerRadius(16f * density);
         drawable.SetColor(platformFill);
-        drawable.SetStroke((int)(1f * density), Services.ThemeManager.Token("BorderStrong").ToPlatform());
+        drawable.SetStroke((int)(1f * density), ThemeManager.Token("BorderStrong").ToPlatform());
         editText.Background = drawable;
         editText.SetPadding(
             (int)(padLeft * density), (int)(padTop * density),

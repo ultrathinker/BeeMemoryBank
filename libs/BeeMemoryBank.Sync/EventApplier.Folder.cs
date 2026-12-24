@@ -9,163 +9,40 @@ namespace BeeMemoryBank.Sync;
 
 public partial class EventApplier
 {
+    // The folder operations of other nodes. Each is recorded and the rows are computed from all that is recorded, the same
+    // in any order of arrival (FolderRepository). FolderAccessService caches resolved PATHS, so it is cleared after each: a
+    // rule on an old path would otherwise keep being enforced against a path that no longer exists.
     private async Task ApplyFolderCreateAsync(SyncEvent evt)
     {
         var p = Deserialize<FolderCreatePayload>(evt.Payload);
-
-        var existing = await folderRepo.GetByIdAsync(p.FolderId, includeDeleted: true);
-        if (existing != null)
-        {
-            // Already exists — apply LWW: incoming wins if its timestamp is newer
-            if (!ConflictResolver.IncomingWins(
-                    RowVersion.Of(existing.LamportTs, existing.SourceNodeId),
-                    new RowVersion(evt.LamportTs, evt.NodeId)))
-                return; // local wins, skip
-
-            existing.Path = p.Path;
-            existing.Name = p.Name;
-            existing.ParentPath = p.ParentPath;
-            existing.Status = "A";
-            existing.LamportTs = evt.LamportTs;
-            existing.SourceNodeId = evt.NodeId;
-            existing.UpdatedAt = p.UpdatedAt;
-            existing.DeletedAt = null;
-            await folderRepo.UpdateAsync(existing);
-            return;
-        }
-
-        // Ensure parent path exists
-        if (p.ParentPath != null)
-            await folderRepo.EnsureExistsAsync(p.ParentPath, evt.NodeId);
-
-        await folderRepo.CreateAsync(new Folder
-        {
-            Id = p.FolderId,
-            Path = p.Path,
-            Name = p.Name,
-            ParentPath = p.ParentPath,
-            Status = "A",
-            LamportTs = evt.LamportTs,
-            SourceNodeId = evt.NodeId,
-            CreatedAt = p.CreatedAt,
-            UpdatedAt = p.UpdatedAt
-        });
+        await ApplyFolderChangeAsync(new FolderChange(FolderChangeKind.Create, p.FolderId, p.Path, VersionOf(evt)), p.UpdatedAt);
     }
-
-    /// <summary>
-    /// Finds the local folder an incoming rename or delete refers to: by the sender's id first,
-    /// then by path. Folder ids are not shared across nodes for every folder — an ancestor that
-    /// EnsureExistsAsync vivified (the parent of a synced folder_create, the folders above a new
-    /// article) gets a fresh local id and no event of its own, so two nodes hold the same folder
-    /// under different ids. Looking up by id alone made a rename or delete of such a folder a
-    /// silent no-op on the peer, and the tree diverged for good.
-    /// </summary>
-    private async Task<Folder?> ResolveFolderAsync(Guid folderId, string path)
-        => await folderRepo.GetByIdAsync(folderId, includeDeleted: true)
-           ?? await folderRepo.GetByPathAsync(path);
 
     private async Task ApplyFolderRenameAsync(SyncEvent evt)
     {
         var p = Deserialize<FolderRenamePayload>(evt.Payload);
-
-        var folder = await ResolveFolderAsync(p.FolderId, p.OldPath);
-        if (folder == null)
+        await ApplyFolderChangeAsync(new FolderChange(FolderChangeKind.Relocate, p.FolderId, p.OldPath, VersionOf(evt))
         {
-            // Folder not known locally — ensure the old path exists so rename can proceed
-            await folderRepo.EnsureExistsAsync(p.OldPath, evt.NodeId);
-            folder = await folderRepo.GetByPathAsync(p.OldPath);
-            if (folder == null) return; // cannot apply
-        }
-
-        // LWW check
-        if (!ConflictResolver.IncomingWins(
-                RowVersion.Of(folder.LamportTs, folder.SourceNodeId),
-                new RowVersion(evt.LamportTs, evt.NodeId)))
-            return; // local wins, skip
-
-        // folder.Id, not p.FolderId: when the folder was found by path above, the local row has a
-        // different id, and RenamePathAsync updates the folder row itself by id — with the sender's
-        // id it would move the subfolders and the articles' paths but leave the folder row behind.
-        await folderRepo.RenamePathAsync(p.OldPath, p.NewPath, folder.Id, evt.LamportTs, evt.NodeId, p.UpdatedAt);
-
-        // The folder-ACL cache stores resolved PATHS, not folder ids. FolderService does this for
-        // local renames; a rename arriving over sync has to as well, or a rule on the old path
-        // keeps being enforced against a path that no longer exists — permissive-stale, since the
-        // folder is now reachable under its new name by someone the rule was meant to exclude.
-        // RenamePathAsync moves the whole subtree, so descendants' rules go stale too; clearing
-        // every entry is cheaper to get right than enumerating them.
-        FolderAccessService.InvalidateAll();
+            NewPath = p.NewPath,
+            Moved = p.Kind switch { "move" => true, "rename" => false, _ => null },
+            Key = p.FolderKey,
+        }, p.UpdatedAt);
     }
 
     private async Task ApplyFolderDeleteAsync(SyncEvent evt)
     {
         var p = Deserialize<FolderDeletePayload>(evt.Payload);
-
-        var folder = await ResolveFolderAsync(p.FolderId, p.Path);
-        if (folder == null) return;
-
-        if (folder.Status == "D")
-        {
-            // Already deleted: advance the tombstone metadata only if this delete actually
-            // supersedes the recorded one. Through the comparator, not a bare `>`, so two nodes
-            // that deleted the same folder at the same Lamport tick agree on which delete the row
-            // ends up attributed to — otherwise the row's source_node_id depends on arrival order,
-            // and a later event comparing against it gets a different answer on each node.
-            if (ConflictResolver.IncomingWins(
-                    RowVersion.Of(folder.LamportTs, folder.SourceNodeId),
-                    new RowVersion(evt.LamportTs, evt.NodeId)))
-            {
-                folder.LamportTs = evt.LamportTs;
-                folder.SourceNodeId = evt.NodeId;
-                folder.UpdatedAt = p.DeletedAt;
-                await folderRepo.UpdateAsync(folder);
-            }
-            return;
-        }
-
-        // LWW check: skip stale delete events (matches pattern in ApplyFolderRenameAsync)
-        if (!ConflictResolver.IncomingWins(
-                RowVersion.Of(folder.LamportTs, folder.SourceNodeId),
-                new RowVersion(evt.LamportTs, evt.NodeId)))
-            return;
-
-        // Detach articles BEFORE marking the folder deleted, not after. ClearFolderIdUnscopedAsync is a
-        // plain idempotent UPDATE ("WHERE folder_id = @folderId"), safe to call more than once. In
-        // the reverse order a crash in between leaves the folder permanently Status='D' with its
-        // articles still pointing at the now-invisible folder id: the `folder.Status == "D"` branch
-        // above returns early on every retry (only bumping lamport if higher) and never reaches
-        // ClearFolderIdUnscopedAsync again, so the orphaned folder_id never self-heals. Detaching first means a crash before the soft-delete just leaves the folder
-        // status still 'A', so the retry re-runs this whole method and completes it.
-        //
-        // Only articles the delete outranks go to the root. An article whose last write is newer
-        // than this delete (edited on a node that had not seen it yet) keeps its folder, and so does
-        // the folder: the node that deleted it revives the path the same way when that edit reaches
-        // it (ApplyArticle* -> PlaceArticleAsync). Detaching everything, as this used to, put the
-        // article at '/' here and in the revived folder there - a permanent split decided only by
-        // which of the two events arrived first. A folder with a live subfolder stays for the same
-        // reason: the subfolder was kept by this rule when its own delete (logged first) arrived.
-        var deleteVersion = new RowVersion(evt.LamportTs, evt.NodeId);
-        var attached = await articleRepo.ListByFolderIdUnscopedAsync(folder.Id);
-        var outlive = attached
-            .Where(a => a.Status == "A" &&
-                        ConflictResolver.IncomingWins(deleteVersion, RowVersion.Of(a.LamportTs, a.SourceNodeId)))
-            .Select(a => a.Id)
-            .ToHashSet();
-        await articleRepo.DetachToRootUnscopedAsync(attached.Where(a => !outlive.Contains(a.Id)).Select(a => a.Id).ToList());
-        if (outlive.Count > 0 || (await folderRepo.ListIdsByPathPrefixAsync(folder.Path)).Count > 0)
-        {
-            // The path is not printed: this applier also runs on blind nodes with plaintext logs.
-            logger.LogInformation(
-                "FolderDelete {EventId} not applied: {Count} article(s) edited after the delete still live in it, or a subfolder does",
-                evt.EventId, outlive.Count);
-            return;
-        }
-        await folderRepo.SoftDeleteAsync(folder.Id, p.DeletedAt);
-        // Same reason as the article path: the already-deleted branch at the top of this method
-        // compares against this row's version, so it has to be the delete's, not the last rename's.
-        await folderRepo.SetDeleteVersionAsync(folder.Id, new RowVersion(evt.LamportTs, evt.NodeId));
-        await folderAccess.InvalidateCacheForFolderAsync(folder.Id);
+        await ApplyFolderChangeAsync(
+            new FolderChange(FolderChangeKind.Delete, p.FolderId, p.Path, VersionOf(evt)) { Key = p.FolderKey }, p.DeletedAt);
     }
+
+    private async Task ApplyFolderChangeAsync(FolderChange change, DateTime at)
+    {
+        await folderRepo.InWriteTransactionAsync(tx => folderRepo.ApplyFolderChangesAsync([change], at, tx));
+        FolderAccessService.InvalidateAll();
+    }
+
+    private static RowVersion VersionOf(SyncEvent evt) => new(evt.LamportTs, evt.NodeId);
 
     private async Task ApplyMediaCreateAsync(SyncEvent evt)
     {

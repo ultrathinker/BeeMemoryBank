@@ -104,13 +104,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The auto-lock policy is the iPhone's, shared verbatim (platform-free): when the open vault
-         closes by itself, after leaving the screen longer than the grace and after the idle timeout. -->
-    <Compile Include="..\BeeMemoryBank.FullIos\Services\AutoLockPolicy.cs" Link="Shared\AutoLockPolicy.cs" />
-    <!-- Whose a recovery key is (2.12: personal), decided the same way on both phones. -->
-    <Compile Include="..\BeeMemoryBank.FullIos\Services\PhoneOwner.cs" Link="Shared\PhoneOwner.cs" />
-    <!-- Which slots the Debug slot card may offer to delete: tested in FullIos.Tests. -->
-    <Compile Include="..\BeeMemoryBank.FullIos\Services\DevSlot.cs" Link="Shared\DevSlot.cs" />
+    <!-- What the two ordinary phone apps share: the controls of the design, the strings' lookup, the platform-free node work. -->
+    <ProjectReference Include="..\BeeMemoryBank.Phone.Shared\BeeMemoryBank.Phone.Shared.csproj" />
+    <Using Include="BeeMemoryBank.Phone.Shared" />
+    <Using Include="BeeMemoryBank.Phone.Shared.Controls" />
+    <Using Include="BeeMemoryBank.Phone.Shared.Localization" />
+    <Using Include="BeeMemoryBank.Phone.Shared.Services" />
   </ItemGroup>
 
 </Project>

@@ -16,11 +16,4 @@ public class AppDelegate : MauiUIApplicationDelegate
         IPlatformApplication.Current?.Services.GetService<IosBlindBackground>()?.Register();
         return started;
     }
-
-    /// <summary>A bmb-blind-call: link (the Camera scanned the computer's QR code, or a pasted link was tapped).</summary>
-    public override bool OpenUrl(UIApplication application, NSUrl url, NSDictionary options)
-    {
-        if (App.TryHandleLink(url.AbsoluteString)) return true;
-        return base.OpenUrl(application, url, options);
-    }
 }

@@ -29,7 +29,9 @@ public class EventLogger(
     // node the rotation left out can still open.
     IMetadataKeyPublishGate? publishGate = null,
     // Holds a DEK rotation's commit back while an operation that seals is in flight (spec 4.4), see BeginAuthoringAsync.
-    AuthoringBarrier? barrier = null) : IEventLogger
+    AuthoringBarrier? barrier = null,
+    // The folder history, so an article event can say which renames its writer knew of.
+    IFolderRepository? folders = null) : IEventLogger
 {
     public void SignalSync() => syncTrigger.Signal();
 
@@ -50,7 +52,7 @@ public class EventLogger(
 
     private async ValueTask<IDisposable> RefuseWhilePendingAsync(ValueTask<IDisposable> entering, AuthoringFlow flow, bool nested)
     {
-        IDisposable? scope = null;
+        IDisposable? scope = null, eventWrite = null;
         try
         {
             scope = await entering;
@@ -59,15 +61,29 @@ public class EventLogger(
             // copy, an import, a composite endpoint scope hold one outer scope over writes that each begin their own) is already
             // inside it. A nested call that queued a second admission instead would let a cutover block a write the cutover is
             // itself waiting for — both forever.
-            var eventWrite = nested ? null : await EventWriteGate.Instance.EnterAdmissionAsync();
+            eventWrite = nested ? null : await EventWriteGate.Instance.EnterAuthoringAsync();
+            await CountFromTheLogAsync();
             return new AuthoringScope(scope, eventWrite, flow);
         }
         catch
         {
-            scope?.Dispose();
+            eventWrite?.Dispose();
             LeaveFlow(flow);
+            scope?.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Another process on this database has a clock of its own (the command line beside a running server). What it wrote is
+    /// in the log, and what is written here next has to be above it: folder operations and article writes are put in order by
+    /// Lamport time. A locked node writes nothing, and its database is not opened.
+    /// </summary>
+    private async Task CountFromTheLogAsync()
+    {
+        if (!session.IsUnlocked) return;
+        var logged = await eventLogRepo.GetMaxLamportTimestampAsync();
+        if (logged > clock.Current && logged < SnapshotJoin.MaxAcceptedLamport) clock.RaiseTo(logged);
     }
 
     // The authoring scopes of one logical flow, the way the barrier counts the shared scopes of one flow: a copy or an import
@@ -122,6 +138,14 @@ public class EventLogger(
     private Task<string> EnsureBlobAsync(byte[] ciphertext, IDbTransaction? transaction) =>
         blobRepo.StoreAsync(ciphertext, transaction);
 
+    private async Task<Guid?> FolderKeyAsync(Guid? folderId, IDbTransaction? transaction) =>
+        folders != null && folderId is { } id ? await folders.FolderKeyAsync(id, transaction) : null;
+
+    private async Task<string?> FolderBaseAsync(string treePath, IDbTransaction? transaction) =>
+        folders != null && await folders.NewestRenameFromAsync(treePath, transaction) is { } renamed
+            ? ArticleVersionToken.Format(renamed)
+            : null;
+
     public async Task LogCreateAsync(Article article, EncryptedArticleBody body, string[] conceptTags, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
@@ -141,7 +165,10 @@ public class EventLogger(
             DekEpoch: identity.DekEpoch,
             Protected: article.Protected,
             ProtectionHint: article.ProtectionHint,
-            CiphertextSha256: await EnsureBlobAsync(body.Ciphertext, transaction)
+            CiphertextSha256: await EnsureBlobAsync(body.Ciphertext, transaction),
+            FolderBase: await FolderBaseAsync(article.TreePath, transaction),
+            FolderId: article.FolderId,
+            FolderKey: await FolderKeyAsync(article.FolderId, transaction)
         );
 
         await AppendEventAsync(identity, EventTypes.ArticleCreate, article.Id, article.LamportTs,
@@ -172,20 +199,25 @@ public class EventLogger(
             ProtectionHint: article.ProtectionHint,
             CiphertextSha256: await EnsureBlobAsync(body.Ciphertext, transaction),
             BaseVersion: baseVersion,
-            ProtectionReset: protectionReset ? true : null
+            ProtectionReset: protectionReset ? true : null,
+            FolderBase: await FolderBaseAsync(article.TreePath, transaction),
+            FolderId: article.FolderId,
+            FolderKey: await FolderKeyAsync(article.FolderId, transaction)
         );
 
         await AppendEventAsync(identity, EventTypes.ArticleUpdate, article.Id, article.LamportTs,
             JsonSerializer.Serialize(payload), transaction: transaction);
     }
 
-    public async Task<RowVersion> LogDeleteAsync(Guid articleId, IDbTransaction? transaction = null)
+    public async Task<RowVersion> LogDeleteAsync(Guid articleId, IDbTransaction? transaction = null, string? treePath = null,
+        Guid? folderId = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
 
         var lamportTs = clock.Tick();
-        var payload = new ArticleDeletePayload(DeletedAt: DateTime.UtcNow);
+        var payload = new ArticleDeletePayload(DeletedAt: DateTime.UtcNow, TreePath: treePath, FolderId: folderId,
+            FolderKey: await FolderKeyAsync(folderId, transaction));
 
         await AppendEventAsync(identity, EventTypes.ArticleDelete, articleId, lamportTs,
             JsonSerializer.Serialize(payload), transaction: transaction);
@@ -278,7 +310,7 @@ public class EventLogger(
         return new RowVersion(lamportTs, identity.NodeId);
     }
 
-    public async Task LogCommentCreateAsync(Comment comment)
+    public async Task LogCommentCreateAsync(Comment comment, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -294,10 +326,10 @@ public class EventLogger(
             Encrypted: comment.Encrypted);
 
         await AppendEventAsync(identity, EventTypes.CommentCreate, comment.ArticleId, lamportTs,
-            JsonSerializer.Serialize(payload));
+            JsonSerializer.Serialize(payload), transaction: transaction);
     }
 
-    public async Task LogCommentDeleteAsync(Guid commentId)
+    public async Task LogCommentDeleteAsync(Guid commentId, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -306,10 +338,10 @@ public class EventLogger(
         var payload = new CommentDeletePayload(CommentId: commentId);
 
         await AppendEventAsync(identity, EventTypes.CommentDelete, null, lamportTs,
-            JsonSerializer.Serialize(payload));
+            JsonSerializer.Serialize(payload), transaction: transaction);
     }
 
-    public async Task LogFolderCreateAsync(Core.Models.Folder folder)
+    public async Task LogFolderCreateAsync(Core.Models.Folder folder, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -323,11 +355,11 @@ public class EventLogger(
             UpdatedAt: folder.UpdatedAt);
 
         await AppendEventAsync(identity, EventTypes.FolderCreate, null, folder.LamportTs,
-            JsonSerializer.Serialize(payload), folder.Path);
+            JsonSerializer.Serialize(payload), folder.Path, transaction: transaction);
     }
 
     public async Task LogFolderRenameAsync(Guid folderId, string oldPath, string newPath, string newName,
-        string? newParentPath, long lamportTs, DateTime updatedAt)
+        string? newParentPath, long lamportTs, DateTime updatedAt, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -338,13 +370,17 @@ public class EventLogger(
             NewPath: newPath,
             NewName: newName,
             NewParentPath: newParentPath,
-            UpdatedAt: updatedAt);
+            UpdatedAt: updatedAt,
+            Kind: ParentOf(oldPath) == ParentOf(newPath) ? "rename" : "move",
+            FolderKey: await FolderKeyAsync(folderId, transaction));
 
         await AppendEventAsync(identity, EventTypes.FolderRename, null, lamportTs,
-            JsonSerializer.Serialize(payload), newPath);
+            JsonSerializer.Serialize(payload), newPath, transaction: transaction);
     }
 
-    public async Task<RowVersion> LogFolderDeleteAsync(Guid folderId, string path, DateTime deletedAt)
+    private static string ParentOf(string path) => path[..Math.Max(path.LastIndexOf('/'), 0)];
+
+    public async Task<RowVersion> LogFolderDeleteAsync(Guid folderId, string path, DateTime deletedAt, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -353,10 +389,11 @@ public class EventLogger(
         var payload = new FolderDeletePayload(
             FolderId: folderId,
             Path: path,
-            DeletedAt: deletedAt);
+            DeletedAt: deletedAt,
+            FolderKey: await FolderKeyAsync(folderId, transaction));
 
         await AppendEventAsync(identity, EventTypes.FolderDelete, null, lamportTs,
-            JsonSerializer.Serialize(payload), path);
+            JsonSerializer.Serialize(payload), path, transaction: transaction);
 
         return new RowVersion(lamportTs, identity.NodeId);
     }
@@ -397,7 +434,7 @@ public class EventLogger(
             JsonSerializer.Serialize(payload), transaction: transaction);
     }
 
-    public async Task LogConceptTagRenameAsync(string oldName, string newName)
+    public async Task<RowVersion> LogConceptTagRenameAsync(string oldName, string newName, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -406,10 +443,11 @@ public class EventLogger(
         var payload = new ConceptTagRenamePayload(OldName: oldName, NewName: newName);
 
         await AppendEventAsync(identity, EventTypes.ConceptTagRename, Guid.Empty, lamportTs,
-            JsonSerializer.Serialize(payload));
+            JsonSerializer.Serialize(payload), transaction: transaction);
+        return new RowVersion(lamportTs, identity.NodeId);
     }
 
-    public async Task LogConceptTagMergeAsync(string source, string target)
+    public async Task<RowVersion> LogConceptTagMergeAsync(string source, string target, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -418,10 +456,11 @@ public class EventLogger(
         var payload = new ConceptTagMergePayload(Source: source, Target: target);
 
         await AppendEventAsync(identity, EventTypes.ConceptTagMerge, Guid.Empty, lamportTs,
-            JsonSerializer.Serialize(payload));
+            JsonSerializer.Serialize(payload), transaction: transaction);
+        return new RowVersion(lamportTs, identity.NodeId);
     }
 
-    public async Task LogConceptTagDeleteAsync(string name)
+    public async Task<RowVersion> LogConceptTagDeleteAsync(string name, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync()
             ?? throw new InvalidOperationException("Node is not initialized.");
@@ -430,16 +469,17 @@ public class EventLogger(
         var payload = new ConceptTagDeletePayload(Name: name);
 
         await AppendEventAsync(identity, EventTypes.ConceptTagDelete, Guid.Empty, lamportTs,
-            JsonSerializer.Serialize(payload));
+            JsonSerializer.Serialize(payload), transaction: transaction);
+        return new RowVersion(lamportTs, identity.NodeId);
     }
 
-    public async Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs)
+    public async Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs, IDbTransaction? transaction = null)
     {
         var identity = await nodeRepo.GetAsync();
         if (identity == null) return;
         var payload = new MediaLinkEventPayload(mediaId, articleId);
         await AppendEventAsync(identity, EventTypes.MediaLink, articleId, lamportTs,
-            JsonSerializer.Serialize(payload));
+            JsonSerializer.Serialize(payload), transaction: transaction);
     }
 
     public async Task LogHardDeleteAsync(string entityType, string entityIdentifier, long lamportTs, IDbTransaction? transaction = null,

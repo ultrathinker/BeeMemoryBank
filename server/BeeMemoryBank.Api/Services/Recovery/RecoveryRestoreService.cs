@@ -626,21 +626,12 @@ public partial class RecoveryRestoreService(
         return null;
     }
 
-    // Every Lamport column of the imported replicated state (a copy from an older schema may lack some).
-    private static readonly (string Table, string Column)[] LamportColumns =
-    [
-        ("tbl_article", "lamport_ts"), ("tbl_folder", "lamport_ts"), ("tbl_media", "lamport_ts"),
-        ("tbl_comment", "lamport_ts"), ("tbl_comment", "delete_lamport_ts"), ("tbl_tombstone", "lamport_ts"),
-        ("tbl_conflict_version", "lamport_ts"), ("tbl_recovery_box", "lamport_ts"),
-        ("tbl_state_anchor", "lamport_ts"), ("tbl_sealed_secret", "lamport_ts"), ("tbl_whitelist", "lamport_ts"),
-    ];
-
-    private static async Task<long> MaxLamportAsync(SqliteConnection conn)
+    internal static async Task<long> MaxLamportAsync(SqliteConnection conn)
     {
         var tables = (await conn.QueryAsync<string>("SELECT name FROM sqlite_master WHERE type = 'table'"))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         long max = 0;
-        foreach (var (table, column) in LamportColumns.Where(c => tables.Contains(c.Table)))
+        foreach (var (table, column) in SnapshotTables.LamportColumns.Where(c => tables.Contains(c.Table)))
             max = Math.Max(max, await conn.ExecuteScalarAsync<long?>($"SELECT MAX({column}) FROM {table}") ?? 0);
         return max;
     }
@@ -664,6 +655,8 @@ public partial class RecoveryRestoreService(
                 SnapshotTableImport.CopyTable(conn, tx, table, orIgnore: true);
             }
             SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+            if (tables.Contains("tbl_folder"))
+                FolderRepository.TakeInImportedAsync(conn, tx, SnapshotTableImport.SnapshotHasHistory(conn, tx)).GetAwaiter().GetResult();
             tx.Commit();
         }
         finally

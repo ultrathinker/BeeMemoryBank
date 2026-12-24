@@ -129,6 +129,10 @@ public static class FolderEndpoints
                     return Results.Json(new ErrorResponse("Target path is read-only for your user."), statusCode: 403);
             }
 
+            var renamedPath = (folder.ParentPath ?? "").TrimEnd('/') + "/" + newName;
+            if (await FolderPathRefusalAsync(folderSvc, folder, renamedPath) is { } renameRefused)
+                return renameRefused;
+
             try
             {
                 await folderSvc.RenameAsync(folder.Id, newName);
@@ -160,7 +164,16 @@ public static class FolderEndpoints
             if (string.IsNullOrWhiteSpace(path))
                 return Results.BadRequest(new ErrorResponse("Parameter 'path' is required"));
 
+            // Answered before anything is looked up, so it says nothing of the folder.
+            if (FolderService.MoveParent(req.NewParentPath) is not { } newParent)
+                return Results.BadRequest(new ErrorResponse(FolderService.BadMoveParent));
+
             var (userId, agentId, isSuperadmin) = CallerIdentity.Extract(ctx);
+            var folder = await folderRepo.GetByPathAsync(path);
+            // Where the move puts it: what is checked here and answered is that path.
+            var movedPath = folder != null
+                ? await folderSvc.MoveTargetAsync(folder, newParent)
+                : newParent.TrimEnd('/') + "/" + path.TrimEnd('/').Split('/').Last();
             if (!isSuperadmin)
             {
                 var (denyPaths, allowPaths, readOnlyPaths) = await folderAccess.GetFullAccessInfoAsync(userId);
@@ -169,23 +182,22 @@ public static class FolderEndpoints
                 if (FolderAccessService.IsReadOnlyForCaller(readOnlyPaths, path))
                     return Results.Json(new ErrorResponse("Source folder is read-only for your user."), statusCode: 403);
 
-                var folderName = path.TrimEnd('/').Split('/').Last();
-                var resolvedNewPath = req.NewParentPath.TrimEnd('/') + "/" + folderName;
+                var resolvedNewPath = movedPath;
                 if (FolderAccessService.IsAccessDenied(denyPaths, allowPaths, resolvedNewPath))
                     return Results.Json(new ErrorResponse("You don't have permission to access this folder."), statusCode: 403);
                 if (FolderAccessService.IsReadOnlyForCaller(readOnlyPaths, resolvedNewPath))
                     return Results.Json(new ErrorResponse("Target parent folder is read-only for your user."), statusCode: 403);
             }
 
-            var folder = await folderRepo.GetByPathAsync(path);
             if (folder == null)
                 return Results.NotFound(new ErrorResponse($"Folder '{path}' not found"));
 
+            if (await FolderPathRefusalAsync(folderSvc, folder, movedPath) is { } moveRefused)
+                return moveRefused;
+
             try
             {
-                var folderName = path.TrimEnd('/').Split('/').Last();
-                var newPath = req.NewParentPath.TrimEnd('/') + "/" + folderName;
-                await folderSvc.MoveAsync(folder.Id, req.NewParentPath);
+                var newPath = await folderSvc.MoveAsync(folder.Id, newParent);
                 return Results.Ok(new FolderMoveResult(path, newPath, 0));
             }
             catch (ArgumentException ex)
@@ -261,7 +273,7 @@ public static class FolderEndpoints
                         statusCode: 403);
             }
 
-            // folderSvc.DeleteAsync (via SoftDeleteByPathPrefixAsync's descendant walk) and
+            // folderSvc.DeleteAsync (via DeleteTreeAsync's descendant walk) and
             // EnsureNoRemoteDescendantsAsync can both still throw here even after the pre-checks
             // above — the pre-checks re-validate against a 60s-TTL cache snapshot and, for the
             // descendant-deny case, only covered the allowPaths.Count == 0 shape. Without a
@@ -305,4 +317,20 @@ public static class FolderEndpoints
             }
         });
     }
+
+    /// <summary>
+    /// Why a rename or move to <paramref name="newPath"/> cannot be made, as an answer the caller can act on; null when
+    /// nothing is in the way. The service checks both again inside its transaction.
+    /// </summary>
+    private static async Task<IResult?> FolderPathRefusalAsync(FolderService folderSvc, Folder folder, string newPath)
+    {
+        var (closedSubfolder, nameTaken) = await folderSvc.PathChangeBlockersAsync(folder.Id, newPath);
+        return closedSubfolder ? Results.Json(new ErrorResponse(ClosedSubfolderRefusal), statusCode: 403)
+            : nameTaken ? Results.Conflict(new ErrorResponse(TakenNameRefusal))
+            : null;
+    }
+
+    internal const string ClosedSubfolderRefusal =
+        "This folder contains a folder you may not change, so it cannot be renamed or moved.";
+    internal const string TakenNameRefusal = "A folder with this name already exists there.";
 }

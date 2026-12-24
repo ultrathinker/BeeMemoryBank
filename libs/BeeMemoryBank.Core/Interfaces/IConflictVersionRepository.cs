@@ -8,6 +8,8 @@ public interface IConflictVersionRepository
 {
     Task CreateAsync(ConflictVersion conflict, IDbTransaction? transaction = null);
     Task<List<ConflictVersion>> GetByArticleIdAsync(Guid articleId);
+    /// <summary>Whether the copy of this very write is kept already; no text is read.</summary>
+    Task<bool> ExistsVersionAsync(Guid articleId, long lamportTs, Guid sourceNodeId);
     Task<int> DeleteExpiredAsync(DateTime now);
 
     /// <summary>Adds a history row for a text an edit from another node replaced; the article keeps its newest 50.</summary>

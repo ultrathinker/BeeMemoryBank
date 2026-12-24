@@ -2,7 +2,6 @@
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.FullIos.Controls;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Pages;
 using BeeMemoryBank.FullIos.Services;
 using BeeMemoryBank.Sync.Channels;
@@ -36,6 +35,8 @@ namespace BeeMemoryBank.FullIos;
 /// (e.g. https://127.0.0.1:1, refused at once, for a fast unreachable round).</item>
 /// <item><c>BMB_E2E_LOCK=1</c> lock at the end; <c>BMB_E2E_SHOW=start|welcome|create|join|join-filled|unlock|unlock-hint|unlock-wrong|notes|sync|settings|settings-bottom|settings-recovery|search:&lt;q&gt;|note:&lt;title&gt;|folder:&lt;path&gt;|actions|editor|trash|picker|tags|tagarticles:&lt;tag&gt;|rename-popup|grace-sheet|idle-sheet|peer|faceid-question|recovery|encrypt|dialog|sheet|input</c>
 /// (the gates photograph with the vault locked: start holds the splash, unlock-wrong runs the page's own unlock path with a wrong password);
+/// <c>BMB_E2E_SHOW=tap-create|tap-join|tap-unlock</c> fills in the page and runs its button's own handler until the notes are shown, and
+/// says whether the database is encrypted then (<c>BMB_E2E_CODE</c> is the join code for tap-join; tap-create-key stops at the recovery key);
 /// the screen to leave open (dialog / sheet / input / actions / the choice sheets leave the app's own modal open over the page, for the design checks);
 /// <c>BMB_E2E_THEME_LATE=light,dark</c> switches the appearance while the app runs, after the show step.</item>
 /// </list>
@@ -426,7 +427,26 @@ internal static class FullE2E
     }
 
     /// <summary>The gates photograph with the vault locked (or absent): they are the roots AppFlow shows, not Shell pages.</summary>
-    private static bool IsGate(string show) => show is "welcome" or "create" or "join" or "join-filled" or "unlock" or "unlock-hint" or "unlock-wrong";
+    private static bool IsGate(string show) => show is "welcome" or "create" or "join" or "join-filled" or "unlock" or "unlock-hint" or "unlock-wrong"
+        or "tap-create" or "tap-create-key" or "tap-join" or "tap-unlock";
+
+    private static async Task<string> OpenedAsync(IServiceProvider services, string screen)
+    {
+        var shown = (await RootAsync<Shell>()).GetType().Name;
+        return $"{screen} opened {shown} sealed={services.GetRequiredService<BeeMemoryBank.Vault.Sealed.PhoneVaultLifecycle>().IsSealed}";
+    }
+
+    /// <summary>The root page of the window there is now, once it is a <typeparamref name="T"/>: what a tapped button ends in.</summary>
+    private static async Task<T> RootAsync<T>() where T : Page
+    {
+        for (var i = 0; i < 1200; i++)
+        {
+            var page = AppFlow.CurrentWindow?.Page;
+            if ((page is NavigationPage navigation ? navigation.RootPage : page) is T shown) return shown;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException($"{typeof(T).Name} was not shown; {AppFlow.CurrentWindow?.Page?.GetType().Name ?? "no page"} is.");
+    }
 
     private static async Task<string> ShowAsync(IServiceProvider services, NotesService notes, string show)
     {
@@ -441,15 +461,25 @@ internal static class FullE2E
                     flow.ShowWelcome();
                     return "welcome";
                 case "create":
+                case "tap-create":
+                case "tap-create-key":
                 case "join":
                 case "join-filled":
+                case "tap-join":
                     flow.ShowWelcome();
                     await Task.Delay(300);
                     if (Application.Current?.Windows.FirstOrDefault()?.Page is NavigationPage welcomeNav)
                     {
-                        if (screen == "create")
+                        if (screen is "create" or "tap-create" or "tap-create-key")
                         {
-                            await welcomeNav.PushAsync(services.GetRequiredService<CreateVaultPage>());
+                            var create = services.GetRequiredService<CreateVaultPage>();
+                            await welcomeNav.PushAsync(create);
+                            if (screen == "create") return screen;
+                            create.TapForE2E("iPhone (tapped)", Get("BMB_E2E_PASSWORD") ?? "", "the blue folder by the window");
+                            var key = await RootAsync<RecoveryKeyPage>();
+                            if (screen == "tap-create-key") return screen + " shows the key";
+                            key.ContinueForE2E();
+                            return await OpenedAsync(services, screen);
                         }
                         else
                         {
@@ -458,6 +488,11 @@ internal static class FullE2E
                             if (screen == "join-filled")
                                 join.UseCode("bmb-join:?a=https://192.168.1.20:5311&k=DemoDemoDemoDemoDemoDemoDemoDemoDemoDemo");
                             await welcomeNav.PushAsync(join);
+                            if (screen == "tap-join")
+                            {
+                                join.TapForE2E("iPhone (tapped)", Get("BMB_E2E_CODE") ?? "", Get("BMB_E2E_PASSWORD") ?? "");
+                                return await OpenedAsync(services, screen);
+                            }
                         }
                     }
                     return screen;
@@ -467,6 +502,10 @@ internal static class FullE2E
                     if (Application.Current?.Windows.FirstOrDefault()?.Page is NavigationPage { RootPage: UnlockPage wrong })
                         wrong.WrongPasswordForE2E();
                     return screen;
+                case "tap-unlock":
+                    flow.ShowUnlock();
+                    (await RootAsync<UnlockPage>()).TapForE2E(Get("BMB_E2E_PASSWORD") ?? "");
+                    return await OpenedAsync(services, screen);
                 default:
                     flow.ShowUnlock();
                     return screen;

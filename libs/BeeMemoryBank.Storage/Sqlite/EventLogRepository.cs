@@ -280,18 +280,24 @@ public class EventLogRepository(DbConnectionFactory factory) : BaseRepository(fa
             new { eventId });
     }
 
+    // The index of held rows covers "apply_state <> 0", and SQLite uses it only for a query that says so itself:
+    // without the second condition each of these reads the whole log.
+    private static readonly string IsHeld = $"apply_state <> 0 AND apply_state = {EventApplyStates.Held}";
+
+    /// <summary>Whether any row is held. Asked for every content event.</summary>
+    public static readonly string AnyHeldSql = $"SELECT EXISTS (SELECT 1 FROM tbl_event WHERE {IsHeld})";
+
     public async Task<bool> AnyHeldAsync()
     {
         using var conn = OpenConnection();
-        return await conn.ExecuteScalarAsync<long>(
-            $"SELECT EXISTS (SELECT 1 FROM tbl_event WHERE apply_state = {EventApplyStates.Held})") == 1;
+        return await conn.ExecuteScalarAsync<long>(AnyHeldSql) == 1;
     }
 
     public async Task<List<long>> GetHeldSequencesAsync(long afterSequenceNum, int limit)
     {
         using var conn = OpenConnection();
         return (await conn.QueryAsync<long>(
-            $"SELECT sequence_num FROM tbl_event WHERE apply_state = {EventApplyStates.Held} AND sequence_num > @afterSequenceNum ORDER BY sequence_num LIMIT @limit",
+            $"SELECT sequence_num FROM tbl_event WHERE {IsHeld} AND sequence_num > @afterSequenceNum ORDER BY sequence_num LIMIT @limit",
             new { afterSequenceNum, limit })).ToList();
     }
 

@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    What the two ordinary phone apps (mobile/BeeMemoryBank.Mobile and mobile/BeeMemoryBank.FullIos) have in common: the controls of
+    the design, the string lookup, and the parts of the node's work that touch no platform. Where the phones differ, the app says how
+    through IPhoneLook (PhoneLook.cs) or a style; there is no platform code and no #if here.
+
+    A plain net10.0 library on the MAUI package, not a multi-targeted one: an iOS target would make the Android app need the iOS
+    workload on the Linux and Windows machines that build the APK. The blind apps never reference it (it carries the vault); the one
+    file they share with it, Services/BusyAction.cs, they compile from source.
+  -->
+
+  <PropertyGroup>
+    <RootNamespace>BeeMemoryBank.Phone.Shared</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Maui.Controls" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\libs\BeeMemoryBank.Core\BeeMemoryBank.Core.csproj" />
+    <ProjectReference Include="..\..\libs\BeeMemoryBank.Crypto\BeeMemoryBank.Crypto.csproj" />
+    <ProjectReference Include="..\..\libs\BeeMemoryBank.Storage\BeeMemoryBank.Storage.csproj" />
+    <ProjectReference Include="..\..\libs\BeeMemoryBank.Sync\BeeMemoryBank.Sync.csproj" />
+    <ProjectReference Include="..\..\libs\BeeMemoryBank.Vault\BeeMemoryBank.Vault.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- What the MAUI SDK imports for an app; a plain library names it itself. -->
+    <Using Include="Microsoft.Maui" />
+    <Using Include="Microsoft.Maui.ApplicationModel" />
+    <Using Include="Microsoft.Maui.Controls" />
+    <Using Include="Microsoft.Maui.Controls.Xaml" />
+    <Using Include="Microsoft.Maui.Graphics" />
+    <Using Include="Microsoft.Maui.Networking" />
+    <Using Include="Microsoft.Maui.Storage" />
+  </ItemGroup>
+
+</Project>

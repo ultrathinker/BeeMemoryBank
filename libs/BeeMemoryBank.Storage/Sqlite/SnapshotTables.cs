@@ -1,3 +1,6 @@
+using System.Data;
+using Dapper;
+
 namespace BeeMemoryBank.Storage.Sqlite;
 
 /// <summary>
@@ -29,6 +32,9 @@ public static class SnapshotTables
         "tbl_blob",
         "tbl_folder", "tbl_article", "tbl_article_body", "tbl_concept_tag",
         "tbl_article_concept_tag", "tbl_concept_tag_edge", "tbl_media",
+        // The history of folder and tag operations, the tags as their writers named them and the folder of every article
+        // write (migration 059): a node that joins turns an older event the same way the other nodes do.
+        "tbl_name_operation", "tbl_article_tag_origin", "tbl_folder_use",
         "tbl_tombstone", "tbl_conflict_version", "tbl_projection_matrix",
         "tbl_comment", "tbl_article_version",
         // Blind-node recovery material (migration 027): sealed, safe for peers, and needed by any
@@ -121,4 +127,39 @@ public static class SnapshotTables
         "tbl_key_slot", "tbl_user", "tbl_folder_acl_entry", "tbl_folder_acl_path", "tbl_audit_log",
         "tbl_hard_delete_audit"
     ];
+
+    /// <summary>
+    /// Every Lamport column of the replicated state a node imports or takes over (a join, a restore, the first start after an
+    /// update), the traces of permanent deletions included: what is made under a purged path has to be newer. The whitelist
+    /// rows of a join are the ones it wrote from the host's answer: the active ones at version 0, the revoked ones at the
+    /// version of their revoke, which a re-add made here later has to outrank.
+    /// </summary>
+    public static readonly IReadOnlyList<(string Table, string Column)> LamportColumns =
+    [
+        ("tbl_article", "lamport_ts"), ("tbl_folder", "lamport_ts"), ("tbl_media", "lamport_ts"),
+        ("tbl_comment", "lamport_ts"), ("tbl_comment", "delete_lamport_ts"), ("tbl_tombstone", "lamport_ts"),
+        ("tbl_conflict_version", "lamport_ts"), ("tbl_recovery_box", "lamport_ts"),
+        ("tbl_state_anchor", "lamport_ts"), ("tbl_sealed_secret", "lamport_ts"), ("tbl_whitelist", "lamport_ts"),
+        ("tbl_name_operation", "lamport_ts"), ("tbl_article_tag_origin", "lamport_ts"), ("tbl_folder_use", "lamport_ts"),
+        ("tbl_hard_delete_audit", "lamport_ts"), ("tbl_media_waiting_link", "lamport_ts"), ("tbl_accounts_home", "lamport_ts"),
+        ("tbl_metadata_key", "lamport_ts"), ("tbl_metadata_activation", "lamport_ts"), ("tbl_peer_endpoint", "lamport_ts"),
+        ("tbl_node_state", "lamport_ts"),
+    ];
+
+    /// <summary>
+    /// The highest Lamport time a database holds in <see cref="LamportColumns"/>, and in its event log when asked; 0 for
+    /// none. A table it lacks is passed over (a snapshot of an older schema), and a time from <paramref name="below"/> up
+    /// counts for nothing.
+    /// </summary>
+    public static long HighestLamport(IDbConnection conn, IDbTransaction? tx, bool withEventLog, long? below)
+    {
+        var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type = 'table'", transaction: tx)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        IEnumerable<(string Table, string Column)> columns = withEventLog ? LamportColumns.Append(("tbl_event", "lamport_ts")) : LamportColumns;
+        long max = 0;
+        foreach (var (table, column) in columns.Where(c => tables.Contains(c.Table)))
+            max = Math.Max(max, conn.ExecuteScalar<long?>(
+                $"SELECT MAX({column}) FROM {table}" + (below is null ? "" : $" WHERE {column} < {below}"), transaction: tx) ?? 0);
+        return max;
+    }
 }

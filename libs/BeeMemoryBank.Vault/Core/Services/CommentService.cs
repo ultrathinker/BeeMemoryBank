@@ -69,8 +69,14 @@ public class CommentService(
             Array.Clear(articleDek);
         }
 
-        var comment = await commentRepo.CreateEncryptedAsync(articleId, commentId, ciphertext, iv, createdAt: createdAt);
-        await eventLogger.LogCommentCreateAsync(comment);
+        // The comment and its event are committed together.
+        Comment comment = null!;
+        await commentRepo.InWriteTransactionAsync(async tx =>
+        {
+            comment = await commentRepo.CreateEncryptedAsync(articleId, commentId, ciphertext, iv, createdAt: createdAt, transaction: tx);
+            await eventLogger.LogCommentCreateAsync(comment, tx);
+        });
+        eventLogger.SignalSync();
         return comment;
     }
 
@@ -248,8 +254,12 @@ public class CommentService(
         using var authoring = await eventLogger.BeginAuthoringAsync();
         var comment = await commentRepo.GetByIdAsync(id)
             ?? throw new KeyNotFoundException($"Comment {id} not found");
-        await commentRepo.DeleteAsync(id);
-        await eventLogger.LogCommentDeleteAsync(comment.CommentId);
+        await commentRepo.InWriteTransactionAsync(async tx =>
+        {
+            await commentRepo.DeleteAsync(id, tx);
+            await eventLogger.LogCommentDeleteAsync(comment.CommentId, tx);
+        });
+        eventLogger.SignalSync();
     }
 }
 

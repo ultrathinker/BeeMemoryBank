@@ -7,8 +7,8 @@
      The work itself is unchanged (NodeSetupService). -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:controls="clr-namespace:BeeMemoryBank.Mobile.Controls"
-             xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+             xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.Mobile.Pages.SetupPage"
              Title="Connect"
              Shell.FlyoutBehavior="Disabled"
@@ -25,7 +25,7 @@
 
             <Border Style="{StaticResource CardBorder}">
                 <VerticalStackLayout Spacing="14">
-                    <controls:SegmentedControl x:Name="ModeSegments" AutomationId="SetupModeSegments" />
+                    <shared:SegmentedControl x:Name="ModeSegments" AutomationId="SetupModeSegments" />
 
                     <!-- Join: the owner's order. The QR button sits above the code field, in the room Q2 left for it. -->
                     <VerticalStackLayout x:Name="JoinPanel" Spacing="14">
@@ -49,7 +49,7 @@
 
                         <VerticalStackLayout Spacing="4">
                             <Label Text="{loc:Translate MasterPasswordLabel}" Style="{StaticResource FieldLabel}" />
-                            <controls:PasswordBox x:Name="PasswordEntry" AutomationId="SetupPasswordEntry"
+                            <shared:PasswordBox x:Name="PasswordEntry" AutomationId="SetupPasswordEntry"
                                                   Placeholder="{loc:Translate ConnectPasswordPlaceholder}" />
                             <Label Text="{loc:Translate JoinPasswordMeta}" Style="{StaticResource ItemMeta}" />
                         </VerticalStackLayout>
@@ -86,7 +86,7 @@
 
                         <VerticalStackLayout Spacing="4">
                             <Label Text="{loc:Translate MasterPasswordLabel}" Style="{StaticResource FieldLabel}" />
-                            <controls:PasswordBox x:Name="CreatePasswordEntry" AutomationId="CreatePasswordEntry"
+                            <shared:PasswordBox x:Name="CreatePasswordEntry" AutomationId="CreatePasswordEntry"
                                                   Placeholder="{loc:Translate ConnectPasswordPlaceholder}" />
                         </VerticalStackLayout>
 

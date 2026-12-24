@@ -66,7 +66,8 @@ public static class HardDeleteEndpoints
         }).SingleFlight("hard-delete-folder:{folderId}", "Deleting this folder for good", ctx =>
             ctx.Arguments.OfType<HardDeleteFolderRequest>().FirstOrDefault() is { } request && request.FolderId != Guid.Empty ? "hard-delete-folder:" + request.FolderId : null);
 
-        group.MapPost("/restore/article/{id:guid}", async (Guid id, RestoreService svc, SessionService session, HttpContext ctx) =>
+        // folder: where the copy goes. Needed only when the folder the article was deleted from is gone.
+        group.MapPost("/restore/article/{id:guid}", async (Guid id, RestoreService svc, SessionService session, HttpContext ctx, string? folder = null) =>
         {
             if (!session.IsUnlocked)
                 return Results.Json(new ErrorResponse("Session is locked"), statusCode: 403);
@@ -74,7 +75,7 @@ public static class HardDeleteEndpoints
             try
             {
                 using var stop = BeeMemoryBank.Api.Helpers.RequestCancellation.Linked(ctx);
-                var result = await svc.RestoreArticleAsync(id, stop.Token);
+                var result = await svc.RestoreArticleAsync(id, stop.Token, folder);
                 return Results.Ok(result);
             }
             catch (KeyNotFoundException ex) { return Results.Json(new ErrorResponse(ex.Message), statusCode: 404); }

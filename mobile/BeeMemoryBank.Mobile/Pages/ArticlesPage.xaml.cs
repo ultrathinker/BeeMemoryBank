@@ -3,7 +3,6 @@ using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -53,7 +52,7 @@ public partial class ArticlesPage : ContentPage
     private void UpdateExpandIcon()
     {
         AutomationProperties.SetName(ExpandToggle, AppStrings.Get(_expanded ? "CollapseAll" : "ExpandAll"));
-        ExpandToggle.IconImageSource = Services.ThemeManager.Icon(_expanded ? "icon_compact" : "icon_expand");
+        ExpandToggle.IconImageSource = ThemeManager.Icon(_expanded ? "icon_compact" : "icon_expand");
     }
 
     private void OnToggleExpandClicked(object? sender, EventArgs e)

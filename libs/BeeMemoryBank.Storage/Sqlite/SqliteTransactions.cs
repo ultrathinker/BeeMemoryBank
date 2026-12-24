@@ -47,6 +47,12 @@ public static class SqliteTransactions
         return transaction;
     }
 
+    /// <summary>
+    /// A transaction for reading only: every query in it sees the database as the first one did. Takes no write lock.
+    /// </summary>
+    public static IDbTransaction BeginReadSnapshot(this IDbConnection connection) =>
+        connection is SqliteConnection sqlite ? sqlite.BeginTransaction(deferred: true) : connection.BeginTransaction();
+
     private static void ReadSchema(IDbConnection connection, IDbTransaction transaction)
     {
         using var command = connection.CreateCommand();

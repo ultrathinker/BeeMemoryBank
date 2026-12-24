@@ -17,4 +17,8 @@ public class Tombstone
     /// carry the same lamport timestamp. Higher SourceNodeId wins.
     /// </summary>
     public Guid? SourceNodeId { get; set; }
+
+    /// <summary>The folder and path the deleting node saw the article in; null when it did not say.</summary>
+    public Guid? FolderId { get; set; }
+    public string? TreePath { get; set; }
 }

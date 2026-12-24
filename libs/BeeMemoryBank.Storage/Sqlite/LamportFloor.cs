@@ -18,6 +18,9 @@ public static class LamportFloor
 {
     public const string Key = "lamport_floor";
 
+    /// <summary>A Lamport time from this one up (2^53) is not one a node counts on from.</summary>
+    public const long TooHigh = 1L << 53;
+
     internal const string SelectSql =
         "SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM tbl_migration_marker WHERE key = '" + Key + "'), 0)";
 

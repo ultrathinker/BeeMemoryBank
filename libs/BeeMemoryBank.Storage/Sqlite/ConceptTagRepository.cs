@@ -89,30 +89,6 @@ public partial class ConceptTagRepository(
         tx.Commit();
     }
 
-    private static async Task SetForArticleCoreAsync(IDbConnection conn, IDbTransaction tx, Guid articleId, List<string> conceptNames)
-    {
-        foreach (var name in conceptNames.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            await conn.ExecuteAsync(
-                "INSERT OR IGNORE INTO tbl_concept_tag (name) VALUES (@name)",
-                new { name }, tx);
-        }
-
-        await conn.ExecuteAsync(
-            "DELETE FROM tbl_article_concept_tag WHERE article_id = @articleId",
-            new { articleId }, tx);
-
-        foreach (var name in conceptNames.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            var id = await conn.QuerySingleAsync<int>(
-                "SELECT id FROM tbl_concept_tag WHERE name = @name COLLATE NOCASE",
-                new { name }, tx);
-            await conn.ExecuteAsync(
-                "INSERT OR IGNORE INTO tbl_article_concept_tag (article_id, concept_tag_id) VALUES (@articleId, @id)",
-                new { articleId, id }, tx);
-        }
-    }
-
     public async Task<List<(Guid Id, string Title, string TreePath)>> SearchByConceptAsync(string concept)
     {
         using var conn = OpenConnection();
@@ -175,6 +151,13 @@ public partial class ConceptTagRepository(
         return tags.Skip(offset).Take(limit).ToList();
     }
 
+    public async Task<List<string>> GetEmbeddedNamesAsync(IReadOnlyCollection<string>? among = null)
+    {
+        using var conn = OpenConnection();
+        var sql = "SELECT name FROM tbl_concept_tag WHERE embedding IS NOT NULL" + (among is null ? "" : " AND name IN @among");
+        return (await conn.QueryAsync<string>(sql, new { among })).ToList();
+    }
+
     public async Task<List<ConceptTagWithEmbedding>> GetWithEmbeddingsAsync()
     {
         using var conn = OpenConnection();
@@ -192,90 +175,38 @@ public partial class ConceptTagRepository(
         return results;
     }
 
-    public async Task RenameAsync(string name, string newName)
+    public async Task InWriteTransactionAsync(Func<IDbTransaction, Task> work)
     {
         using var conn = OpenConnection();
         using var tx = conn.BeginWriteTransaction();
-
-        // Allow case-only changes (e.g. "foo" → "FOO") — skip duplicate check in that case
-        if (!string.Equals(name, newName, StringComparison.OrdinalIgnoreCase))
-        {
-            var existing = await conn.QueryFirstOrDefaultAsync<int?>(
-                "SELECT id FROM tbl_concept_tag WHERE name = @newName COLLATE NOCASE",
-                new { newName }, tx);
-            if (existing != null)
-                throw new InvalidOperationException($"Concept tag '{newName}' already exists");
-        }
-
-        var found = await conn.QueryFirstOrDefaultAsync<int?>(
-            "SELECT id FROM tbl_concept_tag WHERE name = @name COLLATE NOCASE",
-            new { name }, tx);
-        if (found is null)
-            throw new InvalidOperationException($"Concept tag '{name}' not found");
-
-        await conn.ExecuteAsync(
-            "UPDATE tbl_concept_tag SET name = @newName WHERE name = @name COLLATE NOCASE",
-            new { name, newName }, tx);
-
+        await work(tx);
         tx.Commit();
     }
 
-    public async Task MergeAsync(string source, string target)
+    public async Task ThrowIfRenameRefusedAsync(string name, string newName, IDbTransaction transaction)
+    {
+        // Allow case-only changes (e.g. "foo" -> "FOO"): skip the duplicate check in that case
+        if (!string.Equals(name, newName, StringComparison.OrdinalIgnoreCase)
+            && await TagIdAsync(transaction.Connection!, transaction, newName) != null)
+            throw new InvalidOperationException($"Concept tag '{newName}' already exists");
+        if (await TagIdAsync(transaction.Connection!, transaction, name) == null)
+            throw new InvalidOperationException($"Concept tag '{name}' not found");
+    }
+
+    public async Task ThrowIfMergeRefusedAsync(string source, string target, IDbTransaction transaction)
     {
         if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Cannot merge a concept tag into itself.");
-
-        using var conn = OpenConnection();
-        using var tx = conn.BeginWriteTransaction();
-
-        var sourceId = await conn.QueryFirstOrDefaultAsync<int?>(
-            "SELECT id FROM tbl_concept_tag WHERE name = @source COLLATE NOCASE",
-            new { source }, tx);
-        if (sourceId is null)
+        if (await TagIdAsync(transaction.Connection!, transaction, source) == null)
             throw new InvalidOperationException($"Concept tag '{source}' not found");
-
-        var targetId = await conn.QueryFirstOrDefaultAsync<int?>(
-            "SELECT id FROM tbl_concept_tag WHERE name = @target COLLATE NOCASE",
-            new { target }, tx);
-        if (targetId is null)
+        if (await TagIdAsync(transaction.Connection!, transaction, target) == null)
             throw new InvalidOperationException($"Concept tag '{target}' not found");
-
-        await conn.ExecuteAsync(
-            @"INSERT OR IGNORE INTO tbl_article_concept_tag (article_id, concept_tag_id)
-              SELECT article_id, @targetId FROM tbl_article_concept_tag WHERE concept_tag_id = @sourceId",
-            new { targetId, sourceId }, tx);
-
-        await conn.ExecuteAsync(
-            "DELETE FROM tbl_article_concept_tag WHERE concept_tag_id = @sourceId",
-            new { sourceId }, tx);
-
-        await conn.ExecuteAsync(
-            "DELETE FROM tbl_concept_tag WHERE id = @sourceId",
-            new { sourceId }, tx);
-
-        tx.Commit();
     }
 
-    public async Task DeleteAsync(string name)
+    public async Task ThrowIfDeleteRefusedAsync(string name, IDbTransaction transaction)
     {
-        using var conn = OpenConnection();
-        using var tx = conn.BeginWriteTransaction();
-
-        var id = await conn.QueryFirstOrDefaultAsync<int?>(
-            "SELECT id FROM tbl_concept_tag WHERE name = @name COLLATE NOCASE",
-            new { name }, tx);
-        if (id is null)
+        if (await TagIdAsync(transaction.Connection!, transaction, name) == null)
             throw new InvalidOperationException($"Concept tag '{name}' not found");
-
-        await conn.ExecuteAsync(
-            "DELETE FROM tbl_article_concept_tag WHERE concept_tag_id = @id",
-            new { id }, tx);
-
-        await conn.ExecuteAsync(
-            "DELETE FROM tbl_concept_tag WHERE id = @id",
-            new { id }, tx);
-
-        tx.Commit();
     }
 
     public async Task UpdateEmbeddingAsync(string name, byte[] embedding, string modelVersion, IDbTransaction? transaction = null)

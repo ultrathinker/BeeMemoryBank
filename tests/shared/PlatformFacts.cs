@@ -12,12 +12,30 @@ public sealed class WindowsOnlyFactAttribute : FactAttribute
     }
 }
 
+/// <summary>A theory for an assertion only Windows can make (a share mode, a Windows API); skipped, visibly, on Linux and macOS.</summary>
+public sealed class WindowsOnlyTheoryAttribute : TheoryAttribute
+{
+    public WindowsOnlyTheoryAttribute()
+    {
+        if (!OperatingSystem.IsWindows()) Skip = "Windows-specific assertion; its Linux and macOS counterpart runs at the platform gate (docs/design/step-b-spec.md 15.5).";
+    }
+}
+
 /// <summary>A fact for an assertion only Linux and macOS can make (an inode, link(2), a permission bit); skipped on Windows.</summary>
 public sealed class UnixOnlyFactAttribute : FactAttribute
 {
     public UnixOnlyFactAttribute()
     {
         if (OperatingSystem.IsWindows()) Skip = "Linux/macOS-specific assertion; run at the platform gate (docs/design/step-b-spec.md 15.5).";
+    }
+}
+
+/// <summary>A fact for an assertion only Linux can make (for example reading /proc/self/fd); skipped visibly on Windows and macOS.</summary>
+public sealed class LinuxOnlyFactAttribute : FactAttribute
+{
+    public LinuxOnlyFactAttribute()
+    {
+        if (!OperatingSystem.IsLinux()) Skip = "Linux-specific assertion (/proc/self/fd); run on Linux.";
     }
 }
 

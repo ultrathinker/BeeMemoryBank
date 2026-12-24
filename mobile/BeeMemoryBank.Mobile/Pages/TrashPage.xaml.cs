@@ -2,22 +2,24 @@ using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Sync;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.Mobile.Pages;
 
-public sealed record TrashRow(Guid Id, string Title, string DeletedAtText);
+public sealed record TrashRow(Guid Id, string Title, string DeletedAtText, string? RestoreFolder);
 
 /// <summary>
 /// The trash: articles deleted here or on another device, and a way back for each. The listing and the
 /// restore are the core's own (<see cref="HardDeleteService"/> / <see cref="RestoreService"/>), the same
-/// ones the iPhone TrashPage uses — a restore brings the article back as "[RESTORED] title" at the top.
+/// ones the iPhone TrashPage uses — a restore brings the article back as "[RESTORED] title" in its folder.
 /// </summary>
 public partial class TrashPage : ContentPage
 {
     private readonly IServiceProvider _services;
+
+    /// <summary>What the folder picker answered, restored once this page is on screen again.</summary>
+    private (TrashRow Row, string Folder)? _chosen;
 
     public TrashPage(IServiceProvider services)
     {
@@ -35,7 +37,16 @@ public partial class TrashPage : ContentPage
         base.OnAppearing();
         try
         {
-            if (IsUnlocked) await LoadAsync();
+            if (!IsUnlocked) return;
+            if (_chosen is var (row, folder))
+            {
+                _chosen = null;
+                await RestoreAsync(row, null, folder);
+            }
+            else
+            {
+                await LoadAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -61,7 +72,8 @@ public partial class TrashPage : ContentPage
                 .Select(i => new TrashRow(
                     i.Id!.Value,
                     i.Title,
-                    AppStrings.Format("TrashDeletedAtFormat", Services.ContentFormat.FullDate(i.UpdatedAt))))
+                    AppStrings.Format("TrashDeletedAtFormat", Services.ContentFormat.FullDate(i.UpdatedAt)),
+                    i.RestoreFolder))
                 .ToList();
         });
         // The vault may have locked during the read: the list of a closed vault is not shown.
@@ -71,13 +83,26 @@ public partial class TrashPage : ContentPage
     private async void OnRestoreClicked(object? sender, EventArgs e)
     {
         if ((sender as Button)?.CommandParameter is not TrashRow row) return;
+        if (row.RestoreFolder is not null)
+        {
+            await RestoreAsync(row, sender as Button, null);
+            return;
+        }
+        // The folder of the deletion is gone: the person says where the copy goes.
+        if (!await AppDialog.ConfirmAsync(this, AppStrings.Get("SettingsTrash"), AppStrings.Get("TrashFolderGone"), AppStrings.Get("ChooseFolder"))) return;
+        FolderPickerPage.FolderSelected = folder => _chosen = (row, folder);
+        await Shell.Current.GoToAsync("folderPicker");
+    }
+
+    private async Task RestoreAsync(TrashRow row, Button? button, string? intoFolder)
+    {
         // The one busy helper (BMB-311): the button is off and spins until the article is back.
-        await BusyAction.RunAsync(sender as Button, async () =>
+        await BusyAction.RunAsync(button, async () =>
         {
             await Task.Run(async () =>
             {
                 using var scope = _services.CreateScope();
-                await scope.ServiceProvider.GetRequiredService<RestoreService>().RestoreArticleAsync(row.Id);
+                await scope.ServiceProvider.GetRequiredService<RestoreService>().RestoreArticleAsync(row.Id, intoFolder: intoFolder);
             });
             await AppDialog.AlertAsync(this, AppStrings.Get("TrashRestoredTitle"),
                 AppStrings.Format("TrashRestoredFormat", row.Title));

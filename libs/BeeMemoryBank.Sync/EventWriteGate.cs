@@ -28,6 +28,9 @@ public sealed class EventWriteGate
     private readonly object _lock = new();
     private int _writers;
     private TaskCompletionSource? _drained;
+    private int _authoring;
+    private long _authoringStarted;
+    private TaskCompletionSource? _authored;
 
     /// <summary>True while a quiesce is waiting or holds the gate — writes are being held off.</summary>
     public bool IsQuiescing { get; private set; }
@@ -47,6 +50,49 @@ public sealed class EventWriteGate
         lock (_lock) _writers++;
         _cutover.Release();
         return new Writer(this);
+    }
+
+    /// <summary>
+    /// The admission of a local operation (a person's or an agent's write): as <see cref="EnterAdmissionAsync"/>, and one that a
+    /// long run of applies gives way to (<see cref="LetAuthoringGoFirstAsync"/>).
+    /// </summary>
+    public async Task<IDisposable> EnterAuthoringAsync(CancellationToken ct = default)
+    {
+        await _cutover.WaitAsync(ct);
+        lock (_lock)
+        {
+            _writers++;
+            _authoring++;
+            _authoringStarted++;
+        }
+        _cutover.Release();
+        return new Writer(this, authoring: true);
+    }
+
+    /// <summary>
+    /// Waits, at most <paramref name="most"/>, while a local operation that began since the call that returned
+    /// <paramref name="seen"/> is running: a run of applies that commits back to back leaves a person's write waiting for the
+    /// database, and this lets it through. One long operation is given way to once, not before every apply.
+    /// </summary>
+    public async ValueTask<long> LetAuthoringGoFirstAsync(long seen, TimeSpan most, CancellationToken ct = default)
+    {
+        Task done;
+        long started;
+        lock (_lock)
+        {
+            started = _authoringStarted;
+            if (_authoring == 0 || started == seen) return started;
+            done = (_authored ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+        try
+        {
+            await done.WaitAsync(most, ct);
+        }
+        catch (TimeoutException)
+        {
+            // A long one: the run goes on beside it.
+        }
+        return started;
     }
 
     /// <summary>
@@ -97,10 +143,15 @@ public sealed class EventWriteGate
         return new Quiesced(this);
     }
 
-    private void ExitWriter()
+    private void ExitWriter(bool authoring)
     {
         lock (_lock)
         {
+            if (authoring && --_authoring == 0 && _authored is { } authored)
+            {
+                _authored = null;
+                authored.TrySetResult();
+            }
             if (--_writers == 0 && _drained is { } drained)
             {
                 _drained = null;
@@ -109,12 +160,12 @@ public sealed class EventWriteGate
         }
     }
 
-    private sealed class Writer(EventWriteGate gate) : IDisposable
+    private sealed class Writer(EventWriteGate gate, bool authoring = false) : IDisposable
     {
         private int _done;
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _done, 1) == 0) gate.ExitWriter();
+            if (Interlocked.Exchange(ref _done, 1) == 0) gate.ExitWriter(authoring);
         }
     }
 

@@ -89,6 +89,7 @@ public static class BlindPhoneReset
     internal static void ClosePool(DbConnectionFactory? factory)
     {
         if (factory is null) return;
+        ReceiveBatch.ReleaseIdle(); // a page being received keeps connections that no pool clears
         using var probe = new SqliteConnection(factory.DatabaseId);
         SqliteConnection.ClearPool(probe);
     }

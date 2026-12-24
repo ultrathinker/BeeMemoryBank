@@ -6,6 +6,7 @@ using System.Text.Json;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Crypto;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -22,8 +23,9 @@ public sealed class BlindPhonePullClient(
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     /// <summary>
-    /// Called after every batch this client has persisted: each blob it stored, every <see cref="BatchEvents"/> events it applied, and the end of the page. The host that keeps count of
-    /// what the phone holds learns from it that the folders grew by more than the bytes that came in. An init property, not a constructor parameter: the heads' constructors do not change.
+    /// Called after each batch of work: a stored blob, every <see cref="BatchEvents"/> applied events, the end of the page. Only at the end of the page is what was done on disk
+    /// (a power cut may undo the newest of it before that). The host that keeps count of what the phone holds learns from it that the folders grew by more than the bytes that came in.
+    /// An init property, not a constructor parameter: the heads' constructors do not change.
     /// </summary>
     public Action? AfterBatch { get; init; }
 
@@ -45,10 +47,13 @@ public sealed class BlindPhonePullClient(
         var position = await positions.GetAsync(target.NodeId);
         var after = position?.LastSequenceNum ?? 0;
         var events = await PullAsync(http, target.Address, token, after, ct);
-        await BlobTransport.FetchForAsync(http, target.Address, token, events,
-            services.GetRequiredService<IBlobRepository>(), logger, ct, AfterBatch);
-
         var applier = services.GetRequiredService<EventApplier>();
+        // What the page writes is put on disk once, before the cursor moves over it (batch.Persist).
+        using var batch = applier.BeginReceiveBatch();
+        using (ReceiveBatch.Defer())
+            await BlobTransport.FetchForAsync(http, target.Address, token, events,
+                services.GetRequiredService<IBlobRepository>(), logger, ct, AfterBatch);
+
         var eventLog = services.GetRequiredService<IEventLogRepository>();
         var quarantine = services.GetRequiredService<ISyncQuarantineRepository>();
         var last = after;
@@ -99,13 +104,14 @@ public sealed class BlindPhonePullClient(
             }
         }
 
+        batch.Persist();
         await positions.UpsertAsync(new SyncPosition
         {
             RemoteNodeId = target.NodeId,
             LastSequenceNum = last,
             UpdatedAt = DateTime.UtcNow
         });
-        AfterBatch?.Invoke(); // the page: what it applied and the cursor are on disk
+        AfterBatch?.Invoke(); // the page: what it applied is on disk and the cursor is written
         if (stopped is not null) ExceptionDispatchInfo.Capture(stopped).Throw();
         await ReportPositionAsync(http, target.Address, token, last, declared ?? SyncProtocolVersion.Current, ct);
     }

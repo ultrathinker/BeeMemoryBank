@@ -2,7 +2,6 @@ using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -18,7 +17,7 @@ namespace BeeMemoryBank.Mobile.Pages;
 /// beside its label, the master password with one line under it, this phone's name, Join, the explanation folded under
 /// "More". No hint on join - the computer's password is reused, the core accepts a null hint. The create mode keeps its
 /// hint (a new standalone vault on this phone). Right after a join or a create the database is encrypted with no button
-/// (PhoneSealing); an unlock never encrypts.
+/// (PhoneEncryption); what cuts that short, the next sign-in finishes.
 /// </summary>
 public partial class SetupPage : ContentPage
 {
@@ -26,15 +25,17 @@ public partial class SetupPage : ContentPage
     private readonly SessionService _session;
     private readonly PostUnlockRouter _router;
     private readonly IServiceProvider _services;
+    private readonly PhoneEncryption _encryption;
     private bool _busy;
-    private string? _sealProblem;
 
-    public SetupPage(NodeSetupService setupSvc, SessionService session, PostUnlockRouter router, IServiceProvider services)
+    public SetupPage(NodeSetupService setupSvc, SessionService session, PostUnlockRouter router, PhoneEncryption encryption,
+        IServiceProvider services)
     {
         InitializeComponent();
         _setupSvc = setupSvc;
         _session = session;
         _router = router;
+        _encryption = encryption;
         _services = services;
         ModeSegments.Items = [AppStrings.Get("SetupModeJoin"), AppStrings.Get("SetupModeCreate")];
         ModeSegments.SelectedIndex = 0;
@@ -212,92 +213,17 @@ public partial class SetupPage : ContentPage
 
             // Every database is encrypted, no button: right after a create or a join,
             // behind its own "please wait" pop-up; a failure is said over the notes after the routing.
-            await EncryptIfNeededAsync();
+            var sealProblem = await _encryption.RunIfOwedAsync();
 
             // After the pop-up is gone: a navigation under a modal page is not reliable.
             RequestBatteryOptimizationException();
             await Permissions.RequestAsync<Permissions.PostNotifications>();
             await _router.RouteAsync();
-            if (_sealProblem is not null && Shell.Current?.CurrentPage is { } page)
-                await AppDialog.AlertAsync(page, AppStrings.Get("AutoEncryptTitle"), _sealProblem);
+            await PhoneEncryption.SayAsync(sealProblem);
         }
         finally
         {
             _busy = false;
-        }
-    }
-
-    /// <summary>
-    /// The phone's database encrypted right after a create or a join (the iPhone's AppFlow.EncryptThenShowMainAsync,
-    /// same rules): behind the busy pop-up with the screen kept on; a failure is written to the app's log file and
-    /// said in a dialog over the notes. An unlock never comes here.
-    /// </summary>
-    private async Task EncryptIfNeededAsync()
-    {
-        _sealProblem = null;
-        var sealing = _services.GetRequiredService<PhoneSealing>();
-        if (!sealing.IsNeeded) return;
-        await BusyAction.RunAsync(null, async busy =>
-        {
-            DeviceDisplay.Current.KeepScreenOn = true;
-            try
-            {
-                var run = sealing.SealAsync(await StartsNetworkAsync());
-                while (!run.IsCompleted)
-                {
-                    if (sealing.Progress is { } p) busy.Report(p.Done, p.Step);
-                    await Task.WhenAny(run, Task.Delay(400));
-                }
-                await run;
-            }
-            catch (PhoneSealingException ex)
-            {
-                _sealProblem = ex.Code == PhoneSealingException.OldNetwork
-                    ? AppStrings.Get("AutoEncryptOldNetwork")
-                    : AppStrings.Format("AutoEncryptFailed", ex.Message);
-                NoteEncryptionFailure(ex.Code + ": " + ex.Message);
-            }
-            finally
-            {
-                DeviceDisplay.Current.KeepScreenOn = false;
-            }
-        }, new BusyOptions
-        {
-            Long = true,
-            Title = AppStrings.Get("AutoEncryptTitle"),
-            Message = AppStrings.Get("AutoEncryptMessage"),
-            Result = (ok, text) =>
-            {
-                if (ok) return;
-                // This path is a failure that is NOT a PhoneSealingException with our own text: the dialog says our own calm sentence,
-                // never the raw exception text; the detail goes to the app's log file.
-                _sealProblem = AppStrings.Format("AutoEncryptFailed", AppStrings.Get("AutoEncryptFailedReason"));
-                NoteEncryptionFailure(text);
-            },
-        });
-    }
-
-    /// <summary>A vault alone on this phone (no other device in its list) starts its own network, so it may switch the new sync format on.</summary>
-    private async Task<bool> StartsNetworkAsync()
-    {
-        using var scope = _services.CreateScope();
-        var self = (await scope.ServiceProvider.GetRequiredService<BeeMemoryBank.Core.Interfaces.INodeIdentityRepository>().GetAsync())?.NodeId;
-        var peers = await scope.ServiceProvider.GetRequiredService<BeeMemoryBank.Core.Interfaces.IWhitelistRepository>().GetAllActiveAsync();
-        return peers.All(p => p.NodeId == self);
-    }
-
-    /// <summary>The last reason the database could not be encrypted, beside the vault folder (no note text, no key, no password).</summary>
-    private static void NoteEncryptionFailure(string reason)
-    {
-        System.Diagnostics.Debug.WriteLine("Phone database encryption failed: " + reason);
-        try
-        {
-            File.WriteAllText(Path.Combine(FileSystem.AppDataDirectory, "encrypt-last-error.txt"),
-                DateTime.UtcNow.ToString("O") + " " + reason + System.Environment.NewLine);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Only a diagnostic: the dialog has said it already.
         }
     }
 

@@ -292,13 +292,13 @@
     <value>Названия, папки и, с включённым переключателем, текст статей. Поиск по смыслу выполняется на ваших компьютерах.</value>
   </data>
   <data name="TrashDesc" xml:space="preserve">
-    <value>Статьи, удалённые на любом из ваших устройств. Восстановление создаёт копию с именем [RESTORED] на верхнем уровне; очистка корзины выполняется на компьютере.</value>
+    <value>Статьи, удалённые на любом из ваших устройств. Восстановление создаёт копию с именем [RESTORED] в той папке, где статья была; очистка корзины выполняется на компьютере.</value>
   </data>
   <data name="RestoredTitle" xml:space="preserve">
     <value>Восстановлено</value>
   </data>
   <data name="RestoredFormat" xml:space="preserve">
-    <value>«[RESTORED] {0}» — в начале ваших статей.</value>
+    <value>«[RESTORED] {0}» — снова в своей папке.</value>
   </data>
   <data name="OpenLinkTitle" xml:space="preserve">
     <value>Открыть ссылку</value>
@@ -716,7 +716,7 @@
     <value>Удалить папку?</value>
   </data>
   <data name="DeleteFolderDesc" xml:space="preserve">
-    <value>Папка и её подпапки будут удалены на всех ваших устройствах. Статьи внутри будут перемещены в корень.</value>
+    <value>Папка и её подпапки будут удалены на всех ваших устройствах. Статьи внутри не удаляются: они переезжают в корень, и их увидят все, кому виден корень.</value>
   </data>
   <data name="AllTags" xml:space="preserve">
     <value>Все теги</value>
@@ -747,6 +747,9 @@
   </data>
   <data name="AddTag" xml:space="preserve">
     <value>Добавить</value>
+  </data>
+  <data name="TrashFolderGone" xml:space="preserve">
+    <value>Папки, в которой была эта статья, больше нет. Выберите, в какую папку её восстановить.</value>
   </data>
   <data name="ChooseFolder" xml:space="preserve">
     <value>Выбрать папку</value>

@@ -401,6 +401,271 @@ public class PhoneVaultLifecycleTests
         app.Gate.IsSealed.Should().BeFalse();
     }
 
+    private static string Owed(string dir) => Path.Combine(dir, PhoneVaultLifecycle.EncryptionOwedFile);
+
+    /// <summary>A vault made on this phone by the app's own setup, with a note, left before its encryption ran; the app process then ends.</summary>
+    private static async Task<(string Dir, Guid Note, GuardedKeychain Keychain)> NewVaultLeftPlainAsync(string name, bool faceId = false)
+    {
+        var keychain = new GuardedKeychain();
+        await using var app = await PhoneApp.StartAsync(TestFolders.New(name));
+        await app.Vault.CreateAsync("Test iPhone", Password, "A hint for the owed seal");
+        var note = await app.Notes.SaveAsync(null, Canary, "/", Canary + " in the body");
+        if (faceId) await new QuickUnlock(keychain, app.Services).EnableAsync();
+        await app.Lifecycle.OnBackgroundAsync();
+        return (app.Dir, note, keychain);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_encryption_that_was_cut_short_is_done_at_the_next_sign_in(bool faceId)
+    {
+        var (dir, note, keychain) = await NewVaultLeftPlainAsync("phone-owed-" + (faceId ? "faceid" : "password"), faceId);
+        File.Exists(Owed(dir)).Should().BeTrue("the setup wrote down that this database is owed its encryption");
+
+        await using var app = await PhoneApp.StartAsync(dir);
+        var sealing = new PhoneSealing(app.Services);
+        sealing.IsOwed.Should().BeFalse("nothing can be done while the vault is locked");
+        if (faceId) (await new QuickUnlock(keychain, app.Services).UnlockAsync("Open your memory bank")).Should().Be(QuickUnlockResult.Unlocked);
+        else (await app.Vault.UnlockAsync(Password)).Should().BeTrue();
+        sealing.IsOwed.Should().BeTrue();
+
+        (await sealing.SealOwedAsync()).Should().BeTrue();
+
+        app.Gate.IsSealed.Should().BeTrue();
+        File.Exists(Owed(dir)).Should().BeFalse("paid");
+        sealing.IsOwed.Should().BeFalse();
+        (await app.Notes.GetAsync(note))!.Body.Should().Contain(Canary);
+        AnyFileHoldsCanary(dir).Should().BeFalse("no plain copy is left");
+        if (faceId)
+        {
+            await app.Lifecycle.OnBackgroundAsync();
+            (await new QuickUnlock(keychain, app.Services).UnlockAsync("Open your memory bank")).Should().Be(QuickUnlockResult.Unlocked, "Face ID opens it as before");
+            await WaitForOpenAsync(app);
+        }
+    }
+
+    [Fact]
+    public async Task A_vault_that_locked_before_its_encryption_began_keeps_the_promise()
+    {
+        await using var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-locked"));
+        await app.Vault.CreateAsync("Test iPhone", Password, "A hint for the owed seal");
+        var sealing = new PhoneSealing(app.Services);
+        app.Vault.Lock();
+
+        (await sealing.SealOwedAsync()).Should().BeFalse("nothing was encrypted, and nobody is told it was");
+
+        File.Exists(Owed(app.Dir)).Should().BeTrue();
+        (await app.Vault.UnlockAsync(Password)).Should().BeTrue();
+        (await sealing.SealOwedAsync()).Should().BeTrue();
+        app.Gate.IsSealed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_plain_vault_from_an_older_build_is_not_converted()
+    {
+        // An older build wrote no promise; its setup is the core's own, without the phone's step around it.
+        await using var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-old-build"));
+        using (var scope = app.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<InitializationService>()
+                .InitializeAsync("Test iPhone", "Test iPhone", Password, canGenerateEmbeddings: false, passwordHint: "A hint of an old build");
+        var again = async () =>
+        {
+            using var scope = app.Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<NodeSetupService>().InitAsync("Test iPhone", Password, "A hint of a new build");
+        };
+        await again.Should().ThrowAsync<InvalidOperationException>("a phone that holds a vault is not set up over");
+        File.Exists(Owed(app.Dir)).Should().BeFalse("a refused setup promises nothing about a database it did not make");
+
+        (await app.Vault.UnlockAsync(Password)).Should().BeTrue();
+        var sealing = new PhoneSealing(app.Services);
+        sealing.IsOwed.Should().BeFalse();
+        (await sealing.SealOwedAsync()).Should().BeFalse();
+        app.Gate.IsSealed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task The_refusal_of_a_network_on_the_old_sync_format_is_said_once()
+    {
+        await using var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-old-network"));
+        await app.Vault.CreateAsync("Test iPhone", Password, "A hint for the old network");
+        // Another device is in the list: this phone no longer starts a network of its own and switches nothing on for others.
+        using (var scope = app.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IWhitelistRepository>().CreateAsync(new WhitelistEntry
+            {
+                NodeId = Guid.NewGuid(), DisplayName = "A laptop", Ed25519PublicKey = RandomNumberGenerator.GetBytes(32), Status = "A",
+                CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+            });
+        var sealing = new PhoneSealing(app.Services);
+
+        var act = () => sealing.SealOwedAsync();
+
+        (await act.Should().ThrowAsync<PhoneSealingException>()).Which.Code.Should().Be(PhoneSealingException.OldNetwork);
+        sealing.IsOwed.Should().BeFalse("it is not said again at every sign-in");
+        File.Exists(Owed(app.Dir)).Should().BeFalse();
+        (await sealing.SealOwedAsync()).Should().BeFalse();
+        app.Gate.IsSealed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_refusal_of_any_other_kind_is_tried_again_at_the_next_sign_in()
+    {
+        var environment = new Env { IsForeground = false };
+        await using var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-retry"), environment);
+        await app.Vault.CreateAsync("Test iPhone", Password, "A hint for the retry");
+        var sealing = new PhoneSealing(app.Services);
+
+        var act = () => sealing.SealOwedAsync();
+
+        await act.Should().ThrowAsync<Exception>("the app is not in front");
+        sealing.IsOwed.Should().BeTrue();
+        environment.IsForeground = true;
+        app.Vault.Lock();
+        (await app.Vault.UnlockAsync(Password)).Should().BeTrue();
+        (await sealing.SealOwedAsync()).Should().BeTrue();
+        app.Gate.IsSealed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_second_sign_in_waits_for_the_encryption_an_earlier_one_runs()
+    {
+        await using var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-twice"));
+        await app.Vault.CreateAsync("Test iPhone", Password, "A hint for two callers");
+        var sealing = new PhoneSealing(app.Services);
+
+        var first = sealing.SealOwedAsync();
+        sealing.IsOwed.Should().BeTrue("while it runs, the notes are still held back");
+        var second = sealing.SealOwedAsync();
+
+        (await second).Should().BeFalse("there was nothing left for it to do");
+        app.Gate.IsSealed.Should().BeTrue("it came back only when the first had finished");
+        (await first).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_promise_left_beside_an_encrypted_database_goes_at_the_next_start()
+    {
+        // The app was killed between the swap of the encrypted database into place and the removal of the promise.
+        string dir;
+        await using (var app = await SealedAppAsync("phone-owed-stale"))
+        {
+            dir = app.Dir;
+            File.WriteAllText(Owed(dir), "create");
+            new PhoneSealing(app.Services).IsOwed.Should().BeFalse("an ordinary sign-in of an encrypted phone does nothing new");
+        }
+
+        await using var next = await PhoneApp.StartAsync(dir);
+
+        File.Exists(Owed(dir)).Should().BeFalse("the start drops it: no window and no wait at the sign-in");
+        (await next.Vault.UnlockAsync(Password)).Should().BeTrue();
+    }
+
+    /// <summary>A phone as a join that was cut short leaves it: the join's note, the first sync not marked done.</summary>
+    private static void LeaveAsACutJoin(PhoneApp app)
+    {
+        File.WriteAllText(Owed(app.Dir), "join");
+        using var connection = app.Services.GetRequiredService<BeeMemoryBank.Storage.Sqlite.DbConnectionFactory>().CreateConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE tbl_node_identity SET initial_sync_completed = 0";
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>What the snapshot of a join brings into the database: the network's activation of the sync format.</summary>
+    private static async Task BringTheActivationAsync(PhoneApp app)
+    {
+        using var scope = app.Services.CreateScope();
+        var outcome = await scope.ServiceProvider.GetRequiredService<BeeMemoryBank.Vault.Metadata.MetadataActivationService>().ActivateAsync("test");
+        outcome.Activated.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_join_cut_short_after_its_data_arrived_is_encrypted_at_the_next_sign_in()
+    {
+        // The app was killed after the snapshot was in and before the first sync was marked done; an iPhone never marks it afterwards.
+        string dir;
+        await using (var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-cut-join")))
+        {
+            await app.Vault.CreateAsync("Test iPhone", Password, "A hint for the cut join");
+            await BringTheActivationAsync(app);
+            LeaveAsACutJoin(app);
+            await app.Lifecycle.OnBackgroundAsync();
+            dir = app.Dir;
+        }
+
+        await using var next = await PhoneApp.StartAsync(dir);
+        (await next.Vault.UnlockAsync(Password)).Should().BeTrue();
+        var sealing = new PhoneSealing(next.Services);
+        sealing.IsOwed.Should().BeTrue();
+
+        (await sealing.SealOwedAsync()).Should().BeTrue();
+
+        next.Gate.IsSealed.Should().BeTrue();
+        File.Exists(Owed(dir)).Should().BeFalse();
+
+        // Android still has its first sync to finish, on the encrypted database: it reads and marks it after a lock, and "cancel and delete"
+        // takes the whole vault.
+        await next.Lifecycle.OnBackgroundAsync();
+        (await next.Vault.UnlockAsync(Password)).Should().BeTrue();
+        await WaitForOpenAsync(next);
+        using (var scope = next.Services.CreateScope())
+        {
+            var nodes = scope.ServiceProvider.GetRequiredService<INodeIdentityRepository>();
+            (await nodes.GetAsync())!.InitialSyncCompleted.Should().BeFalse();
+            await nodes.MarkInitialSyncCompletedAsync();
+            (await nodes.GetAsync())!.InitialSyncCompleted.Should().BeTrue();
+        }
+        await next.Lifecycle.ReturnToPlainAsync(dir);
+        File.Exists(Path.Combine(dir, VaultStoreFiles.Database)).Should().BeFalse();
+        File.Exists(Path.Combine(dir, VaultStoreFiles.Boot)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_join_whose_data_has_not_arrived_waits_without_a_word_and_is_encrypted_once_it_has()
+    {
+        await using var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-waiting-join"));
+        await app.Vault.CreateAsync("Test iPhone", Password, "A hint for the waiting join");
+        LeaveAsACutJoin(app);
+        var sealing = new PhoneSealing(app.Services);
+
+        sealing.IsOwed.Should().BeFalse("nothing can be encrypted yet: no pop-up, the sign-in goes on");
+        (await sealing.SealOwedAsync()).Should().BeFalse("and no refusal of an old network");
+        app.Gate.IsSealed.Should().BeFalse();
+        File.Exists(Owed(app.Dir)).Should().BeTrue();
+
+        await BringTheActivationAsync(app);
+        app.Vault.Lock();
+        (await app.Vault.UnlockAsync(Password)).Should().BeTrue();
+
+        sealing.IsOwed.Should().BeTrue();
+        (await sealing.SealOwedAsync()).Should().BeTrue();
+        app.Gate.IsSealed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_create_that_failed_before_it_wrote_anything_leaves_no_promise()
+    {
+        await using var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-failed-create"));
+        using var scope = app.Services.CreateScope();
+        var setup = scope.ServiceProvider.GetRequiredService<NodeSetupService>();
+
+        var create = () => setup.InitAsync("", Password, "A hint of a create that fails");
+
+        await create.Should().ThrowAsync<ArgumentException>();
+        File.Exists(Owed(app.Dir)).Should().BeFalse("beside no database it would later mark one this build did not make");
+    }
+
+    [Fact]
+    public async Task A_wipe_takes_the_promise_with_it()
+    {
+        await using var app = await PhoneApp.StartAsync(TestFolders.New("phone-owed-wipe"));
+        await app.Vault.CreateAsync("Test iPhone", Password, "A hint for the wipe");
+        File.Exists(Owed(app.Dir)).Should().BeTrue();
+
+        await app.Lifecycle.ReturnToPlainAsync(app.Dir);
+
+        File.Exists(Owed(app.Dir)).Should().BeFalse("it goes with the data it speaks of");
+    }
+
     [Fact]
     public async Task An_older_quick_unlock_whose_key_does_not_open_this_vault_is_turned_off_and_the_phone_stays_closed()
     {

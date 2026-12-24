@@ -22,6 +22,7 @@ public static class PhoneWipe
             await lifecycle.ReturnToPlainAsync(DataDirectory);
             return;
         }
+        BeeMemoryBank.Storage.Sqlite.ReceiveBatch.ReleaseIdle(); // a page being received keeps connections that no pool clears
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         PhoneVaultLifecycle.DeleteVaultFiles(DataDirectory);
     }

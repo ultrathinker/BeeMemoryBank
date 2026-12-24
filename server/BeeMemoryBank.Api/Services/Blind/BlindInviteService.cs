@@ -104,12 +104,12 @@ public sealed class BlindInviteRateLimits(TimeProvider? time = null)
         var perCaller = route == BlindInviteRoute.Redeem ? Redeem : Status;
         var budget = route == BlindInviteRoute.Redeem ? RedeemBudget : StatusBudget;
         var caller = BlindInviteCaller.KeyOf(remote);
-        if (!perCaller.TryAcquire(caller))
+        if (!perCaller.TryAcquire(caller, out var attempt))
             return BlindInviteAdmission.Refused(429, (int)Math.Ceiling((perCaller.RetryAfter(caller) ?? TimeSpan.FromMinutes(1)).TotalSeconds), TooManyMessage);
 
         var entry = budget.TryEnter();
         if (entry.Allowed) return BlindInviteAdmission.Admitted(entry);
-        perCaller.Refund(caller);
+        perCaller.Refund(caller, attempt);
         return BlindInviteAdmission.Refused(entry.Status, entry.RetryAfterSeconds, entry.Status == 503 ? BusyMessage : TooManyMessage);
     }
 
@@ -787,8 +787,16 @@ public sealed class BlindInviteService(
         if (await RefusingPeerAsync(sp) is { } refusing)
         {
             if (_heldForRights.TryAdd(inviteId, true))
-                await AuditAsync(sp, inviteId, "invite_confirm_held", "system",
-                    $"Confirmation of invitation {Short(inviteId)} waits. {OwnAdminRights.Explain(refusing)}");
+                try
+                {
+                    await AuditAsync(sp, inviteId, "invite_confirm_held", "system",
+                        $"Confirmation of invitation {Short(inviteId)} waits. {OwnAdminRights.Explain(refusing)}");
+                }
+                catch
+                {
+                    _heldForRights.TryRemove(inviteId, out _);   // the line was not written: the next sweep writes it
+                    throw;
+                }
             throw new BlindInviteException(OwnAdminRights.Explain(refusing), 409, stillOpen: true);
         }
         try
@@ -1093,7 +1101,7 @@ public sealed class BlindInviteService(
         {
             if (activeHere) await OwnAdminRights.RevokeHereAsync(whitelist, nodeId);
             await AuditAsync(sp, row.InviteId, "invite_revoked_here_only", "system",
-                $"The device of invitation {Short(row.InviteId)} was removed on this device only. {OwnAdminRights.Explain(refusing)}");
+                $"The device of invitation {Short(row.InviteId)} {(activeHere ? "was removed on this device only" : "was not active on this device, and the others were not told")}. {OwnAdminRights.Explain(refusing)}");
         }
         else
         {

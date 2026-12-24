@@ -138,6 +138,16 @@ public class BeeWriteTools(
         return written.Ok ? $"Updated article {id}" : Refusal(id, written);
     }
 
+    /// <summary>Why a rename or move cannot be made, in words the caller can act on; null when nothing is in the way.</summary>
+    private async Task<string?> FolderPathRefusalAsync(BeeMemoryBank.Core.Models.Folder folder, string newPath)
+    {
+        var (closedSubfolder, nameTaken) = await folderSvc.PathChangeBlockersAsync(folder.Id, newPath);
+        // Which closed folder it is, is not said: the caller may not be allowed to know of it.
+        return closedSubfolder ? "Access denied: this folder contains a folder you may not change, so it cannot be renamed or moved."
+            : nameTaken ? "Error: a folder with this name already exists there."
+            : null;
+    }
+
     [McpServerTool(Name = "bee_move_folder")]
     [Description(
         "Move a folder (and all its articles) to a new parent folder.\n" +
@@ -149,15 +159,18 @@ public class BeeWriteTools(
         [Description("Current full path of the folder to move, e.g. /Work/Docs")] string path,
         [Description("Full path of the destination parent folder, e.g. /Archive")] string newParentPath)
     {
+        if (FolderService.MoveParent(newParentPath) is not { } newParent)
+            return "Error: " + FolderService.BadMoveParent;
+
         try
         {
             var folder = await folderRepo.GetByPathAsync(path);
             if (folder == null)
                 return $"Error: folder '{path}' not found";
 
-            var folderName = path.TrimEnd('/').Split('/').Last();
-            var newPath = newParentPath.TrimEnd('/') + "/" + folderName;
-            await folderSvc.MoveAsync(folder.Id, newParentPath);
+            if (await FolderPathRefusalAsync(folder, await folderSvc.MoveTargetAsync(folder, newParent)) is { } refusal)
+                return refusal;
+            var newPath = await folderSvc.MoveAsync(folder.Id, newParent);
             return $"Moved folder '{path}' → '{newPath}'";
         }
         catch (UnauthorizedAccessException ex)
@@ -192,8 +205,10 @@ public class BeeWriteTools(
             var parentPath = folder.ParentPath ?? "";
             var resolvedNewPath = parentPath.TrimEnd('/') + "/" + newName;
 
-            await folderSvc.RenameAsync(folder.Id, newName);
-            return $"Renamed folder '{path}' → '{resolvedNewPath}'";
+            if (await FolderPathRefusalAsync(folder, resolvedNewPath) is { } refusal)
+                return refusal;
+            var renamed = await folderSvc.RenameAsync(folder.Id, newName);
+            return $"Renamed folder '{path}' → '{renamed}'";
         }
         catch (UnauthorizedAccessException ex)
         {

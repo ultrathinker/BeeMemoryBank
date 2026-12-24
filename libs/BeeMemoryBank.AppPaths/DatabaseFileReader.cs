@@ -137,7 +137,10 @@ static class DatabaseFileReader
         }
     }
 
-    /// <summary>Runs <paramref name="read"/>, again after a short wait while the file refuses; the last refusal is thrown. A missing file is not waited for.</summary>
+    /// <summary>
+    /// Runs <paramref name="read"/>, again after a short wait while the file refuses; the last refusal is thrown. A missing file is not waited for,
+    /// nor is one refused because too many are held open: that does not end by itself.
+    /// </summary>
     public static T WaitWhileBusy<T>(Func<T> read)
     {
         for (var attempt = 0; ; attempt++)
@@ -147,7 +150,7 @@ static class DatabaseFileReader
                 return read();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < WaitsMs.Length
-                                       && ex is not (FileNotFoundException or DirectoryNotFoundException))
+                                       && ex is not (FileNotFoundException or DirectoryNotFoundException or HeldFilesLimitException))
             {
                 Thread.Sleep(WaitsMs[attempt]);
             }
@@ -157,6 +160,7 @@ static class DatabaseFileReader
     /// <summary>What to say about a refused read: never the exception's own text, which may carry a path.</summary>
     private static string Why(Exception ex) => ex switch
     {
+        HeldFilesLimitException => $"too many hard-linked files are already held open (limit {MaxKeptHardLinks})",
         UnauthorizedAccessException => "access to it is denied",
         IOException io when (io.HResult & 0xFFFF) is 32 or 33 => "another program is using it",
         _ => "it cannot be read: " + ex.GetType().Name,
@@ -171,6 +175,9 @@ static class DatabaseFileReader
         public readonly bool IsLiveName = isLiveName;
         public int Readers;
     }
+
+    /// <summary>Opening one more file of a second name would pass the number of descriptors this process keeps.</summary>
+    private sealed class HeldFilesLimitException(string message) : IOException(message);
 
     private const int MaxKeptHardLinks = 64;
     private static readonly List<Kept> KeptFiles = [];
@@ -215,7 +222,7 @@ static class DatabaseFileReader
             if (kept is null)
             {
                 if (!isLiveName && KeptHardLinkCount() >= MaxKeptHardLinks)
-                    throw new IOException(
+                    throw new HeldFilesLimitException(
                         $"Too many hard-linked files are already held open (limit {MaxKeptHardLinks}). Refusing to open {Path.GetFileName(path)} without risking SQLite locks.");
                 var handle = OpenWithoutLock(path);
                 kept = new Kept(handle, FileIdentity.TryGet(handle) ?? now, isLiveName);

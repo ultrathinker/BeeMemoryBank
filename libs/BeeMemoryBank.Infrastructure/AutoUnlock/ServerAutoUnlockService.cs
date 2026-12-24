@@ -419,6 +419,7 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
         }
         DeleteRecordFile();
         WipeNodeKeyFile();
+        _unfinishedRenewal = null;   // the option is off: there is no new secret to move
         _logger?.LogWarning("Start unlocked after a restart was switched off: a server slot without a matching enable record came with restored or copied data.");
     }
 
@@ -426,6 +427,7 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
     {
         DeleteRecordFile();
         WipeNodeKeyFile();
+        _unfinishedRenewal = null;
         _logger?.LogInformation("Start unlocked after a restart: an enable record without a slot was removed.");
     }
 
@@ -470,7 +472,7 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
 
     /// <summary>
     /// <c>Enabled</c> is true only when the slot, the key file and the enable record agree; for an <c>off</c> node nothing is read beyond the
-    /// evaluation. The one-time notice is returned once.
+    /// evaluation. The one-time notice is returned once; while an unfinished renewal is said in its place it is kept for later.
     /// </summary>
     public async Task<ServerAutoUnlockStatus> GetStatusAsync(CancellationToken ct = default)
     {
@@ -502,8 +504,7 @@ public sealed class ServerAutoUnlockService : IServerAutoUnlockLocalState, IUnlo
                 foreach (var secret in secrets) CryptographicOperations.ZeroMemory(secret);
             }
         }
-        var once = Interlocked.Exchange(ref _notice, null);
-        var notice = _unfinishedRenewal ?? once;
+        var notice = _unfinishedRenewal ?? Interlocked.Exchange(ref _notice, null);
         return new ServerAutoUnlockStatus(Role, enabled, evaluation.State, ConfiguredKeyFilePath is not null, notice);
     }
 

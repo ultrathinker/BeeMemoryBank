@@ -9,6 +9,9 @@ public static class MauiProgram
 {
     public static MauiApp CreateMauiApp()
     {
+        // The shared screens ask the app how the iPhone looks and behaves: set before anything can show one.
+        PhoneLook.Current = new IosPhoneLook();
+
         var builder = MauiApp.CreateBuilder();
         builder.UseMauiApp<App>();
 

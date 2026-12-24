@@ -4,8 +4,8 @@
      scroll (both AutomationIds kept), the bottom navigation hidden. -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:controls="clr-namespace:BeeMemoryBank.FullIos.Controls"
-             xmlns:loc="clr-namespace:BeeMemoryBank.FullIos.Localization"
+             xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.FullIos.Pages.EditNotePage"
              Title="Edit"
              Shell.TabBarIsVisible="False">
@@ -36,7 +36,7 @@
             </VerticalStackLayout>
             <VerticalStackLayout Spacing="6">
                 <Label Text="{loc:Translate TagsLabel}" Style="{StaticResource FieldLabel}" />
-                <controls:WrapLayout x:Name="TagChips" Spacing="8" />
+                <shared:WrapLayout x:Name="TagChips" Spacing="8" />
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <Entry Grid.Column="0" x:Name="TagEntry" Placeholder="{loc:Translate AddTagPlaceholder}"
                            ReturnType="Done" Completed="OnAddTag" AutomationId="TagEntry" />
@@ -45,11 +45,11 @@
                 </Grid>
             </VerticalStackLayout>
             <VerticalStackLayout Spacing="6">
-                <controls:InfoRow Label="{loc:Translate ContentLabel}">
-                    <controls:InfoRow.Value>
-                        <controls:SegmentedControl x:Name="ModeSegments" />
-                    </controls:InfoRow.Value>
-                </controls:InfoRow>
+                <shared:InfoRow Label="{loc:Translate ContentLabel}">
+                    <shared:InfoRow.Value>
+                        <shared:SegmentedControl x:Name="ModeSegments" />
+                    </shared:InfoRow.Value>
+                </shared:InfoRow>
                 <!-- The formatting toolbar: heading, bold, list, link, image (the Android editor). -->
                 <Border x:Name="EditorToolbar"
                         BackgroundColor="{AppThemeBinding Light={StaticResource BmbSurfaceLight}, Dark={StaticResource BmbSurface}}"
@@ -107,12 +107,12 @@
                     <VerticalStackLayout x:Name="ProtectFields" IsVisible="False" Spacing="10">
                         <VerticalStackLayout Spacing="6">
                             <Label Text="{loc:Translate ArticlePasswordLabel}" Style="{StaticResource FieldLabel}" />
-                            <controls:PasswordBox x:Name="ProtectPassEntry" Placeholder="{loc:Translate ArticlePasswordPlaceholder}"
+                            <shared:PasswordBox x:Name="ProtectPassEntry" Placeholder="{loc:Translate ArticlePasswordPlaceholder}"
                                                   BackgroundColor="Transparent" AutomationId="ProtectPassEntry" />
                         </VerticalStackLayout>
                         <VerticalStackLayout Spacing="6">
                             <Label Text="{loc:Translate RepeatPasswordLabel}" Style="{StaticResource FieldLabel}" />
-                            <controls:PasswordBox x:Name="ProtectPass2Entry" Placeholder="{loc:Translate RepeatPasswordPlaceholder}"
+                            <shared:PasswordBox x:Name="ProtectPass2Entry" Placeholder="{loc:Translate RepeatPasswordPlaceholder}"
                                                   BackgroundColor="Transparent" AutomationId="ProtectPass2Entry" />
                         </VerticalStackLayout>
                         <VerticalStackLayout Spacing="6">

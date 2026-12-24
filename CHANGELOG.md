@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+#### 2.14.0 (2026-12-24)
+
+Folders and tags come out the same on every device, receiving changes is several times faster, and a phone's bank whose
+setup was cut short is encrypted at the next sign-in. One additive migration (059) brings the database schema to 59.
+**Update every node of a network together** (a node of 2.13.0 or older applies folder changes its own way until it is
+updated) and read the [upgrade notes](docs/deployment.md#upgrading-to-2140) first.
+
+### Changed
+
+- Devices that received the same changes now show the same folders and keep every article in the same folder, whatever
+  order the changes arrived in. What folders there are is computed from the whole history of changes.
+- Two different folders that are renamed or moved to one name on different devices stay two folders, shown as "name" and
+  "name (2)", each with its own access rules. Two folders created under one name are one, as before.
+- A folder made again, by you or by a new article, after it was deleted stays: a second deletion of the old folder that
+  arrives later does not take it.
+- A mirror of someone else's share gives way when a folder of your own bank takes its name: it moves beside it.
+- Receiving many changes from another node is several times faster, and an edit you make meanwhile no longer waits for
+  seconds.
+
+### Security
+
+- The title of a deleted article is shown by the rules of the folder it was deleted from, wherever that folder is now;
+  when the folder is gone, only to someone who sees the whole bank.
+- A rename or merge arriving from another device no longer moves a mirror of someone else's share.
+- A mirror that moves beside a folder of your own stays closed, or read-only, to whom it was, and takes no rule meant for
+  that folder.
+- Phones: a memory bank whose creation or joining was left before its database was encrypted (for example, to keep the
+  recovery key in another app) stayed unencrypted. It is now encrypted at the next sign-in. A bank already left so by an
+  older version is not converted: set the phone up again.
+
+### Fixed
+
+- Tags changed on several devices at once end up the same on them.
+- After a restore or a log compaction, new changes could be numbered below the data already there and lose to it.
+- A change made from the command line beside a running server could be numbered below the server's own changes.
+- Deleting an article that is already deleted changes nothing.
+- Creating a folder named "/" is refused instead of appearing to work.
+- Restoring a deleted article asks for a folder when the one it was in is gone.
+- When you delete a folder on a phone, the confirmation says who will see the articles that stay.
+- Android: the root and empty folders can be chosen as a destination.
+- A copy of the database is made before every update that changes it.
+- A refused sign-in no longer closes the database that another action has just opened.
+- When a node cannot open its database, the sign-in page says why, without naming files or folders.
+- "Delete forever" on a deleted folder also deletes the articles in the trash that came from it; on a live folder, also
+  those that came from its already deleted subfolders.
+- An article in the trash stays with its folder when two rows of that folder become one.
+- A sync stopped half way and run again could add a second copy of the same losing version to an article's history.
+- Removing a person: on a node the network no longer treats as an administrator, the page says why the removal waits, and
+  nothing is sent meanwhile. The review lists the same open invitations as the check of a server.
+- The notice that "Start unlocked" was switched off is no longer lost.
+- A computer that was off for a long time no longer reports a failed backup when a blind node already holds a newer copy.
+- Windows: a snapshot for a joining device is made, an uploaded one is accepted and a join is finished even while another
+  program is looking at the working file.
+- A node that is stopped right after a sign-in finishes its background work before it reports that it has stopped.
+- iPhone: the app built with the iOS 27 SDK no longer ends at launch.
+- iPhone: a join link opened during a slow start is no longer lost, and an unlock, a new vault or a join that ends after
+  iOS replaced the window no longer shows the notes or a recovery key in the new one.
+
 #### 2.13.0 (2026-12-23)
 
 A release of repairs. The whole program was reviewed end to end, and what the review found is fixed: changes that could

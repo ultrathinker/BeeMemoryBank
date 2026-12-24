@@ -7,6 +7,7 @@ using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Infrastructure.AutoUnlock;
 using BeeMemoryBank.Storage.Boot;
+using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Vault.Sealed;
 using Dapper;
@@ -702,7 +703,7 @@ public sealed partial class OffboardingService
 
         // Open invitations to blind copies.
         foreach (var (inviteId, label, createdBy) in await conn.QueryAsync<(string, string, string)>(
-                     "SELECT invite_id, label, created_by FROM tbl_blind_invite WHERE state IN ('issued', 'redeemed')"))
+                     $"SELECT invite_id, label, created_by FROM tbl_blind_invite WHERE {BlindInviteRepository.OpenWhere}", new { now = DateTime.UtcNow }))
         {
             var planted = person is { } p3 && createdBy == p3.ToString(CultureInfo.InvariantCulture);
             Add($"invite:{inviteId}", "invite", $"Invitation '{label}'", planted ? "Made by this person." : "An invitation nobody has finished yet.", planted);

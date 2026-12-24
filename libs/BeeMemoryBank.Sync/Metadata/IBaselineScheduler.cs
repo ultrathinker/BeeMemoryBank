@@ -38,7 +38,9 @@ public interface IBaselineScheduler
 /// <summary>What a blind host holds, for status and my-standing (spec 10). No note count by design.</summary>
 public sealed record BlindStoreSummary(
     Guid? BaselineId, Guid? BaselineProducer, DateTime? BaselineCreatedAt, int? KeyGeneration,
-    long DeltaCount, long DeltaBytes, long BlobCount, long BlobBytes, long StoredBytes);
+    long DeltaCount, long DeltaBytes, long BlobCount, long BlobBytes, long StoredBytes,
+    // The Lamport time the current baseline was cut at; null without one, and from a release that did not say.
+    long? BaselineCut = null);
 
 public interface IBlindStoreSummarySource
 {

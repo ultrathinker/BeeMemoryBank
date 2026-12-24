@@ -87,6 +87,7 @@ BeeMemoryBank.Core.Services.RemoteSnapshotFolder
 BeeMemoryBank.Core.Services.RemovedPersonEnforcer
 BeeMemoryBank.Core.Services.RestoreBootstrapMarker
 BeeMemoryBank.Core.Services.RestoreService
+BeeMemoryBank.Core.Services.RestoreService+FolderRequiredException
 BeeMemoryBank.Core.Services.RestoreService+RestoreArticleResult
 BeeMemoryBank.Core.Services.RestoreService+RestoreFolderResult
 BeeMemoryBank.Core.Services.RoleService

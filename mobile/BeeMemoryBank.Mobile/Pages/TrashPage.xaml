@@ -3,7 +3,7 @@
      same one the iPhone TrashPage uses), and the empty state. -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.Mobile.Pages.TrashPage"
              Title="{loc:Translate SettingsTrash}">
 

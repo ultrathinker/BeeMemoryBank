@@ -1,8 +1,8 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using BeeMemoryBank.Core.Models;
 using BeeMemoryBank.Core.Services;
+using BeeMemoryBank.TestSupport;
 using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace BeeMemoryBank.Integration.Tests;
@@ -47,7 +47,7 @@ public sealed class SetupKeepsInputTests : IAsyncLifetime
     [Fact]
     public async Task AJoinWithTwoDifferentPasswords_KeepsTheCodeTheNamesAndTheHint_ButNoPassword()
     {
-        var code = new JoinCode($"https://127.0.0.1:{FreePort()}", Token, Pin).ToString();
+        var code = new JoinCode(DeadPort.HttpsUrl, Token, Pin).ToString();
 
         var html = await PostAsync("Join", new()
         {
@@ -94,7 +94,7 @@ public sealed class SetupKeepsInputTests : IAsyncLifetime
     public async Task AJoinTheOtherNodeRefuses_KeepsWhatWasTyped()
     {
         // A valid code to a closed port: the Api is asked, and its refusal comes back to the page.
-        var code = new JoinCode($"https://127.0.0.1:{FreePort()}", Token, Pin).ToString();
+        var code = new JoinCode(DeadPort.HttpsUrl, Token, Pin).ToString();
 
         var html = await PostAsync("Join", new()
         {
@@ -213,15 +213,6 @@ public sealed class SetupKeepsInputTests : IAsyncLifetime
         using var answer = await browser.SendAsync(post);
         answer.StatusCode.Should().Be(HttpStatusCode.OK, "a refused form is shown again with the reason");
         return await answer.Content.ReadAsStringAsync();
-    }
-
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
     }
 
     private static string FindRepoRoot()

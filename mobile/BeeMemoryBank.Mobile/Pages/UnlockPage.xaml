@@ -5,8 +5,8 @@
      wires no pre-unlock hint reader (a deliberate decision is needed first). -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:controls="clr-namespace:BeeMemoryBank.Mobile.Controls"
-             xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+             xmlns:shared="clr-namespace:BeeMemoryBank.Phone.Shared.Controls;assembly=BeeMemoryBank.Phone.Shared"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.Mobile.Pages.UnlockPage"
              Title="Unlock"
              Shell.FlyoutBehavior="Disabled"
@@ -36,7 +36,7 @@
                 <VerticalStackLayout Spacing="14">
                     <VerticalStackLayout Spacing="4">
                         <Label Text="{loc:Translate MasterPasswordLabel}" Style="{StaticResource FieldLabel}" />
-                        <controls:PasswordBox x:Name="PasswordEntry" AutomationId="PasswordEntry"
+                        <shared:PasswordBox x:Name="PasswordEntry" AutomationId="PasswordEntry"
                                               Placeholder="{loc:Translate UnlockPasswordPlaceholder}"
                                               ReturnType="Done" />
                     </VerticalStackLayout>

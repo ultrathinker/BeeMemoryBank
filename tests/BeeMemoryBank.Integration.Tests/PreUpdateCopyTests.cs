@@ -201,11 +201,7 @@ public sealed class PreUpdateCopyTests(SealedNodeTemplate template, ActivatedPla
                 }
             }
         }
-        finally
-        {
-            SqliteConnection.ClearAllPools();
-            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-        }
+        finally { CleanUp(dir); }
     }
 
     // ---------------------------------------------------------------- encrypting an open node afterwards

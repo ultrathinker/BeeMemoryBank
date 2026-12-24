@@ -138,6 +138,7 @@ mobile/
 ├── BeeMemoryBank.Mobile/           — Android client (full node)
 ├── BeeMemoryBank.BlindMobile/      — Android blind copy
 ├── BeeMemoryBank.FullIos/          — iOS client (full node)
+├── BeeMemoryBank.Phone.Shared/     — what the two full phone apps share
 └── BeeMemoryBank.BlindIos/         — iOS blind copy
 ```
 

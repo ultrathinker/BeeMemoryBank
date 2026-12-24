@@ -192,7 +192,7 @@ public record OffboardingDto(
     Guid ProcessId, Guid PersonId, string Person, string Target, string? TargetRole, int Step, int StepCount, bool Open, bool DrivenHere, bool CanTakeOver,
     string? Outcome, DateTime StartedAt, DateTime? ClosedAt, string StartedBy, bool NeedsPassword, string Status,
     List<OffboardingStepDto> Steps, List<OffboardingReviewItemDto> Review, List<string> Bridges, List<string> Reminders,
-    List<OffboardingServerDto>? Servers = null);
+    List<OffboardingServerDto>? Servers = null, string? Blocked = null);
 
 /// <summary>The administrator's check of one shared server: <c>later</c>, <c>waiting</c>, <c>changed</c> or <c>clean</c>.</summary>
 public record OffboardingServerDto(Guid NodeId, string NodeName, string State, string Why, string? CheckedBy, DateTime? CheckedAt, bool CanConfirm);

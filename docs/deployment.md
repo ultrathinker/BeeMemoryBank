@@ -20,6 +20,34 @@
 | `BMB_TRUSTED_PROXIES` | API, Web | **Set this whenever a reverse proxy (including Docker port publishing) sits in front of the node.** Comma- or whitespace-separated IP addresses and/or CIDR networks whose `X-Forwarded-For` header is believed — e.g. `172.16.0.0/12` for the Docker bridge range. Without it every per-IP rate limit keys on the proxy's own address, so all clients share one bucket: a single anonymous caller can exhaust the sync-challenge budget and stall synchronization for the whole mesh, or the login budget for every user at once. Only one hop is trusted (`ForwardLimit = 1`), and an unparsable entry is logged and ignored rather than failing startup. Trust here is transitive — anything that can reach the port from a listed address can claim any client IP — so name the proxy or its network and nothing wider. Both processes announce what they ended up trusting on startup — `[forwarded-headers] Trusting X-Forwarded-For from: …`, or a line saying nothing is configured — so check the log after changing this rather than assuming it took. |
 | `BMB_TRUST_LOOPBACK_FORWARDED_HEADERS` | API, Web | Optional, `true`/unset. Believe `X-Forwarded-For` from loopback. For a proxy sharing the host with the node (the desktop app sets this itself). Independent of `BMB_TRUSTED_PROXIES`; either or both may be set. Not sufficient under Docker — published-port traffic arrives on the bridge interface, never on loopback. |
 
+## Upgrading to 2.14.0
+
+2.14.0 makes folders and tags come out the same on every device. The database schema goes to 59 (migration 059). It is
+additive, and there is nothing to confirm or re-issue afterwards.
+
+### Before you update
+
+1. **Take a snapshot of every full node** (Admin → Snapshots, `bmb snapshot create`) and keep it offline. A full node also
+   copies its database to `pre-update/` in the data folder before it changes it; leave room for that copy.
+2. Let the nodes sync with each other once, so that few folder changes made on the older version are still under way.
+3. A node that comes from a version before 2.13 reads [Upgrading to 2.13.0](#upgrading-to-2130) first.
+
+### Update every node
+
+Update servers, desktops, phones and blind copies **together**. Nodes of both versions keep syncing meanwhile, but a node
+of 2.13.0 or older applies folder changes its own way until it is updated: an article may show in another folder there, or
+here when the older node wrote it. No article or text is lost, and nothing closed is shown.
+
+### After the update
+
+- The first start (or the first sign-in on an encrypted node) records the folders and articles as they stand, so nothing
+  visible changes.
+- Two different folders that were given one name on different devices show as "name" and "name (2)". Rename one of them, or
+  move its articles, if you want one folder.
+- **Phones**: a memory bank whose creation or joining was left before its database was encrypted is encrypted at the next
+  sign-in from this version on. A bank that an older version left unencrypted is not converted: make sure that another
+  node holds everything, then remove the app's data and connect the phone again.
+
 ## Upgrading to 2.13.0
 
 2.13.0 is a release of repairs. The database schema goes to 58 (migrations 052 to 055, 057 and 058). Everything is
@@ -73,7 +101,8 @@ beyond the update itself** — no review is ever asked of it, and the shared-nod
    while it runs — do not interrupt it; a node closed mid-run is finished or undone at the next start. The Database
    encryption page shows the progress, or one calm line saying what is in the way (a blocker is retried at the next
    unlock). `bmb vault seal` remains for the command line. Phones encrypt themselves too, right after a create or a
-   join (no button); a plain phone copy left by an older build is set up again, not converted.
+   join (no button), and at a later sign-in when that was cut short (see "Phones" in [sealed-database.md](sealed-database.md));
+   a plain phone copy left by an older build is set up again, not converted.
 
 ### Update every node
 

@@ -305,10 +305,9 @@ public sealed class SealedCliTests : IDisposable
         output.ToString().Should().Contain("not_sealed");
     }
 
-    [Fact]
+    [WindowsOnlyFact]
     public async Task Rekey_on_a_busy_database_refuses_in_one_line_with_exit_3()
     {
-        if (!OperatingSystem.IsWindows()) return;
         (await PlainNode.InitAsync(_dir, "admin", Password)).Should().Be(0);
         var originalIn = Console.In;
         var originalErr = Console.Error;

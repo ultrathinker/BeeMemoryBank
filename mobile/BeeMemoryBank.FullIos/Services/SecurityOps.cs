@@ -115,6 +115,7 @@ public sealed class SecurityOps(IServiceProvider services)
         if (services.GetService<BeeMemoryBank.Vault.Sealed.PhoneVaultLifecycle>() is { } lifecycle)
             await lifecycle.OnBackgroundAsync();
         new FullVault(services).Lock();
+        BeeMemoryBank.Storage.Sqlite.ReceiveBatch.ReleaseIdle(); // a page being received keeps connections that no pool clears
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
 
         // Delete the app's own folder (database + sidecars + sealed files + media). A lingering

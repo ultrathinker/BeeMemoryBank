@@ -64,9 +64,10 @@ public partial class EventApplier
                 RowVersion.Of(tombstone.LamportTs, tombstone.SourceNodeId),
                 new RowVersion(evt.LamportTs, evt.NodeId)))
         {
-            logger.LogInformation(
-                "ArticleCreate {ArticleId} dropped: tombstone version ({TombstoneTs}, {TombstoneNode}) wins over event ({EventTs}, {EventNode})",
-                articleId, tombstone.LamportTs, tombstone.SourceNodeId, evt.LamportTs, evt.NodeId);
+            if (await articleRepo.GetByIdAsync(articleId, includeDeleted: true) == null)
+                await ArriveDeletedAsync(evt, p, tombstone);
+            else
+                await ApplyArticleUpdateCoreAsync(evt);
             return;
         }
 
@@ -93,13 +94,6 @@ public partial class EventApplier
             ProtectionHint = p.ProtectionHint
         };
 
-        // Folder auto-vivification stays outside the transaction below — same call as
-        // ArticleService.CreateAsync makes, for the same reason (see its comment): an ancestor
-        // folder vivified by an apply that later rolls back is an inert, harmless empty folder.
-        var folder = await PlaceArticleAsync(p.TreePath, evt);
-        article.FolderId = folder?.Id;
-        article.TreePath = folder?.Path ?? "/";
-
         var body = await PayloadToBodyAsync(articleId, p);
         var tags = (p.ConceptTags ?? []).ToList();
 
@@ -121,9 +115,14 @@ public partial class EventApplier
         {
             try
             {
+                var place = await PlaceArticleAsync(evt, p, tx);
+                (article.FolderId, article.TreePath) = (place.FolderId, place.Path);
                 await articleRepo.CreateAsync(article, tx);
                 await bodyRepo.UpsertAsync(body, tx);
                 await conceptTagService.SetForArticleAsync(articleId, tags, precomputedEmbeddings, tx);
+                // Written after a deletion that got here first: its mark goes with the article's arrival.
+                if (tombstone != null && article.Status == "A")
+                    await tombstoneRepo.DeleteAsync(articleId, tx);
                 tx.Commit();
             }
             catch
@@ -132,6 +131,7 @@ public partial class EventApplier
                 throw;
             }
         }
+        folderRepo.FoldersCommitted();
     }
 
     private async Task ApplyArticleUpdateAsync(SyncEvent evt)
@@ -145,30 +145,26 @@ public partial class EventApplier
         await ApplyArticleUpdateCoreAsync(evt);
     }
 
+    // The write whose folder has been recorded, so that noting its surroundings afterwards does not do it twice.
+    private Guid _placedEvent;
+
     /// <summary>
-    /// The folder an incoming article lands in, created if needed - or null for the root when the
-    /// article's folder was deleted by a delete that outranks this event. Mirror image of the
-    /// version check in ApplyFolderDeleteAsync, and it has to be: there a delete arriving after
-    /// the edit moves the article to '/' only if the delete is the newer of the two, so here an
-    /// edit arriving after the delete may revive the folder only if the edit is the newer one.
-    /// Only the article's own folder is compared, as there; ancestors come back with it through
-    /// EnsureExistsAsync, as a live subfolder keeps its parent there.
+    /// Records that the write saw its folder and returns the folder it means here; the root when that one is deleted. The
+    /// write makes the folder where there is none (FolderRepository).
     /// </summary>
-    private async Task<Folder?> PlaceArticleAsync(string treePath, SyncEvent evt)
+    private async Task<FolderPlace> PlaceArticleAsync(SyncEvent evt, ArticleEventPayload p, System.Data.IDbTransaction tx)
     {
-        if (treePath != "/" && await folderRepo.GetByPathAsync(treePath) == null)
+        var known = ArticleVersionToken.TryParse(p.FolderBase, out var lamportTs, out var node)
+            ? new RowVersion(lamportTs, node ?? Guid.Empty)
+            : (RowVersion?)null;
+        var place = await folderRepo.ApplyFolderWriteAsync(new ArticleFolderWrite(evt.ArticleId!.Value, p.TreePath, VersionOf(evt))
         {
-            var deleted = await folderRepo.GetLatestDeletedByPathAsync(treePath);
-            var write = new RowVersion(evt.LamportTs, evt.NodeId);
-            if (deleted != null &&
-                !ConflictResolver.IncomingWins(RowVersion.Of(deleted.LamportTs, deleted.SourceNodeId), write))
-                return null;
-            // The deleted row may have been purged since: the purge audit keeps its version for this.
-            if (await IsPurgedAsync(treePath, write, HardDeleteService.DeletedFolderPathTrace))
-                return null;
-        }
-        await folderRepo.EnsureExistsAsync(treePath, evt.NodeId);
-        return await folderRepo.GetByPathAsync(treePath);
+            FolderId = p.FolderId,
+            FolderKey = p.FolderKey,
+            KnownUpTo = known,
+        }, tx);
+        _placedEvent = evt.EventId;
+        return place;
     }
 
     private async Task ApplyArticleUpdateCoreAsync(SyncEvent evt)
@@ -179,31 +175,42 @@ public partial class EventApplier
         var tombstone = await tombstoneRepo.GetByEntityIdAsync(articleId);
         // Same rule as the create gate above, and it has to be the same or the two disagree about
         // the same pair of events depending only on which one arrived.
-        if (tombstone != null &&
+        var deletedSince = tombstone != null &&
             !ConflictResolver.IncomingWins(
                 RowVersion.Of(tombstone.LamportTs, tombstone.SourceNodeId),
-                new RowVersion(evt.LamportTs, evt.NodeId)))
+                new RowVersion(evt.LamportTs, evt.NodeId));
+
+        var existing = await articleRepo.GetByIdAsync(articleId, includeDeleted: true);
+        // An edit the deletion outranks does not bring the article back, but the trash shows the newest text written before
+        // the deletion, in whatever order the two came.
+        var trashed = deletedSince && existing is { Status: "D" };
+        if (existing == null)
+        {
+            // Article doesn't exist locally — create it (in the trash, if a deletion that got here first outranks this)
+            await ApplyArticleCreateCoreAsync(evt);
+            return;
+        }
+        // The folders and tags of a write that a deletion outranks are there all the same, as where it came first.
+        if (deletedSince) await NoteArticleSurroundingsAsync(evt);
+        if (deletedSince && !trashed)
         {
             logger.LogInformation(
                 "ArticleUpdate {ArticleId} dropped: tombstone version ({TombstoneTs}, {TombstoneNode}) wins over event ({EventTs}, {EventNode})",
-                articleId, tombstone.LamportTs, tombstone.SourceNodeId, evt.LamportTs, evt.NodeId);
-            return;
-        }
-
-        var existing = await articleRepo.GetByIdAsync(articleId, includeDeleted: true);
-        if (existing == null)
-        {
-            // Article doesn't exist locally — create it
-            await ApplyArticleCreateCoreAsync(evt);
+                articleId, tombstone!.LamportTs, tombstone.SourceNodeId, evt.LamportTs, evt.NodeId);
             return;
         }
 
         // Named once because the history rows below have to record the SAME version this comparison just ruled
         // against - that row is how a human recovers the text the article no longer shows.
-        var existingVersion = RowVersion.Of(existing.LamportTs, existing.SourceNodeId);
+        // The version of the text that stands there now: on a trashed row the row's own is the deletion's, so a row that
+        // says none (trashed before versions of texts were kept) has none, and any edit of it is newer.
+        var existingVersion = await articleRepo.GetTextVersionAsync(articleId)
+            ?? (trashed ? default : RowVersion.Of(existing.LamportTs, existing.SourceNodeId));
+        var rowVersion = RowVersion.Of(existing.LamportTs, existing.SourceNodeId);
+        var write = new RowVersion(evt.LamportTs, evt.NodeId);
         var sender = (await whitelistRepo.GetByNodeIdAsync(evt.NodeId))?.DisplayName;
 
-        if (ConflictResolver.IncomingWins(existingVersion, new RowVersion(evt.LamportTs, evt.NodeId)))
+        if (ConflictResolver.IncomingWins(trashed ? existingVersion : rowVersion, write))
         {
             var existingBody = await bodyRepo.GetByArticleIdAsync(existing.Id);
             var replacedTitle = existing.Title;
@@ -214,10 +221,13 @@ public partial class EventApplier
             var dropHistory = (!existing.Protected && p.Protected == true) || p.ProtectionReset == true;
 
             existing.Title = p.Title;
-            existing.TreePath = p.TreePath;
-            existing.Status = p.Status;
-            existing.LamportTs = evt.LamportTs;
-            existing.SourceNodeId = evt.NodeId;
+            if (!trashed)
+            {
+                existing.TreePath = p.TreePath;
+                existing.Status = p.Status;
+                existing.LamportTs = evt.LamportTs;
+                existing.SourceNodeId = evt.NodeId;
+            }
             existing.UpdatedAt = p.UpdatedAt;
             // Only touch the lock flag when the sender actually knows about it (HasValue). A
             // pre-2026-06 node omits it (null) → keep the existing flag so a title-only edit from an
@@ -227,12 +237,6 @@ public partial class EventApplier
                 existing.Protected = p.Protected.Value;
                 existing.ProtectionHint = p.ProtectionHint;
             }
-
-            // Folder auto-vivification stays outside the transaction — see the identical comment in
-            // ApplyArticleCreateCoreAsync.
-            var folder = await PlaceArticleAsync(p.TreePath, evt);
-            existing.FolderId = folder?.Id;
-            existing.TreePath = folder?.Path ?? "/";
 
             var body = await PayloadToBodyAsync(articleId, p);
             var tags = (p.ConceptTags ?? []).ToList();
@@ -250,7 +254,15 @@ public partial class EventApplier
             {
                 try
                 {
+                    // A trashed row does not move: its folder is the one the deletion saw, and says who may see its title.
+                    if (!trashed)
+                    {
+                        var place = await PlaceArticleAsync(evt, p, tx);
+                        (existing.FolderId, existing.TreePath) = (place.FolderId, place.Path);
+                    }
                     await articleRepo.UpdateAsync(existing, tx);
+                    if (trashed)
+                        await articleRepo.SetTextVersionAsync(articleId, write, tx);
                     await bodyRepo.UpsertAsync(body, tx);
                     await conceptTagService.SetForArticleAsync(articleId, tags, precomputedEmbeddings, tx);
 
@@ -258,7 +270,7 @@ public partial class EventApplier
                     {
                         await conflictRepo.PurgeHistoryAsync(articleId, tx);
                     }
-                    else if (existingBody != null && existingVersion.LamportTs > 0)
+                    else if (existingBody != null && (existingVersion.LamportTs > 0 || trashed))
                     {
                         // The 7-day copy of what stood here before, its title and folder included.
                         await conflictRepo.CreateAsync(
@@ -271,6 +283,11 @@ public partial class EventApplier
                                 sender, CreatedAt: null, KindOfReplaced(p.BaseVersion, existingVersion)), tx);
                     }
 
+                    // Brought back by an edit newer than the deletion: the mark of the deletion goes, as where the edit
+                    // arrived first, and in the same step.
+                    if (!trashed && tombstone != null && existing.Status == "A")
+                        await tombstoneRepo.DeleteAsync(articleId, tx);
+
                     tx.Commit();
                 }
                 catch
@@ -280,6 +297,7 @@ public partial class EventApplier
                 }
             }
 
+            folderRepo.FoldersCommitted();
             if (dropHistory)
             {
                 articleRepo.InvalidateVectorCache();
@@ -295,6 +313,11 @@ public partial class EventApplier
             var existingBody = await bodyRepo.GetByArticleIdAsync(articleId);
             var textDiffers = existingBody == null || !existingBody.Ciphertext.AsSpan().SequenceEqual(incomingBody.Ciphertext);
 
+            // This very write was applied here and the process stopped before it was recorded: the article shows it, or its
+            // copy and its history row are there (one transaction). Keeping it again would give the history the text twice.
+            if (write == (trashed ? existingVersion : rowVersion) && !textDiffers) return;
+            if (await conflictRepo.ExistsVersionAsync(articleId, write.LamportTs, write.SourceNodeId)) return;
+
             // Written without having seen the article's own version, so parallel to it — unless the sender says
             // nothing about what it edited, which is then not claimed.
             var kind = p.BaseVersion == null ? ReplacedKind.UnknownNotShown : ReplacedKind.ConflictNotShown;
@@ -302,12 +325,13 @@ public partial class EventApplier
             using var tx = conn.BeginWriteTransaction();
             try
             {
+                var path = (await PlaceArticleAsync(evt, p, tx)).Path;
                 if (textDiffers)
-                    await conflictRepo.AddReplacedTextAsync(new ReplacedText(articleId, p.Title, p.TreePath,
+                    await conflictRepo.AddReplacedTextAsync(new ReplacedText(articleId, p.Title, path,
                         incomingBody.Ciphertext, incomingBody.IV, incomingBody.EncryptedDek, incomingBody.DekIV,
                         sender, DateTime.UtcNow, kind), tx);
                 await conflictRepo.CreateAsync(
-                    ConflictCopy(incomingBody, new RowVersion(evt.LamportTs, evt.NodeId), p.Title, p.TreePath), tx);
+                    ConflictCopy(incomingBody, new RowVersion(evt.LamportTs, evt.NodeId), p.Title, path), tx);
                 tx.Commit();
             }
             catch
@@ -315,6 +339,8 @@ public partial class EventApplier
                 try { tx.Rollback(); } catch { /* SQLite may have already auto-rolled back; don't mask the real failure */ }
                 throw;
             }
+            // The write may have made a folder and moved a mirror out of its way.
+            folderRepo.FoldersCommitted();
         }
     }
 
@@ -360,23 +386,33 @@ public partial class EventApplier
     {
         var articleId = evt.ArticleId!.Value;
         var p = Deserialize<ArticleDeletePayload>(evt.Payload);
+        var version = new RowVersion(evt.LamportTs, evt.NodeId);
+        // Where the deleting node saw the article. A sender of release 2.12 or older says nothing, and the trash row then
+        // has no folder here: only someone who sees the whole bank is shown it.
+        var path = p.TreePath != null && !TreePathCanonicalizer.IsIllegal(p.TreePath) ? p.TreePath : null;
+        var mark = new Tombstone
+        {
+            ArticleId = articleId,
+            CreatedAt = p.DeletedAt,
+            ExpiresAt = p.DeletedAt.AddDays(60),
+            LamportTs = evt.LamportTs,
+            SourceNodeId = evt.NodeId,
+            FolderId = path == null ? null : p.FolderId,
+            TreePath = path
+        };
+        // Recorded whether or not this deletion is the one that stands: which place the trash row keeps is computed from
+        // all of them.
+        if (path != null)
+            await folderRepo.InWriteTransactionAsync(tx => folderRepo.ApplyFolderTrashAsync(
+                new ArticleFolderWrite(articleId, path, version) { FolderId = p.FolderId, FolderKey = p.FolderKey }, tx));
 
         var existing = await articleRepo.GetByIdAsync(articleId, includeDeleted: true);
         if (existing == null)
         {
             // Out-of-order: DELETE arrived before CREATE. Without recording a tombstone here,
             // a later CREATE would resurrect the article unconditionally — the delete would
-            // be permanently lost. Mirror the comment SoftDeletePlaceholderAsync pattern by
-            // writing a tombstone with the delete's lamport so a late CREATE goes through
-            // the LWW gate at the top of ApplyArticleCreateCoreAsync.
-            await tombstoneRepo.CreateAsync(new Tombstone
-            {
-                ArticleId = articleId,
-                CreatedAt = p.DeletedAt,
-                ExpiresAt = p.DeletedAt.AddDays(60),
-                LamportTs = evt.LamportTs,
-                SourceNodeId = evt.NodeId
-            });
+            // be permanently lost.
+            await tombstoneRepo.CreateAsync(mark);
             return;
         }
         if (existing.Status != "A")
@@ -387,29 +423,23 @@ public partial class EventApplier
             // the two disagree about its version forever and a later event at the same Lamport
             // resolves differently on each. Run the same comparison as everywhere else and
             // converge on the delete that wins it.
-            var recorded = RowVersion.Of(existing.LamportTs, existing.SourceNodeId);
-            var arriving = new RowVersion(evt.LamportTs, evt.NodeId);
-            if (ConflictResolver.IncomingWins(recorded, arriving))
+            if (ConflictResolver.IncomingWins(RowVersion.Of(existing.LamportTs, existing.SourceNodeId), version))
             {
-                await tombstoneRepo.CreateAsync(new Tombstone
-                {
-                    ArticleId = articleId,
-                    CreatedAt = p.DeletedAt,
-                    ExpiresAt = p.DeletedAt.AddDays(60),
-                    LamportTs = evt.LamportTs,
-                    SourceNodeId = evt.NodeId
-                });
-                await articleRepo.SetDeleteVersionAsync(articleId, arriving);
+                await tombstoneRepo.CreateAsync(mark);
+                await articleRepo.SetDeleteVersionAsync(articleId, version);
             }
+            await folderRepo.InWriteTransactionAsync(async tx =>
+            {
+                if (await folderRepo.TrashPlaceAsync(articleId, tx) is { } place)
+                    await articleRepo.SetTrashPlaceAsync(articleId, place.FolderId, place.Path, tx);
+            });
             return;
         }
 
         // LWW check: only delete + tombstone if incoming event wins over existing state.
         // A stale delete that loses LWW must NOT create a tombstone — otherwise it would
         // block recreation of an article ID that was never actually deleted (60-day TTL).
-        if (!ConflictResolver.IncomingWins(
-                RowVersion.Of(existing.LamportTs, existing.SourceNodeId),
-                new RowVersion(evt.LamportTs, evt.NodeId)))
+        if (!ConflictResolver.IncomingWins(RowVersion.Of(existing.LamportTs, existing.SourceNodeId), version))
             return;
 
         // Tombstone BEFORE soft-delete, not after. TombstoneRepository.CreateAsync is an
@@ -420,17 +450,53 @@ public partial class EventApplier
         // and without a tombstone, an out-of-order CREATE for the same id resurrects the "deleted"
         // article. Tombstone first means a crash before the soft-delete leaves status 'A', so the
         // retry runs this whole method again from the top and completes it.
-        await tombstoneRepo.CreateAsync(new Tombstone
-        {
-            ArticleId = articleId,
-            CreatedAt = p.DeletedAt,
-            ExpiresAt = p.DeletedAt.AddDays(60),
-            LamportTs = evt.LamportTs,
-            SourceNodeId = evt.NodeId
-        });
+        await tombstoneRepo.CreateAsync(mark);
         // The row carries the delete's version, not the last edit's — otherwise a peer update
         // older than this delete still wins ApplyArticleUpdateCoreAsync's comparison and resurrects
         // the article. The tombstone above guards the create path; this guards the update path.
-        await articleRepo.SoftDeleteAsync(articleId, new RowVersion(evt.LamportTs, evt.NodeId));
+        await folderRepo.InWriteTransactionAsync(async tx =>
+        {
+            await articleRepo.SoftDeleteAsync(articleId, version, tx);
+            var place = await folderRepo.TrashPlaceAsync(articleId, tx);
+            await articleRepo.SetTrashPlaceAsync(articleId, place?.FolderId, place?.Path, tx);
+        });
+    }
+
+    /// <summary>
+    /// A write of an article whose deletion got here first and outranks it: the article arrives in the trash, with the text
+    /// the trash shows on a node where the write came first.
+    /// </summary>
+    private async Task ArriveDeletedAsync(SyncEvent evt, ArticleEventPayload p, Tombstone mark)
+    {
+        var articleId = evt.ArticleId!.Value;
+        // The folders and tags of the write are there, as where it came before the deletion.
+        await NoteArticleSurroundingsAsync(evt);
+        var article = new Article
+        {
+            Id = articleId,
+            Title = p.Title,
+            TreePath = mark.TreePath ?? p.TreePath,
+            Status = "D",
+            LamportTs = mark.LamportTs,
+            SourceNodeId = mark.SourceNodeId ?? Guid.Empty,
+            CreatedAt = p.CreatedAt,
+            UpdatedAt = p.UpdatedAt,
+            DeletedAt = mark.CreatedAt,
+            Protected = p.Protected ?? false,
+            ProtectionHint = p.ProtectionHint
+        };
+        var body = await PayloadToBodyAsync(articleId, p);
+        var tags = (p.ConceptTags ?? []).ToList();
+        var precomputedEmbeddings = await conceptTagService.PrecomputeNewTagEmbeddingsAsync(tags);
+
+        using var conn = connFactory.CreateConnection();
+        using var tx = conn.BeginWriteTransaction();
+        if (await folderRepo.TrashPlaceAsync(articleId, tx) is { } place)
+            (article.TrashFolderId, article.TreePath) = (place.FolderId, place.Path);
+        await articleRepo.CreateAsync(article, tx);
+        await articleRepo.SetTextVersionAsync(articleId, new RowVersion(evt.LamportTs, evt.NodeId), tx);
+        await bodyRepo.UpsertAsync(body, tx);
+        await conceptTagService.SetForArticleAsync(articleId, tags, precomputedEmbeddings, tx);
+        tx.Commit();
     }
 }

@@ -93,7 +93,8 @@ public sealed record VaultStatusDto(
     [property: JsonPropertyName("auto_unlock")] VaultAutoUnlockDto? AutoUnlock,
     [property: JsonPropertyName("last_refusal")] string? LastRefusal,
     [property: JsonPropertyName("migration")] VaultMigrationDto? Migration,
-    [property: JsonPropertyName("auto_seal_note")] string? AutoSealNote = null)
+    [property: JsonPropertyName("auto_seal_note")] string? AutoSealNote = null,
+    [property: JsonPropertyName("last_open_error")] string? LastOpenError = null)
 {
     public bool IsSealed => Mode == "sealed";
 

@@ -57,40 +57,29 @@ public static class SnapshotJoin
     }
 
     /// <summary>The highest Lamport time a row of an imported snapshot may carry (2^53, as for a restore); a snapshot above it is refused.</summary>
-    public const long MaxAcceptedLamport = 1L << 53;
-
-    // Every Lamport column of the replicated state a join imports (a snapshot of an older schema may lack some). The same set the recovery restore reads
-    // (RecoveryRestoreService.LamportColumns). The whitelist rows are the ones the join wrote from the host's answer: the active ones at version 0, the
-    // revoked ones at the version of their revoke (JoinRevocations), which a re-add made here later has to outrank.
-    private static readonly (string Table, string Column)[] LamportColumns =
-    [
-        ("tbl_article", "lamport_ts"), ("tbl_folder", "lamport_ts"), ("tbl_media", "lamport_ts"),
-        ("tbl_comment", "lamport_ts"), ("tbl_comment", "delete_lamport_ts"), ("tbl_tombstone", "lamport_ts"),
-        ("tbl_conflict_version", "lamport_ts"), ("tbl_recovery_box", "lamport_ts"),
-        ("tbl_state_anchor", "lamport_ts"), ("tbl_sealed_secret", "lamport_ts"), ("tbl_whitelist", "lamport_ts"),
-    ];
+    public const long MaxAcceptedLamport = LamportFloor.TooHigh;
 
     /// <summary>The highest Lamport time of the rows now in the replicated tables; 0 for none.</summary>
     public static long MaxImportedLamport(IDbConnectionFactory db)
     {
         using var conn = db.CreateConnection();
         if (conn.State != System.Data.ConnectionState.Open) conn.Open();
-        var tables = TableNames(conn);
-        long max = 0;
-        foreach (var (table, column) in LamportColumns)
-        {
-            if (!tables.Contains(table)) continue;
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"SELECT MAX({column}) FROM {table}";
-            if (cmd.ExecuteScalar() is long value) max = Math.Max(max, value);
-        }
-        return max;
+        return SnapshotTables.HighestLamport(conn, null, withEventLog: false, below: null);
     }
 
-    private static HashSet<string> TableNames(System.Data.IDbConnection conn)
+    /// <summary>
+    /// The highest Lamport time a database that a restore puts in place holds, in its replicated rows, its event log and its
+    /// traces of permanent deletions: the node counts on from there. A time from <see cref="MaxAcceptedLamport"/> up counts
+    /// for nothing.
+    /// </summary>
+    public static long NewestLamport(System.Data.IDbConnection conn, System.Data.IDbTransaction tx) =>
+        SnapshotTables.HighestLamport(conn, tx, withEventLog: true, below: MaxAcceptedLamport);
+
+    private static HashSet<string> TableNames(System.Data.IDbConnection conn, System.Data.IDbTransaction? tx = null)
     {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using var list = conn.CreateCommand();
+        list.Transaction = tx;
         list.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table'";
         using var reader = list.ExecuteReader();
         while (reader.Read()) names.Add(reader.GetString(0));

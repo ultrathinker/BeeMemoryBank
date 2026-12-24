@@ -14,7 +14,7 @@ libs/BeeMemoryBank.Sync/EventApplier.NodeEndpoints.cs endpoint 1
 libs/BeeMemoryBank.Sync/EventApplier.Whitelist.cs assign 2
 libs/BeeMemoryBank.Sync/PeerAddressService.cs assign 3
 libs/BeeMemoryBank.Sync/WhitelistEventConcerns.cs assign 1
-mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs assign 2
+mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs assign 2
 server/BeeMemoryBank.Api/Endpoints/BlindRestoreEndpoints.cs assign 1
 server/BeeMemoryBank.Api/Endpoints/InitEndpoints.cs assign 2
 server/BeeMemoryBank.Api/Services/Blind/BlindSeedService.Format2.cs assign 1

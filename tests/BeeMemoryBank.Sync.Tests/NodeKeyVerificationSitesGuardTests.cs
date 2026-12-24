@@ -15,8 +15,6 @@ public class NodeKeyVerificationSitesGuardTests
         ["libs/BeeMemoryBank.Sync/NodeEventVerifier.cs"] = "the one helper",
         ["libs/BeeMemoryBank.Core/Models/NodeKeyTransition.cs"] = "the proofs of a key link, which the helper and the chain walk use",
         // Release manifests: signed by the release key, not by a node.
-        ["server/BeeMemoryBank.Api/Services/UpdateService.cs"] = "release manifest",
-        ["tools/BeeMemoryBank.Updater/Program.cs"] = "release manifest",
         ["tools/BeeMemoryBank.ReleaseTool/Program.cs"] = "release manifest",
         // A seed checked against its own public key (sign then verify a probe): a self-consistency check, not a peer's signature.
         ["libs/BeeMemoryBank.Sync/FileNodeKey.cs"] = "own seed probe",

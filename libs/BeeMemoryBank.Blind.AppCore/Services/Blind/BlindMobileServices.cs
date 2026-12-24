@@ -175,7 +175,7 @@ public static partial class BlindMobileServices
             .AddSingleton(sp => new BlindPhonePullClient(
                 sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<INodeAuthSigner>(), sp.GetRequiredService<ILogger<BlindPhonePullClient>>())
             {
-                // Every persisted batch (a blob, a hundred events, the end of a page) tells the stored-bytes meter: the next admission walks the folders again.
+                // Every batch of work (a blob, a hundred events, the end of a page) tells the stored-bytes meter: the next admission walks the folders again.
                 AfterBatch = () => sp.GetRequiredService<BlindStoredBytes>().Invalidate(),
             })
             .AddSingleton<IBlindPhonePullClient>(sp => sp.GetRequiredService<BlindPhonePullClient>())

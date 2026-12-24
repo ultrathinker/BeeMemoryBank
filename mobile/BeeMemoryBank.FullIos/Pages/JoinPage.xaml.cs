@@ -1,6 +1,5 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.FullIos.Controls;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 
 namespace BeeMemoryBank.FullIos.Pages;
@@ -70,6 +69,7 @@ public partial class JoinPage : ContentPage
         var code = CodeEditor.Text ?? "";
         var password = PasswordEntry.Text ?? "";
         var name = FullVault.NodeName(NameEntry.Text, DeviceInfo.Current.Name);
+        var window = AppFlow.CurrentWindow;
 
         // A long operation (BMB-311): the one busy helper puts up the "please wait" pop-up with the steps of the join, so Join cannot be tapped
         // twice; the whole error is written under the button when it fails.
@@ -95,9 +95,21 @@ public partial class JoinPage : ContentPage
         });
         if (!ran) return;
         // After the pop-up is gone: the Face ID question and the move to the main screen must not sit under it.
-        await _flow.OfferQuickUnlockAsync(this);
-        await _flow.EncryptThenShowMainAsync();
+        // Not asked on a page no window shows: the question would never be answered, and the encryption behind it would not run.
+        if (!AppFlow.IsGone(window)) await _flow.OfferQuickUnlockAsync(this);
+        await _flow.EncryptThenShowMainAsync(window);
     }
+
+#if DEBUG || BMB_E2E
+    /// <summary>The end-to-end check joins through the page: the fields filled, the button's own handler run.</summary>
+    internal void TapForE2E(string name, string code, string password)
+    {
+        NameEntry.Text = name;
+        CodeEditor.Text = code;
+        PasswordEntry.Text = password;
+        OnJoin(null, EventArgs.Empty);
+    }
+#endif
 
     private static async Task ShowStepsAsync(BusyProgress busy, CancellationToken ct)
     {

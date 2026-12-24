@@ -413,6 +413,50 @@ public class JoinWithSnapshotTests : IAsyncLifetime
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*schema version {ExpectedMigrations.LatestVersion}*this node is on version 40*Upgrade this node first*");
     }
 
+    [Fact]
+    public async Task A_snapshot_of_release_2_13_joins_with_its_folders_and_articles_as_they_stood()
+    {
+        List<string> folders, articles;
+        using (var conn = _producerFactory.CreateConnection())
+        {
+            await conn.ExecuteAsync(PreHistoryBank.WithoutTheHistory + PreHistoryBank.TheLedgerToo);
+            await PreHistoryBank.FillAsync(conn);
+            folders = (await conn.QueryAsync<string>(PreHistoryBank.Folders)).ToList();
+            articles = (await conn.QueryAsync<string>(PreHistoryBank.ArticlesBefore)).ToList();
+        }
+
+        await JoinProducerSnapshotAsync();
+
+        for (var computed = 0; computed < 2; computed++)
+        {
+            using (var conn = _joinerFactory.CreateConnection())
+            {
+                (await conn.QueryAsync<string>(PreHistoryBank.Folders)).Should().Equal(folders);
+                (await conn.QueryAsync<string>(PreHistoryBank.ArticlesAfter)).Should().Equal(articles);
+            }
+            await new FolderRepository(_joinerFactory, new CallerScopeHolder()).RebuildFoldersAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_stand_in_above_a_mirror_does_not_join_as_a_folder(bool mirrorGone)
+    {
+        var team = await RenamedFolderOverAMirror.MakeAsync(_producerFactory, mirrorGone);
+
+        await JoinProducerSnapshotAsync();
+
+        RenamedFolderOverAMirror.IsAsItWas(_joinerFactory, team, mirrorGone);
+    }
+
+    private async Task JoinProducerSnapshotAsync()
+    {
+        var info = await _producerSnapshot.CreateAsync(filterSecrets: true, sign: true, cpSequenceNum: 10);
+        var path = _producerSnapshot.GetSnapshotPath(info.FileName);
+        await _joinerSnapshot.RestoreForJoinAsync(path, await File.ReadAllBytesAsync($"{path}.sig"), _producerPubKey);
+    }
+
     private async Task<Guid> InsertProducerFolderAndArticleAsync()
     {
         using var conn = _producerFactory.CreateConnection();

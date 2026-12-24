@@ -100,7 +100,7 @@ public partial class NotePage : ContentPage
         MetaBar.Children.Clear();
         if (_note is null) return;
         var root = NotesService.NormalizePath(_note.Path) == "/";
-        MetaBar.Children.Add(TreeCrumb.Build(root ? Localization.AppStrings.Get("TreeRoot") : _note.Path,
+        MetaBar.Children.Add(TreeCrumb.Build(root ? AppStrings.Get("TreeRoot") : _note.Path,
             isCurrent: false, onTap: null, isRoot: root));
         MetaBar.Children.Add(new Label
         {
@@ -120,12 +120,12 @@ public partial class NotePage : ContentPage
         }
         catch (Exception ex)
         {
-            Show(NoteHtml.Text(Localization.AppStrings.Format("NoteOpenError", ex.Message), Dark));
+            Show(NoteHtml.Text(AppStrings.Format("NoteOpenError", ex.Message), Dark));
             return;
         }
         if (_note is null)
         {
-            await AppDialog.AlertAsync(this, Localization.AppStrings.Get("ErrorTitle"), Localization.AppStrings.Get("NoteNotFound"));
+            await AppDialog.AlertAsync(this, AppStrings.Get("ErrorTitle"), AppStrings.Get("NoteNotFound"));
             await Navigation.PopAsync();
             return;
         }
@@ -161,7 +161,7 @@ public partial class NotePage : ContentPage
         RelatedCard.IsVisible = false;
         LockedCard.IsVisible = true;
         EditItem.IsEnabled = false;
-        HintLabel.Text = string.IsNullOrWhiteSpace(_note.ProtectionHint) ? "" : Localization.AppStrings.Format("ProtectedHintFormat", _note.ProtectionHint);
+        HintLabel.Text = string.IsNullOrWhiteSpace(_note.ProtectionHint) ? "" : AppStrings.Format("ProtectedHintFormat", _note.ProtectionHint);
         HintLabel.IsVisible = !string.IsNullOrWhiteSpace(_note.ProtectionHint);
     }
 
@@ -205,7 +205,7 @@ public partial class NotePage : ContentPage
             RelatedList.Children.Add(row);
         }
         var total = _relatedAll.Count;
-        RelatedHeaderLabel.Text = $"{Localization.AppStrings.Get("RelatedTitle")} ({total})";
+        RelatedHeaderLabel.Text = $"{AppStrings.Get("RelatedTitle")} ({total})";
         var hasMore = _relatedShown < total;
         RelatedMoreButton.IsVisible = hasMore;
         RelatedAllButton.IsVisible = hasMore;
@@ -261,7 +261,7 @@ public partial class NotePage : ContentPage
             chip.GestureRecognizers.Add(tap);
             wrap.Children.Add(chip);
         }
-        await BottomSheet.ShowAsync(this, wrap, Localization.AppStrings.Format("TagsCountFormat", tags.Count));
+        await BottomSheet.ShowAsync(this, wrap, AppStrings.Format("TagsCountFormat", tags.Count));
     }
 
     // ---- comments: the list, add and delete through CommentService ----
@@ -273,13 +273,13 @@ public partial class NotePage : ContentPage
         CommentsList.Children.Clear();
         foreach (var c in comments) CommentsList.Children.Add(BuildCommentCard(c));
         NoCommentsLabel.IsVisible = comments.Count == 0;
-        CommentsHeaderLabel.Text = Localization.AppStrings.Format("CommentsFormat", comments.Count);
+        CommentsHeaderLabel.Text = AppStrings.Format("CommentsFormat", comments.Count);
         CommentsCard.IsVisible = true;
     }
 
     private View BuildCommentCard(CommentView c)
     {
-        var text = c.Text ?? Localization.AppStrings.Get("CommentDecryptError");
+        var text = c.Text ?? AppStrings.Get("CommentDecryptError");
         var card = new Border
         {
             Style = Application.Current?.Resources.TryGetValue("CardBorder", out var s) == true && s is Style style ? style : null,
@@ -296,7 +296,7 @@ public partial class NotePage : ContentPage
         });
         var delete = new Button
         {
-            Text = Localization.AppStrings.Get("Delete"),
+            Text = AppStrings.Get("Delete"),
             FontSize = 12,
             MinimumHeightRequest = 28,
             Padding = new Thickness(6, 2),
@@ -325,19 +325,19 @@ public partial class NotePage : ContentPage
             await Task.Run(() => _notes.AddCommentAsync(_note.Id, text, _passphrase));
             CommentEntry.Text = "";
             await LoadCommentsAsync();
-        }, new BusyOptions { FailureTitle = Localization.AppStrings.Get("ErrorTitle") });
+        }, new BusyOptions { FailureTitle = AppStrings.Get("ErrorTitle") });
     }
 
     private async void OnDeleteComment(object? sender, EventArgs e)
     {
         if ((sender as Button)?.CommandParameter is not CommentView comment || _note is null) return;
-        if (!await AppDialog.ConfirmAsync(this, Localization.AppStrings.Get("DeleteCommentTitle"),
-                Localization.AppStrings.Get("DeleteCommentDesc"), Localization.AppStrings.Get("Delete"), danger: true)) return;
+        if (!await AppDialog.ConfirmAsync(this, AppStrings.Get("DeleteCommentTitle"),
+                AppStrings.Get("DeleteCommentDesc"), AppStrings.Get("Delete"), danger: true)) return;
         await BusyAction.RunAsync(sender as Button, async () =>
         {
             await Task.Run(() => _notes.DeleteCommentAsync(comment.Id));
             await LoadCommentsAsync();
-        }, new BusyOptions { FailureTitle = Localization.AppStrings.Get("ErrorTitle") });
+        }, new BusyOptions { FailureTitle = AppStrings.Get("ErrorTitle") });
     }
 
     // The body WebView scrolls with the page, not inside itself: size it to its content once
@@ -382,7 +382,7 @@ public partial class NotePage : ContentPage
         }
         RawLabel.IsVisible = false;
         Body.IsVisible = true;
-        var resolved = await Task.Run(() => _notes.ResolveImagesAsync(markdown, Localization.AppStrings.Get("ImageUnavailableFormat")));
+        var resolved = await Task.Run(() => _notes.ResolveImagesAsync(markdown, AppStrings.Get("ImageUnavailableFormat")));
         Show(NoteHtml.Render(resolved, Dark));
         UpdateRelatedView();
     }
@@ -403,7 +403,7 @@ public partial class NotePage : ContentPage
             var text = await SecretFields.RunAsync(() => Task.Run(() => NotesService.OpenProtected(_note.Body, passphrase)), () => PassphraseEntry.Text = "");
             if (text is null)
             {
-                PassphraseError.Text = Localization.AppStrings.Get("WrongArticlePassword");
+                PassphraseError.Text = AppStrings.Get("WrongArticlePassword");
                 PassphraseError.IsVisible = true;
                 return;
             }
@@ -460,15 +460,15 @@ public partial class NotePage : ContentPage
             stack.Children.Add(button);
         }
 
-        Add(Localization.AppStrings.Get("Move"), "SecondaryButton", MoveNoteAsync);
+        Add(AppStrings.Get("Move"), "SecondaryButton", MoveNoteAsync);
         if (_openedText is not null)
-            Add(_showingRaw ? Localization.AppStrings.Get("ShowRendered") : Localization.AppStrings.Get("ShowRaw"),
+            Add(_showingRaw ? AppStrings.Get("ShowRendered") : AppStrings.Get("ShowRaw"),
                 "SecondaryButton", () => { ToggleRaw(); return Task.CompletedTask; });
-        Add(_note.IsProtected ? Localization.AppStrings.Get("RemovePassword") : Localization.AppStrings.Get("SetPassword"),
+        Add(_note.IsProtected ? AppStrings.Get("RemovePassword") : AppStrings.Get("SetPassword"),
             "SecondaryButton", PasswordAsync);
-        Add(Localization.AppStrings.Get("Delete"), "DangerButton", DeleteNoteAsync);
+        Add(AppStrings.Get("Delete"), "DangerButton", DeleteNoteAsync);
 
-        var cancel = new Button { Text = Localization.AppStrings.Get("Cancel"), HorizontalOptions = LayoutOptions.Fill };
+        var cancel = new Button { Text = AppStrings.Get("Cancel"), HorizontalOptions = LayoutOptions.Fill };
         if (resources is not null && resources.TryGetValue("TextButton", out var ts) == true && ts is Style textStyle) cancel.Style = textStyle;
         cancel.Clicked += async (_, _) => await sheet.CloseAsync();
         stack.Children.Add(cancel);
@@ -495,7 +495,7 @@ public partial class NotePage : ContentPage
             await _notes.EnsureFolderAsync(destination);
             await _notes.MoveArticleAsync(_note.Id, destination);
             await LoadAsync();
-        }, new BusyOptions { FailureTitle = Localization.AppStrings.Get("ErrorTitle") });
+        }, new BusyOptions { FailureTitle = AppStrings.Get("ErrorTitle") });
     }
 
     private async Task PasswordAsync()
@@ -508,9 +508,9 @@ public partial class NotePage : ContentPage
                 await Navigation.PushAsync(_services.GetRequiredService<EditNotePage>().Existing(_note, _openedText, _passphrase));
             return;
         }
-        var pass = await this.ShowInputPopupAsync(Localization.AppStrings.Get("RemovePasswordTitle"), Localization.AppStrings.Get("RemovePasswordDesc"),
-            Localization.AppStrings.Get("Remove"), Localization.AppStrings.Get("Cancel"),
-            placeholder: Localization.AppStrings.Get("ArticlePasswordPlaceholder"), isPassword: true);
+        var pass = await this.ShowInputPopupAsync(AppStrings.Get("RemovePasswordTitle"), AppStrings.Get("RemovePasswordDesc"),
+            AppStrings.Get("Remove"), AppStrings.Get("Cancel"),
+            placeholder: AppStrings.Get("ArticlePasswordPlaceholder"), isPassword: true);
         if (string.IsNullOrEmpty(pass)) return;
         await BusyAction.RunAsync(null, async () =>
         {
@@ -522,9 +522,9 @@ public partial class NotePage : ContentPage
             }
             catch (System.Security.Cryptography.CryptographicException)
             {
-                await AppDialog.AlertAsync(this, Localization.AppStrings.Get("WrongPasswordTitle"), Localization.AppStrings.Get("WrongPasswordDesc"));
+                await AppDialog.AlertAsync(this, AppStrings.Get("WrongPasswordTitle"), AppStrings.Get("WrongPasswordDesc"));
             }
-        }, new BusyOptions { FailureTitle = Localization.AppStrings.Get("ErrorTitle") });
+        }, new BusyOptions { FailureTitle = AppStrings.Get("ErrorTitle") });
     }
 
     private async void OnRefreshing(object? sender, EventArgs e)
@@ -536,7 +536,7 @@ public partial class NotePage : ContentPage
             {
                 await _services.GetRequiredService<FullSync>().RoundAsync();
                 await LoadAsync();
-            }, new BusyOptions { FailureTitle = Localization.AppStrings.Get("TabSync") });
+            }, new BusyOptions { FailureTitle = AppStrings.Get("TabSync") });
         }
         finally
         {
@@ -551,7 +551,7 @@ public partial class NotePage : ContentPage
         if (Uri.TryCreate(e.Url, UriKind.Absolute, out var target) && IsThePageItself(target)) return;
         e.Cancel = true;
         if (!Uri.TryCreate(e.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http" or "mailto")) return;
-        if (await AppDialog.ConfirmAsync(this, Localization.AppStrings.Get("OpenLinkTitle"), uri.ToString(), Localization.AppStrings.Get("OpenLinkAction")))
+        if (await AppDialog.ConfirmAsync(this, AppStrings.Get("OpenLinkTitle"), uri.ToString(), AppStrings.Get("OpenLinkAction")))
             await Launcher.Default.OpenAsync(uri);
     }
 
@@ -569,8 +569,8 @@ public partial class NotePage : ContentPage
     private async Task DeleteNoteAsync()
     {
         if (_note is null) return;
-        if (!await AppDialog.ConfirmAsync(this, Localization.AppStrings.Get("DeleteArticleTitle"), Localization.AppStrings.Get("DeleteArticleDesc"),
-                Localization.AppStrings.Get("Delete"), danger: true))
+        if (!await AppDialog.ConfirmAsync(this, AppStrings.Get("DeleteArticleTitle"), AppStrings.Get("DeleteArticleDesc"),
+                AppStrings.Get("Delete"), danger: true))
             return;
         // The one busy helper (BMB-311): the entry is off until the note is in the trash; a failure is said in full.
         await BusyAction.RunAsync(null, async () =>

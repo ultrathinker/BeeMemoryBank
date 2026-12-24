@@ -1,4 +1,3 @@
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 
 namespace BeeMemoryBank.FullIos.Pages;
@@ -40,7 +39,7 @@ public partial class TagArticlesPage : ContentPage
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine("Tag articles load failed: " + ex);
-            await Controls.AppDialog.AlertAsync(this, AppStrings.Get("ErrorTitle"), AppStrings.Get("ReadListError"));
+            await AppDialog.AlertAsync(this, AppStrings.Get("ErrorTitle"), AppStrings.Get("ReadListError"));
         }
     }
 

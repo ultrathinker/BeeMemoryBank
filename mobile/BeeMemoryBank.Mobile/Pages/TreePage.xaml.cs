@@ -1,7 +1,6 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Services;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BeeMemoryBank.Mobile.Pages;
@@ -51,7 +50,7 @@ public partial class TreePage : ContentPage
     private void UpdateExpandIcon()
     {
         AutomationProperties.SetName(ExpandToggle, AppStrings.Get(_expanded ? "CollapseAll" : "ExpandAll"));
-        ExpandToggle.IconImageSource = Services.ThemeManager.Icon(_expanded ? "icon_compact" : "icon_expand");
+        ExpandToggle.IconImageSource = ThemeManager.Icon(_expanded ? "icon_compact" : "icon_expand");
     }
 
     private void OnToggleExpandClicked(object? sender, EventArgs e)

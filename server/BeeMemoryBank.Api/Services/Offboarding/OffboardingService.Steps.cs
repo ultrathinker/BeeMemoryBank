@@ -49,11 +49,28 @@ public sealed partial class OffboardingService
         await AdvanceCoreAsync(processId, hold, ct);
     }
 
+    // The removals already noted in the log as waiting for this node's right, so that the loop of every few seconds says it once.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> _heldForRights = new();
+
+    /// <summary>
+    /// Why an open removal does not move on this node, or null. Every step is logged for the network: while a peer does not see this node as an
+    /// administrator (and none does), the others would refuse what it logs, so the removal waits.
+    /// </summary>
+    private async Task<string?> WaitingForRightsAsync() =>
+        await OwnAdminRights.RefusingPeerAsync(connFactory) is { } peer
+            ? $"This removal waits: {peer} does not see this node as an administrator of the network and would refuse its changes. " +
+              $"Nothing of it is sent meanwhile; it goes on by itself once {peer} sees this node as an administrator again."
+            : null;
+
     /// <summary>What the background driver and a restart do: finish S0's work if a crash interrupted it, then advance.</summary>
     public async Task ResumeAsync(Guid processId, CancellationToken ct = default)
     {
-        // Every step is logged for the network: while the others would refuse this node, an open removal waits.
-        if (await OwnAdminRights.RefusingPeerAsync(connFactory) is not null) return;
+        if (await WaitingForRightsAsync() is { } waiting)
+        {
+            if (_heldForRights.TryAdd(processId, true)) logger.LogWarning("Removal {Process}. {Reason}", processId, waiting);
+            return;
+        }
+        _heldForRights.TryRemove(processId, out _);
         await FinishLockOutAsync(processId, null, ct);
         await AdvanceAsync(processId, ct);
     }
@@ -71,6 +88,7 @@ public sealed partial class OffboardingService
             var self = (await sp.GetRequiredService<INodeIdentityRepository>().GetAsync())?.NodeId;
             if (self is null || record.DriverNodeId != self.Value || record.Origin != "local") return;   // somebody else drives it: shown, not moved here
             if (!record.Progress.S0Done) return;   // the work after S0 runs first (FinishLockOutAsync)
+            if (await WaitingForRightsAsync() is not null) return;   // whoever asked: the loop, a decision, the check of a server
 
             var before = record.Progress.CurrentStep;
             // The review first: a device it revokes is then never waited for by S1 and S2 in the same pass.

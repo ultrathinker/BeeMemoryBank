@@ -38,7 +38,10 @@ public interface IEventLogger
     /// divergence.
     /// </para>
     /// </summary>
-    Task<RowVersion> LogDeleteAsync(Guid articleId, IDbTransaction? transaction = null);
+    /// <param name="treePath">The folder the article is in as it is deleted, with <paramref name="folderId"/>: peers
+    /// keep the trash row there.</param>
+    Task<RowVersion> LogDeleteAsync(Guid articleId, IDbTransaction? transaction = null, string? treePath = null,
+        Guid? folderId = null);
 
     /// <summary>
     /// Wakes the background sync-push loop. When any of the three log methods above is given a
@@ -71,21 +74,24 @@ public interface IEventLogger
     /// <param name="ownerPersonId">Owner's <c>person_id</c> when <paramref name="ownership"/> is <c>personal</c>.</param>
     /// <param name="ownerLabel">Owner's display name when <paramref name="ownership"/> is <c>personal</c>.</param>
     Task<RowVersion> LogWhitelistUpdateAsync(Guid nodeId, string? apiAddress, string? displayName, bool? isSuperadmin = null, string? tlsSpki = null, string? tlsTrust = null, string? ownership = null, Guid? ownerPersonId = null, string? ownerLabel = null);
-    Task LogCommentCreateAsync(Comment comment);
-    Task LogCommentDeleteAsync(Guid commentId);
-    Task LogFolderCreateAsync(Folder folder);
-    Task LogFolderRenameAsync(Guid folderId, string oldPath, string newPath, string newName, string? newParentPath, long lamportTs, DateTime updatedAt);
+    Task LogCommentCreateAsync(Comment comment, IDbTransaction? transaction = null);
+    Task LogCommentDeleteAsync(Guid commentId, IDbTransaction? transaction = null);
+    Task LogFolderCreateAsync(Folder folder, IDbTransaction? transaction = null);
+    Task LogFolderRenameAsync(Guid folderId, string oldPath, string newPath, string newName, string? newParentPath, long lamportTs, DateTime updatedAt,
+        IDbTransaction? transaction = null);
     /// <summary>
     /// Logs a folder delete and returns the version it published, for the same reason as
     /// <see cref="LogDeleteAsync"/>: the row must end up carrying the version its peers were told.
     /// </summary>
-    Task<RowVersion> LogFolderDeleteAsync(Guid folderId, string path, DateTime deletedAt);
+    Task<RowVersion> LogFolderDeleteAsync(Guid folderId, string path, DateTime deletedAt, IDbTransaction? transaction = null);
     Task LogMediaCreateAsync(Media media, byte[] ciphertext, IDbTransaction? transaction = null);
     Task LogMediaDeleteAsync(Guid mediaId, IDbTransaction? transaction = null);
-    Task LogConceptTagRenameAsync(string oldName, string newName);
-    Task LogConceptTagMergeAsync(string source, string target);
-    Task LogConceptTagDeleteAsync(string name);
-    Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs);
+    // The tag operations return the version they were published at; the caller records and applies the operation at that
+    // version in the same transaction, then calls SignalSync.
+    Task<RowVersion> LogConceptTagRenameAsync(string oldName, string newName, IDbTransaction? transaction = null);
+    Task<RowVersion> LogConceptTagMergeAsync(string source, string target, IDbTransaction? transaction = null);
+    Task<RowVersion> LogConceptTagDeleteAsync(string name, IDbTransaction? transaction = null);
+    Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs, IDbTransaction? transaction = null);
     /// <summary>
     /// Records a purge. <paramref name="lamportTs"/> is the number the caller wrote into its purge audit, and
     /// <paramref name="transaction"/> the one the purge runs in: the rows and the event are committed together.

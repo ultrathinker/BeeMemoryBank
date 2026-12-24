@@ -60,6 +60,32 @@ public sealed partial class BlindInviteTests
         }
     }
 
+    [Fact]
+    public async Task OnARefusedHub_TheLineSayingWhyIsWrittenEvenAfterTheFirstTryFailed()
+    {
+        await world.ResetAsync();
+        var (issued, _, _) = await RedeemedAsync();
+        (await ConfirmAndCrashAtAsync(issued.InviteId, "begun")).StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        var peer = await RefuseTheHubAsync();
+        using var conn = world.Service<DbConnectionFactory>().CreateConnection();
+        try
+        {
+            await conn.ExecuteAsync(
+                "CREATE TRIGGER trg_test_no_audit BEFORE INSERT ON tbl_audit_log WHEN NEW.action = 'invite_confirm_held' BEGIN SELECT RAISE(ABORT, 'busy'); END");
+            await Record.ExceptionAsync(() => world.Service<BlindInviteService>().ReconcileAsync());
+            await conn.ExecuteAsync("DROP TRIGGER trg_test_no_audit");
+
+            await world.Service<BlindInviteService>().ReconcileAsync();
+
+            (await AuditAsync()).Count(a => a.Action == "invite_confirm_held").Should().Be(1);
+        }
+        finally
+        {
+            await conn.ExecuteAsync("DROP TRIGGER IF EXISTS trg_test_no_audit");
+            await ForgetRefusalAsync(peer);
+        }
+    }
+
     /// <summary>A peer of the hub that said, the last time it was asked, that the hub is no administrator.</summary>
     private async Task<Guid> RefuseTheHubAsync()
     {

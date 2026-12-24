@@ -37,6 +37,7 @@
   <Folder Name="/mobile/">
     <Project Path="mobile/BeeMemoryBank.BlindMobile/BeeMemoryBank.BlindMobile.csproj" />
     <Project Path="mobile/BeeMemoryBank.Mobile/BeeMemoryBank.Mobile.csproj" />
+    <Project Path="mobile/BeeMemoryBank.Phone.Shared/BeeMemoryBank.Phone.Shared.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/BeeMemoryBank.BlindMobile.Tests/BeeMemoryBank.BlindMobile.Tests.csproj" />
@@ -67,13 +68,11 @@
     <Project Path="tests/BeeMemoryBank.Migrator.Tests/BeeMemoryBank.Migrator.Tests.csproj" />
     <Project Path="tests/BeeMemoryBank.ReleaseTool.Tests/BeeMemoryBank.ReleaseTool.Tests.csproj" />
     <Project Path="tests/BeeMemoryBank.SeedGen.Tests/BeeMemoryBank.SeedGen.Tests.csproj" />
-    <Project Path="tests/BeeMemoryBank.Updater.Tests/BeeMemoryBank.Updater.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/BeeMemoryBank.Migrator/BeeMemoryBank.Migrator.csproj" />
     <Project Path="tools/BeeMemoryBank.SeedGen/BeeMemoryBank.SeedGen.csproj" />
     <Project Path="tools/BeeMemoryBank.SearchBench/BeeMemoryBank.SearchBench.csproj" />
     <Project Path="tools/BeeMemoryBank.ReleaseTool/BeeMemoryBank.ReleaseTool.csproj" />
-    <Project Path="tools/BeeMemoryBank.Updater/BeeMemoryBank.Updater.csproj" />
   </Folder>
 </Solution>

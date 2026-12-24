@@ -584,6 +584,39 @@ public class LeaverToolkitTests
             .Should().Be(1, "kept as pre-selected");
     }
 
+    [Fact]
+    public async Task The_review_and_the_server_check_mean_the_same_by_an_open_invitation()
+    {
+        await using var stand = await OffboardingStand.CreateAsync();
+        // Times are bound as the repository binds them: the condition compares them as the text the node wrote.
+        var past = DateTime.UtcNow.AddHours(-1);
+        var later = DateTime.UtcNow.AddDays(1);
+        await InScopeAsync(stand.Accounts, async sp =>
+        {
+            using var conn = sp.GetRequiredService<IDbConnectionFactory>().CreateConnection();
+            foreach (var (inviteId, state, expires, deadline) in new[]
+                     {
+                         ("waiting", "issued", later, (DateTime?)null),
+                         ("lapsed", "issued", past, null),
+                         ("answered", "redeemed", past, later),
+                         ("being-confirmed", "confirming", past, later),
+                         ("owner-too-late", "redeemed", later, past),
+                     })
+                await conn.ExecuteAsync(
+                    @"INSERT INTO tbl_blind_invite (invite_id, secret_hash, label, source_name, address, trust, created_by, created_at, expires_at, state, confirm_deadline)
+                      VALUES (@inviteId, 'hash', @inviteId, 'Accounts', 'https://accounts.test:5300', 'pin', @by, @past, @expires, @state, @deadline)",
+                    new { inviteId, by = stand.AdminId.ToString(System.Globalization.CultureInfo.InvariantCulture), past, expires, state, deadline });
+            return 0;
+        });
+
+        var id = await stand.StartRemovalAsync();
+
+        var listed = (await stand.ViewAsync(id)).Review.Where(i => i.Kind == "invite").Select(i => i.Id["invite:".Length..]).ToList();
+        listed.Should().BeEquivalentTo(["waiting", "answered", "being-confirmed"]);
+        var check = await InScopeAsync(stand.Accounts, sp => sp.GetRequiredService<OffboardingService>().ServerCheckAsync());
+        check!.Sections.Single(s => s.Key == "invitations").Items.Select(i => i.Label).Should().BeEquivalentTo(listed.Select(i => $"Invitation '{i}'"));
+    }
+
     // (12) an island that re-joins loses the person at its first sync; a tombstone a restore or a join brought is applied before anybody signs in.
     [Fact]
     public async Task A_copy_that_still_holds_the_person_loses_them_at_its_first_sync_and_at_its_next_start()

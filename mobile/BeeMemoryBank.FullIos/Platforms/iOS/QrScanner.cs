@@ -1,5 +1,4 @@
 using AVFoundation;
-using BeeMemoryBank.FullIos.Localization;
 using CoreFoundation;
 using Foundation;
 using UIKit;

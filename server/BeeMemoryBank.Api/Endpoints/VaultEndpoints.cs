@@ -51,7 +51,8 @@ public static class VaultEndpoints
         [property: JsonPropertyName("auto_unlock")] AutoUnlockStatus AutoUnlock,
         [property: JsonPropertyName("last_refusal")] string? LastRefusal,
         [property: JsonPropertyName("migration")] MigrationStatus? Migration,
-        [property: JsonPropertyName("auto_seal_note")] string? AutoSealNote = null);
+        [property: JsonPropertyName("auto_seal_note")] string? AutoSealNote = null,
+        [property: JsonPropertyName("last_open_error")] string? LastOpenError = null);
 
     public sealed record SealRequest([property: JsonPropertyName("password")] string? Password);
 
@@ -205,8 +206,10 @@ public static class VaultEndpoints
             var summary = await services.GetRequiredService<IRelayInbox>().GetSummaryAsync(ct);
             inbox = new InboxStatus(summary.Events, summary.EventBytes, summary.Blobs, summary.BlobBytes, summary.OldestReceivedAt);
         }
-        var refusal = services.GetService<ISealedUnlockDiagnostics>() is VaultGate g2 ? await g2.ReadLastRefusalAsync(ct) : null;
-        return new VaultStatus("sealed", gate.State.ToString(), sealedAt, generation, inbox, autoUnlock, refusal, migration);
+        var diagnosed = services.GetService<ISealedUnlockDiagnostics>() as VaultGate;
+        var refusal = diagnosed is null ? null : await diagnosed.ReadLastRefusalAsync(ct);
+        return new VaultStatus("sealed", gate.State.ToString(), sealedAt, generation, inbox, autoUnlock, refusal, migration,
+            LastOpenError: diagnosed?.LastOpenFailure);
     }
 
     /// <summary>

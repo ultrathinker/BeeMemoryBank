@@ -171,6 +171,7 @@ public sealed partial class BlindPhoneReplicaClient
             if (verified.DeltasPath is not null)
             {
                 var applier = sp.GetRequiredService<EventApplier>();
+                using var folderBatch = applier.BeginBatch();
                 await foreach (var evt in Format2Package.ReadDeltasAsync(verified.DeltasPath, ct))
                 {
                     try

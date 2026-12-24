@@ -1,7 +1,6 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.FullIos.Controls;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 using Microsoft.Extensions.Logging;
 
@@ -91,16 +90,19 @@ public partial class UnlockPage : ContentPage
     private async Task QuickUnlockAsync()
     {
         ErrorLabel.IsVisible = false;
+        var window = AppFlow.CurrentWindow;
         await BusyAction.RunAsync(QuickButton, async () =>
         {
-            switch (await _quick.UnlockAsync(AppStrings.Get("UnlockSubtitle")))
+            var result = await _quick.UnlockAsync(AppStrings.Get("UnlockSubtitle"));
+            if (result is QuickUnlockResult.Unlocked or QuickUnlockResult.UnlockedButTurnedOff && _flow.LeftBehind(window)) return;
+            switch (result)
             {
                 case QuickUnlockResult.Unlocked:
-                    _flow.ShowMain();
+                    await _flow.EncryptThenShowMainAsync(window);
                     break;
                 case QuickUnlockResult.UnlockedButTurnedOff:
                     // Open, but an older Face ID could not be kept: the notes, then the question to turn it on again.
-                    _flow.ShowMain();
+                    await _flow.EncryptThenShowMainAsync(window);
                     _ = _flow.OfferQuickUnlockAgainAsync();
                     break;
                 case QuickUnlockResult.TurnedOff:
@@ -122,13 +124,15 @@ public partial class UnlockPage : ContentPage
             return;
         }
         ErrorLabel.IsVisible = false;
+        var window = AppFlow.CurrentWindow;
         // The one busy helper (BMB-311): both unlock buttons are off and the tapped one spins through the key derivation.
         await BusyAction.RunAsync(sender as Button, async () =>
         {
             // The field is emptied whatever the unlock ends in (SecretFields): opened, refused, or an exception.
             if (await SecretFields.RunAsync(() => Task.Run(() => _vault.UnlockAsync(password)), () => PasswordEntry.Text = ""))
             {
-                _flow.ShowMain();
+                if (_flow.LeftBehind(window)) return;
+                await _flow.EncryptThenShowMainAsync(window);
                 // Once, as before 2.12: the password after a Face ID that no longer opened; then the question to turn it on again.
                 if (_quickTurnedOff) _ = _flow.OfferQuickUnlockAgainAsync();
             }
@@ -145,9 +149,12 @@ public partial class UnlockPage : ContentPage
 
 #if DEBUG || BMB_E2E
     /// <summary>The design check photographs the wrong-password state through the page's own unlock path.</summary>
-    internal void WrongPasswordForE2E()
+    internal void WrongPasswordForE2E() => TapForE2E("not-the-master-password");
+
+    /// <summary>The end-to-end check signs in through the page: the field filled, the button's own handler run.</summary>
+    internal void TapForE2E(string password)
     {
-        PasswordEntry.Text = "not-the-master-password";
+        PasswordEntry.Text = password;
         OnUnlock(null, EventArgs.Empty);
     }
 #endif

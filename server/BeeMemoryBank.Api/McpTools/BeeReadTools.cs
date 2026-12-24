@@ -191,6 +191,8 @@ public class BeeReadTools(
         "Returns JSON: { paths: [{ path, isSystem, isRemote, articles: [{ id, title }] }] }, sorted " +
         "alphabetically by path. Each entry represents one folder and its direct articles (no body/tags " +
         "— fetch with bee_get_article if needed). Soft-deleted folders/articles are excluded.\n" +
+        "A folder shown as \"name (2)\" is a second folder that came to the same name on another device; rename it " +
+        "like any folder.\n" +
         "Use 'path' to scope the view to one subtree (e.g. '/Work').\n" +
         "SCALE: against a large vault this can return tens of thousands of entries. If this call's " +
         "response looks truncated, or you only need part of the tree, narrow the call rather than " +

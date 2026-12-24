@@ -218,7 +218,7 @@
     <value>Delete folder?</value>
   </data>
   <data name="DeleteFolderDesc" xml:space="preserve">
-    <value>The folder and its subfolders will be deleted on all your devices. The articles inside will be moved to the root.</value>
+    <value>The folder and its subfolders will be deleted on all your devices. The articles inside are not deleted: they move to the root, and everyone who can see the root will see them.</value>
   </data>
   <data name="DeleteArticleTitle" xml:space="preserve">
     <value>Delete article?</value>
@@ -496,6 +496,9 @@
   </data>
   <data name="TakePhoto" xml:space="preserve">
     <value>Take photo</value>
+  </data>
+  <data name="TrashFolderGone" xml:space="preserve">
+    <value>The folder this article was in is gone. Choose a folder to restore it into.</value>
   </data>
   <data name="ChooseFolder" xml:space="preserve">
     <value>Choose folder</value>
@@ -973,7 +976,7 @@ Note text…</value>
     <value>Restored</value>
   </data>
   <data name="TrashRestoredFormat" xml:space="preserve">
-    <value>"[RESTORED] {0}" is at the top of your notes.</value>
+    <value>"[RESTORED] {0}" is back in its folder.</value>
   </data>
   <data name="WipeTitle" xml:space="preserve">
     <value>Delete data from this phone?</value>

@@ -114,13 +114,13 @@ public class RepositoryWriteGuardrailTests
         new("server/BeeMemoryBank.Api/Endpoints/InitEndpoints.cs", "ISyncPositionRepository", "UpsertAsync", BootstrapReason),
         new("server/BeeMemoryBank.Api/Endpoints/InitEndpoints.cs", "INodeIdentityRepository", "MarkInitialSyncCompletedAsync", BootstrapReason),
 
-        new("mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "INodeIdentityRepository", "CreateAsync", BootstrapReason),
-        new("mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "IKeySlotRepository", "CreateAsync", BootstrapReason),
-        new("mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "IUserRepository", "CreateAsync", BootstrapReason),
-        new("mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "INodeIdentityRepository", "StoreSentinelAsync", BootstrapReason),
-        new("mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "IWhitelistRepository", "CreateAsync", BootstrapReason),
-        new("mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "ISyncPositionRepository", "UpsertAsync", BootstrapReason),
-        new("mobile/BeeMemoryBank.Mobile/Services/NodeSetupService.cs", "INodeIdentityRepository", "MarkInitialSyncCompletedAsync", BootstrapReason),
+        new("mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs", "INodeIdentityRepository", "CreateAsync", BootstrapReason),
+        new("mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs", "IKeySlotRepository", "CreateAsync", BootstrapReason),
+        new("mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs", "IUserRepository", "CreateAsync", BootstrapReason),
+        new("mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs", "INodeIdentityRepository", "StoreSentinelAsync", BootstrapReason),
+        new("mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs", "IWhitelistRepository", "CreateAsync", BootstrapReason),
+        new("mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs", "ISyncPositionRepository", "UpsertAsync", BootstrapReason),
+        new("mobile/BeeMemoryBank.Phone.Shared/Services/NodeSetupService.cs", "INodeIdentityRepository", "MarkInitialSyncCompletedAsync", BootstrapReason),
 
         // A blind node (BMB_ROLE=blind) has no setup wizard: its identity row is created on first
         // start, before anything could be logged — and a blind node never logs events at all.
@@ -357,9 +357,10 @@ public class RepositoryWriteGuardrailTests
                 var normalized = file.Replace('\\', '/');
                 if (normalized.Contains("/bin/") || normalized.Contains("/obj/")) continue;
 
+                var relative = Path.GetRelativePath(repoRoot, file).Replace('\\', '/');
+
                 filesScanned++;
                 var text = File.ReadAllText(file);
-                var relative = Path.GetRelativePath(repoRoot, file).Replace('\\', '/');
 
                 // Every repository-typed field/parameter/local declared in this file, by variable
                 // name — covers constructor injection (fields and primary-constructor parameters)

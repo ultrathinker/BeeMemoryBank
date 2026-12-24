@@ -24,23 +24,24 @@ public sealed class BlindEventLogger(ISyncTrigger syncTrigger) : IEventLogger
     public Task LogCreateAsync(Article article, EncryptedArticleBody body, string[] conceptTags, IDbTransaction? transaction = null) => Refused(EventTypes.ArticleCreate);
     public Task LogUpdateAsync(Article article, EncryptedArticleBody? body, string[] conceptTags, IDbTransaction? transaction = null,
         string? baseVersion = null, bool protectionReset = false) => Refused(EventTypes.ArticleUpdate);
-    public Task<RowVersion> LogDeleteAsync(Guid articleId, IDbTransaction? transaction = null) => Refused<RowVersion>(EventTypes.ArticleDelete);
+    public Task<RowVersion> LogDeleteAsync(Guid articleId, IDbTransaction? transaction = null, string? treePath = null,
+        Guid? folderId = null) => Refused<RowVersion>(EventTypes.ArticleDelete);
     public void SignalSync() => syncTrigger.Signal();
     public Task<RowVersion> LogWhitelistAddAsync(WhitelistEntry entry, Guid? eventId = null) => Refused<RowVersion>(EventTypes.WhitelistAdd);
     public Task<RowVersion> LogWhitelistRevokeAsync(Guid nodeId) => Refused<RowVersion>(EventTypes.WhitelistRevoke);
     public Task<RowVersion> LogWhitelistUpdateAsync(Guid nodeId, string? apiAddress, string? displayName, bool? isSuperadmin = null, string? tlsSpki = null, string? tlsTrust = null, string? ownership = null, Guid? ownerPersonId = null, string? ownerLabel = null) => Refused<RowVersion>(EventTypes.WhitelistUpdate);
     public Task LogMasterPasswordChangedAsync(DateTime changedAt) => Refused(EventTypes.MasterPasswordChanged);
-    public Task LogCommentCreateAsync(Comment comment) => Refused(EventTypes.CommentCreate);
-    public Task LogCommentDeleteAsync(Guid commentId) => Refused(EventTypes.CommentDelete);
-    public Task LogFolderCreateAsync(Folder folder) => Refused(EventTypes.FolderCreate);
-    public Task LogFolderRenameAsync(Guid folderId, string oldPath, string newPath, string newName, string? newParentPath, long lamportTs, DateTime updatedAt) => Refused(EventTypes.FolderRename);
-    public Task<RowVersion> LogFolderDeleteAsync(Guid folderId, string path, DateTime deletedAt) => Refused<RowVersion>(EventTypes.FolderDelete);
+    public Task LogCommentCreateAsync(Comment comment, IDbTransaction? transaction = null) => Refused(EventTypes.CommentCreate);
+    public Task LogCommentDeleteAsync(Guid commentId, IDbTransaction? transaction = null) => Refused(EventTypes.CommentDelete);
+    public Task LogFolderCreateAsync(Folder folder, IDbTransaction? transaction = null) => Refused(EventTypes.FolderCreate);
+    public Task LogFolderRenameAsync(Guid folderId, string oldPath, string newPath, string newName, string? newParentPath, long lamportTs, DateTime updatedAt, IDbTransaction? transaction = null) => Refused(EventTypes.FolderRename);
+    public Task<RowVersion> LogFolderDeleteAsync(Guid folderId, string path, DateTime deletedAt, IDbTransaction? transaction = null) => Refused<RowVersion>(EventTypes.FolderDelete);
     public Task LogMediaCreateAsync(Media media, byte[] ciphertext, IDbTransaction? transaction = null) => Refused(EventTypes.MediaCreate);
     public Task LogMediaDeleteAsync(Guid mediaId, IDbTransaction? transaction = null) => Refused(EventTypes.MediaDelete);
-    public Task LogConceptTagRenameAsync(string oldName, string newName) => Refused(EventTypes.ConceptTagRename);
-    public Task LogConceptTagMergeAsync(string source, string target) => Refused(EventTypes.ConceptTagMerge);
-    public Task LogConceptTagDeleteAsync(string name) => Refused(EventTypes.ConceptTagDelete);
-    public Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs) => Refused(EventTypes.MediaLink);
+    public Task<RowVersion> LogConceptTagRenameAsync(string oldName, string newName, IDbTransaction? transaction = null) => Refused<RowVersion>(EventTypes.ConceptTagRename);
+    public Task<RowVersion> LogConceptTagMergeAsync(string source, string target, IDbTransaction? transaction = null) => Refused<RowVersion>(EventTypes.ConceptTagMerge);
+    public Task<RowVersion> LogConceptTagDeleteAsync(string name, IDbTransaction? transaction = null) => Refused<RowVersion>(EventTypes.ConceptTagDelete);
+    public Task LogMediaLinkAsync(Guid mediaId, Guid articleId, long lamportTs, IDbTransaction? transaction = null) => Refused(EventTypes.MediaLink);
     public Task LogHardDeleteAsync(string entityType, string entityIdentifier, long lamportTs, IDbTransaction? transaction = null,
         HardDeleteScope? scope = null) => Refused(EventTypes.HardDelete);
     public Task LogSnapshotCheckpointAsync(long cpSeq, int eventsRemoved, string snapshotFileName, string snapshotSha256, string? prevCheckpointSha256, DateTime producedAt) => Refused(EventTypes.SnapshotCheckpoint);

@@ -17,6 +17,9 @@ namespace BeeMemoryBank.Vault.Sealed;
 public interface IRelayEventApplier
 {
     Task<EventApplyResult> ApplyAsync(SyncEvent evt, ApplyContext context, CancellationToken ct = default);
+
+    /// <summary>See <see cref="EventApplier.BeginBatch"/>.</summary>
+    IDisposable? BeginBatch() => null;
 }
 
 /// <summary>The real applier: <see cref="EventApplier"/> inside the system scope, as a pushed event is applied (<c>POST /api/sync/events</c>).</summary>
@@ -24,6 +27,8 @@ public sealed class EventApplierRelayAdapter(EventApplier applier, CallerScopeHo
 {
     public Task<EventApplyResult> ApplyAsync(SyncEvent evt, ApplyContext context, CancellationToken ct = default) =>
         scopeHolder.RunAsSystemAsync(() => applier.ApplyAsync(evt, context));
+
+    public IDisposable? BeginBatch() => applier.BeginBatch();
 }
 
 /// <summary>
@@ -181,6 +186,7 @@ public sealed class RelayInboxImporter : ISealedRelayLifecycle
         }
 
         var cursor = 0L;
+        using var folderBatch = services.GetService<IRelayEventApplier>()?.BeginBatch();
         while (true)
         {
             var page = await _inbox.ReadAfterAsync(cursor, PageSize, ct).ConfigureAwait(false);

@@ -97,7 +97,7 @@ public class PublicRateLimitMiddleware(RequestDelegate next, ILogger<PublicRateL
         var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var key = $"{ip}:{keySuffix}";
 
-        if (!limiter.TryAcquire(key))
+        if (!limiter.TryAcquire(key, out var attempt))
         {
             logger.LogWarning("Rate limit exceeded for {IP} on {Path} ({Label})", ip, path, label);
             context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
@@ -112,7 +112,7 @@ public class PublicRateLimitMiddleware(RequestDelegate next, ILogger<PublicRateL
         if (IsSuccess(path, context.Response.StatusCode))
             limiter.Reset(key);
         else if (context.Items.ContainsKey(NotAnAttempt))
-            limiter.Refund(key);
+            limiter.Refund(key, attempt);
     }
 
     /// <summary>

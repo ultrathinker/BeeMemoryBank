@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
-using BeeMemoryBank.Mobile.Localization;
 
 namespace BeeMemoryBank.Mobile.Services;
 
@@ -89,7 +88,7 @@ public static class ContentFormat
     /// <summary>The markdown safe to render natively: no external images, no dangerous HTML.</summary>
     public static string SanitizeMarkdown(string markdown)
     {
-        markdown = ExternalImage.Replace(markdown, $"*{Localization.AppStrings.Get("ExternalImageRemoved")}*");
+        markdown = ExternalImage.Replace(markdown, $"*{AppStrings.Get("ExternalImageRemoved")}*");
         markdown = DangerousHtml.Replace(markdown, string.Empty);
         markdown = ShowInlineCode(markdown);
         return markdown;

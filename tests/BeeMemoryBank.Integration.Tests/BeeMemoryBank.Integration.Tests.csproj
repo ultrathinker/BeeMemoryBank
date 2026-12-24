@@ -34,7 +34,6 @@
     <PackageReference Include="FluentAssertions" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="Velopack" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
@@ -81,6 +80,7 @@
 
   <ItemGroup>
     <!-- A test that names the port of its server before it binds it: one source in tests/shared (the pick is repeated when the address was taken). -->
+    <Compile Include="..\shared\DeadPort.cs" Link="Shared\DeadPort.cs" />
     <Compile Include="..\shared\PortBinding.cs" Link="Shared\PortBinding.cs" />
     <Compile Include="..\shared\PortBindingTests.cs" Link="Shared\PortBindingTests.cs" />
   </ItemGroup>

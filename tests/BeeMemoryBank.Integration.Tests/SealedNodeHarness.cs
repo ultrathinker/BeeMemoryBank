@@ -237,24 +237,28 @@ public sealed class PlainFileWatch : IDisposable
         {
             try
             {
-                using var s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var head = new byte[16];
-                if (s.ReadAtLeast(head, 16, throwOnEndOfStream: false) == 16 && head.AsSpan().SequenceEqual(Magic))
+                byte[] all;
+                using (var s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (_allowControlDb && string.Equals(name, "control.db", StringComparison.Ordinal))
+                    var head = new byte[16];
+                    if (s.ReadAtLeast(head, 16, throwOnEndOfStream: false) == 16 && head.AsSpan().SequenceEqual(Magic))
                     {
-                        var allowed = IsAllowedControlDb(file);
-                        if (allowed == false) Plain.Add(name);
+                        if (_allowControlDb && string.Equals(name, "control.db", StringComparison.Ordinal))
+                        {
+                            var allowed = IsAllowedControlDb(file);
+                            if (allowed == false) Plain.Add(name);
+                        }
+                        else
+                        {
+                            Plain.Add(name);
+                        }
                     }
-                    else
-                    {
-                        Plain.Add(name);
-                    }
+                    s.Position = 0;
+                    all = new byte[s.Length];
+                    s.ReadExactly(all);
                 }
+                // Searched with the file closed: Windows does not let the node replace a file somebody holds open, and the search takes long.
                 _midLook?.Invoke(name);
-                s.Position = 0;
-                var all = new byte[s.Length];
-                s.ReadExactly(all);
                 foreach (var hit in MetadataCanaries.Scan(all, canaries, file)) CanaryHits.Add(name + ":" + hit.Encoding);
             }
             catch (IOException) { }

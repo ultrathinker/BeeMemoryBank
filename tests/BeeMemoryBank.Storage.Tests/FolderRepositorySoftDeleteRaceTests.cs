@@ -7,10 +7,10 @@ namespace BeeMemoryBank.Storage.Tests;
 
 /// <summary>
 /// Regression coverage for the TOCTOU fix on
-/// <see cref="FolderRepository.SoftDeleteByPathPrefixAsync"/>: the descendant-ACL scan
+/// <see cref="FolderRepository.DeleteTreeAsync"/>: the descendant-ACL scan
 /// (<c>ThrowIfAnyDescendantWriteDeniedCoreAsync</c>) and the cascading UPDATE it guards must run
 /// inside one shared BEGIN IMMEDIATE transaction, not on two separate connections. See the
-/// SECURITY comment on <c>SoftDeleteByPathPrefixAsync</c> for the full reasoning.
+/// SECURITY comment on <c>DeleteTreeAsync</c> for the full reasoning.
 ///
 /// Same caveat as <see cref="ArticleRepositoryUpdateGuardRaceTests"/>: this is a REAL concurrency
 /// test against a real SQLite file (two <see cref="FolderRepository"/> instances, different
@@ -43,8 +43,10 @@ public class FolderRepositorySoftDeleteRaceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SoftDeleteByPathPrefixAsync_ConcurrentCreateOfDeniedDescendant_NeverSoftDeletesIt()
+    public async Task DeleteTreeAsync_ConcurrentCreateOfDeniedDescendant_NeverDeletesIt()
     {
+        // Like the node's clock: every deletion is newer than the rows made before it.
+        var version = 0L;
         for (var i = 0; i < 8; i++)
         {
             // Per-iteration paths: tbl_folder.path is unique, and this loop reuses one DB file
@@ -58,13 +60,12 @@ public class FolderRepositorySoftDeleteRaceTests : IAsyncLifetime
 
             using (var conn = _factory.CreateConnection())
             {
-                var nowStr = now.ToString("o");
-                await conn.ExecuteAsync(
-                    "INSERT INTO tbl_folder (id, path, name, status, created_at, updated_at) VALUES (@id, @workPath, @workName, 'A', @now, @now)",
-                    new { id = workId, workPath, workName = $"Work{i}", now = nowStr });
-                await conn.ExecuteAsync(
-                    "INSERT INTO tbl_folder (id, path, name, parent_path, status, created_at, updated_at) VALUES (@id, @publicPath, 'Public', @workPath, 'A', @now, @now)",
-                    new { id = publicId, publicPath, workPath, now = nowStr });
+                var seeding = new FolderRepository(_factory, new CallerScopeHolder { Scope = SystemCallerScope.Instance });
+                await seeding.CreateAsync(new Folder { Id = workId, Path = workPath, Name = $"Work{i}", Status = "A", CreatedAt = now, UpdatedAt = now });
+                await seeding.CreateAsync(new Folder
+                {
+                    Id = publicId, Path = publicPath, Name = "Public", ParentPath = workPath, Status = "A", CreatedAt = now, UpdatedAt = now
+                });
             }
 
             // "Attacker": allowed on /Work{i} in general, but explicitly denied on
@@ -90,7 +91,8 @@ public class FolderRepositorySoftDeleteRaceTests : IAsyncLifetime
                 await createReady.Task;
                 try
                 {
-                    await attackerRepo.SoftDeleteByPathPrefixAsync(workPath, DateTime.UtcNow);
+                    await attackerRepo.InWriteTransactionAsync(tx => attackerRepo.DeleteTreeAsync(workId, workPath, Guid.NewGuid(),
+                        DateTime.UtcNow, (_, _) => Task.FromResult(new RowVersion(++version, Guid.Empty)), tx));
                 }
                 catch (Exception ex)
                 {

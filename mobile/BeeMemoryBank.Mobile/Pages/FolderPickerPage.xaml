@@ -4,7 +4,7 @@
      and full-text app buttons. The tab bar is hidden, like the editor that opens it. -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:loc="clr-namespace:BeeMemoryBank.Mobile.Localization"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.Mobile.Pages.FolderPickerPage"
              Title="{loc:Translate ChooseFolderTitle}"
              Shell.TabBarIsVisible="False">

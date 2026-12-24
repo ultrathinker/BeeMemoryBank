@@ -105,8 +105,10 @@ public class PhoneOwnerTests
     [Fact]
     public void ThePhoneApp_NeverIssuesARecoveryKeyWithoutNamingItsOwner()
     {
-        var app = Path.Combine(FullIosBoundaryTests.RepoRoot(), "mobile", "BeeMemoryBank.FullIos");
-        foreach (var file in Directory.GetFiles(app, "*.cs", SearchOption.AllDirectories).Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)))
+        var mobile = Path.Combine(FullIosBoundaryTests.RepoRoot(), "mobile");
+        var files = new[] { "BeeMemoryBank.FullIos", "BeeMemoryBank.Phone.Shared" }
+            .SelectMany(project => Directory.GetFiles(Path.Combine(mobile, project), "*.cs", SearchOption.AllDirectories));
+        foreach (var file in files.Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)))
         {
             var source = File.ReadAllText(file);
             if (Path.GetFileName(file) == "PhoneOwner.cs") continue;

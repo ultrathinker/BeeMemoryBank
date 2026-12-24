@@ -81,13 +81,19 @@ public class ConceptTagService(
     /// </summary>
     public async Task<Dictionary<string, byte[]>> PrecomputeNewTagEmbeddingsAsync(IEnumerable<string> conceptNames)
     {
-        var existingAll = await repo.GetWithEmbeddingsAsync();
-        var existingNames = new HashSet<string>(existingAll.Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
         var precomputed = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var names = conceptNames.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (names.Count == 0) return precomputed;
 
-        foreach (var name in conceptNames.Distinct(StringComparer.OrdinalIgnoreCase))
+        // Most names are spelled as stored and are found by the index; only for the others are all names read, to find one
+        // that differs in the case of its letters.
+        var existing = new HashSet<string>(await repo.GetEmbeddedNamesAsync(names), StringComparer.OrdinalIgnoreCase);
+        if (!names.TrueForAll(existing.Contains))
+            existing.UnionWith(await repo.GetEmbeddedNamesAsync());
+
+        foreach (var name in names)
         {
-            if (!existingNames.Contains(name))
+            if (!existing.Contains(name))
             {
                 try
                 {
@@ -175,31 +181,53 @@ public class ConceptTagService(
     public async Task RenameAsync(string name, string newName)
     {
         using var authoring = await eventLogger.BeginAuthoringAsync();
-        await repo.RenameAsync(name, newName);
-        try
-        {
-            var embedding = embeddingGenerator.GenerateQuery(newName);
-            await repo.UpdateEmbeddingAsync(newName, FloatsToBytes(embedding), ModelVersion);
-        }
-        catch (ModelUnavailableException)
-        {
-        }
-        await eventLogger.LogConceptTagRenameAsync(name, newName);
+        // The vector is computed before the write transaction: the model must not run while the database is held.
+        byte[]? embedding = null;
+        try { embedding = FloatsToBytes(embeddingGenerator.GenerateQuery(newName)); }
+        catch (ModelUnavailableException) { }
+
+        await ChangeAsync(
+            tx => repo.ThrowIfRenameRefusedAsync(name, newName, tx),
+            tx => eventLogger.LogConceptTagRenameAsync(name, newName, tx),
+            async (version, tx) =>
+            {
+                await repo.ApplyTagRenameAsync(name, newName, version, tx);
+                if (embedding != null) await repo.UpdateEmbeddingAsync(newName, embedding, ModelVersion, tx);
+            });
     }
 
     public async Task MergeAsync(string source, string target)
     {
         using var authoring = await eventLogger.BeginAuthoringAsync();
-        await repo.MergeAsync(source, target);
-        await eventLogger.LogConceptTagMergeAsync(source, target);
+        await ChangeAsync(
+            tx => repo.ThrowIfMergeRefusedAsync(source, target, tx),
+            tx => eventLogger.LogConceptTagMergeAsync(source, target, tx),
+            (version, tx) => repo.ApplyTagMergeAsync(source, target, version, tx));
     }
 
     public async Task DeleteAsync(string name)
     {
         using var authoring = await eventLogger.BeginAuthoringAsync();
-        await repo.DeleteAsync(name);
-        await eventLogger.LogConceptTagDeleteAsync(name);
+        await ChangeAsync(
+            tx => repo.ThrowIfDeleteRefusedAsync(name, tx),
+            tx => eventLogger.LogConceptTagDeleteAsync(name, tx),
+            (version, tx) => repo.ApplyTagDeleteAsync(name, version, tx));
     }
+
+    /// <summary>The operation and its sync event are committed together or not at all.</summary>
+    private async Task ChangeAsync(
+        Func<System.Data.IDbTransaction, Task> check,
+        Func<System.Data.IDbTransaction, Task<RowVersion>> log,
+        Func<RowVersion, System.Data.IDbTransaction, Task> apply)
+    {
+        await repo.InWriteTransactionAsync(async tx =>
+        {
+            await check(tx);
+            await apply(await log(tx), tx);
+        });
+        eventLogger.SignalSync();
+    }
+
     public Task<List<RelatedArticle>> GetRelatedArticlesAsync(Guid articleId, int limit = RelatedArticle.DefaultLimit, bool includeMeaning = true) => repo.GetRelatedArticlesAsync(articleId, limit, includeMeaning);
     public Task<(int Count, int SharedTagTotal)> GetRelatedTagSummaryAsync(Guid articleId) => repo.GetRelatedTagSummaryAsync(articleId);
     public Task<List<(Guid Id, string Title, string TreePath)>> SearchByConceptAsync(string concept) => repo.SearchByConceptAsync(concept);

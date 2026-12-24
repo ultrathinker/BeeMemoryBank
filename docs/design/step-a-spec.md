@@ -743,6 +743,11 @@ producer's peers and how far it pulled each (topology, accepted residual).
   rotation, blind reseed request, on demand from Admin) with a 10-minute debounce; the newest produced baseline
   older than 24 hours while the log grew since; a blind node it manages asks for a reseed or reports a baseline
   older than this node's newest (8.7 push).
+- A blind node whose baseline is ahead of this node's newest (a later cut or key generation - a node that was away
+  for long) is sent nothing and that is no failure: the node takes in what it lacks and asks for a fresh baseline
+  when its log grew since its newest one. When the cut only shows at the upload, the blind node's refusal is a
+  sentence of its own and is taken the same way. A blind node up to 2.13 says neither: it refuses with the general
+  sentence, which stays a failure until that node is updated.
 - A locked hub serves the newest baseline it produced while unlocked; it cannot produce or sign a new one (as today a
   locked hub cannot build a new replica package).
 
@@ -1527,7 +1532,7 @@ public interface IBaselineScheduler
 /// <summary>What a blind host holds, for status and my-standing (spec 10). No note count by design.</summary>
 public sealed record BlindStoreSummary(
     Guid? BaselineId, Guid? BaselineProducer, DateTime? BaselineCreatedAt, int? KeyGeneration,
-    long DeltaCount, long DeltaBytes, long BlobCount, long BlobBytes, long StoredBytes);
+    long DeltaCount, long DeltaBytes, long BlobCount, long BlobBytes, long StoredBytes, long? BaselineCut = null);
 
 public interface IBlindStoreSummarySource
 {

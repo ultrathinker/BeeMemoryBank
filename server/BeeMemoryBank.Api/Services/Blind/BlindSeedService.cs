@@ -54,7 +54,7 @@ public enum BlindSeedRefusal
     Generic, SizeOutOfRange, HashMalformed, PartTooLarge, ResumeMismatch, HashMismatch, ActivatedTakesFormat2, ManifestMissing, PackageInvalid, WrongSeed,
     NotSuperadminPeer, NotBuiltByPairedNode, BlindCannotSeed, CannotSeedItself, UnknownAuthority, SignatureInvalid, SchemaMismatch, DrainTimeout, ReplayFailed,
     SwitchNotUndone, SwitchFailed, LamportNoRoom, PackageV2Invalid, ControlDatabaseInvalid, BaselineCleanupIncomplete, BaselineRefused, FirstSeedNeedsFullPackage,
-    NotBuiltBySeedingNode, BlobMismatch, DeltaNotStored, CutoverInterrupted, CutoverUnresolved, CutoverPathOutside, CutoverLink,
+    NotBuiltBySeedingNode, BlobMismatch, DeltaNotStored, CutoverInterrupted, CutoverUnresolved, CutoverPathOutside, CutoverLink, BaselineBehind,
 }
 
 /// <summary>
@@ -111,6 +111,7 @@ public static class BlindSeedRefusals
         BlindSeedRefusal.BaselineCleanupIncomplete =>
             "The baseline is adopted, but removing the earlier readable content from this node's database did not finish. Send the seed again.",
         BlindSeedRefusal.BaselineRefused => "The baseline was refused.",
+        BlindSeedRefusal.BaselineBehind => "This blind node already holds a newer baseline than the one sent.",
         BlindSeedRefusal.FirstSeedNeedsFullPackage => "A first seed needs a full package.",
         BlindSeedRefusal.NotBuiltBySeedingNode => "The package was not built by the node that is seeding.",
         BlindSeedRefusal.BlobMismatch => "A blob of the package does not match its name.",
@@ -642,6 +643,7 @@ public sealed partial class BlindSeedService(
                             SnapshotTableImport.CopyTable(conn, tx, table, orIgnore: true);
                     }
                     SnapshotTableImport.AdoptLegacyInlineCiphertext(conn, tx);
+                    await FolderRepository.TakeInImportedAsync(conn, tx, SnapshotTableImport.SnapshotHasHistory(conn, tx));
 
                     var cutoff = manifest.IncludesUpTo ?? oldHead;
                     if (oldHead > 0)
@@ -1069,6 +1071,7 @@ public sealed partial class BlindSeedService(
         // no package, is then lost on it for good.
         return await scopeHolder.RunAsSystemAsync(async () =>
         {
+            using var folderBatch = applier.BeginBatch();
             foreach (var evt in tail)
             {
                 try

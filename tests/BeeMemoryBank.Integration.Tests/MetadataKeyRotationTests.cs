@@ -402,11 +402,14 @@ public class MetadataKeyRotationTests : IAsyncLifetime
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
         var epochBefore = await EpochAsync();
 
-        await RotateAsync();
+        // The request holds the database's write transaction (the folder and its event are one), so the rotation cannot even
+        // write what it prepares until the request is let go: it is started here and waited for afterwards.
+        var rotation = Task.Run(RotateAsync);
         await Task.Delay(2500);
         (await EpochAsync()).Should().Be(epochBefore, "the DEK swap waits for the write in flight: nothing may be appended under the old key after it");
 
         release.SetResult();
+        await rotation;
         (await folder).StatusCode.Should().Be(HttpStatusCode.OK);
         (await WaitForStepAsync("Completed", "Failed", "Completing")).Should().Be("Completed");
         (await _client.PostAsJsonAsync("/api/articles", new { title = "After", treePath = "/InFlight", content = "body" }))

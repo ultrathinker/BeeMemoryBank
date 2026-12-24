@@ -16,10 +16,10 @@ internal static class PlatformSwitchColors
     {
         if (switchCompat is null) return;   // handler teardown
 
-        var accent = Services.ThemeManager.Token("Accent").ToPlatform();
-        var accentFg = Services.ThemeManager.Token("AccentForeground").ToPlatform();
-        var surfaceHigh = Services.ThemeManager.Token("SurfaceHigh").ToPlatform();
-        var secondary = Services.ThemeManager.Token("TextSecondary").ToPlatform();
+        var accent = ThemeManager.Token("Accent").ToPlatform();
+        var accentFg = ThemeManager.Token("AccentForeground").ToPlatform();
+        var surfaceHigh = ThemeManager.Token("SurfaceHigh").ToPlatform();
+        var secondary = ThemeManager.Token("TextSecondary").ToPlatform();
 
         var checkedState = new int[] { global::Android.Resource.Attribute.StateChecked };
         var uncheckedState = new int[] { -global::Android.Resource.Attribute.StateChecked };

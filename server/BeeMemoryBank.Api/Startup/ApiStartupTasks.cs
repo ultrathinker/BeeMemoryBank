@@ -100,6 +100,11 @@ public static class ApiStartupTasks
             var session = services.GetRequiredService<SessionService>();
             session.ClearPendingDek();
             session.Lock();
+            // What an unlock left running ends soon after the lock, and writes into the data folder until it has: waited for, so that the
+            // checkpoint below comes after its last write and a stopped node touches nothing. Bounded so that the wait and the close of the
+            // database stay within the 15 seconds the desktop program gives a node to stop.
+            if (!session.WaitForPostUnlockWork(TimeSpan.FromSeconds(5)))
+                services.GetRequiredService<ILogger<Program>>().LogWarning("The work started by the last unlock was still running at shutdown.");
             if (services.GetService<IVaultGate>() is { IsSealed: true } sealedGate)
                 sealedGate.CloseAsync(VaultGate.ShutdownReason).GetAwaiter().GetResult();
             services.GetRequiredService<ILogger<Program>>()

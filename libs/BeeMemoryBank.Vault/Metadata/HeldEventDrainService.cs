@@ -57,17 +57,21 @@ public sealed class HeldEventDrainService : IHeldEventDrain, IDisposable
     {
         if (!_session.IsUnlocked) return;
         if (Interlocked.Exchange(ref _requested, 1) == 1) return; // one run is already scheduled
-        _ = Task.Run(async () =>
+        // The run is a flow of its own: what the caller's flow carries (a receive batch, a pass through the event write
+        // gate) stays with the caller. Unsafe: the work item takes no execution context.
+        ThreadPool.UnsafeQueueUserWorkItem(static drain => _ = drain.DrainRequestedAsync(), this, preferLocal: false);
+    }
+
+    private async Task DrainRequestedAsync()
+    {
+        try
         {
-            try
-            {
-                await DrainAsync();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Held event drain failed; it runs again at the next request, unlock or period");
-            }
-        });
+            await DrainAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Held event drain failed; it runs again at the next request, unlock or period");
+        }
     }
 
     /// <summary>One drain run; returns how many held rows it settled (applied, relayed, dropped by a gate or quarantined).</summary>

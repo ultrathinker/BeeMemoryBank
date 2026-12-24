@@ -270,6 +270,7 @@ public class BusyHelperGuardTests
         Path.Combine("mobile", "BeeMemoryBank.BlindMobile"),
         Path.Combine("mobile", "BeeMemoryBank.BlindIos"),
         Path.Combine("mobile", "BeeMemoryBank.FullIos"),
+        Path.Combine("mobile", "BeeMemoryBank.Phone.Shared"),
     ];
 
     [Fact]
@@ -411,7 +412,7 @@ public class BusyHelperGuardTests
     [Fact]
     public void TheMauiHelper_FreesTheKeyInAnOuterFinally_WhateverTheCleanUpThrows()
     {
-        var helper = File.ReadAllText(Path.Combine(RepoRoot, "mobile", "BeeMemoryBank.Mobile", "Services", "BusyAction.cs"));
+        var helper = File.ReadAllText(Path.Combine(RepoRoot, "mobile", "BeeMemoryBank.Phone.Shared", "Services", "BusyAction.cs"));
         var run = helper[helper.IndexOf("private static async Task<bool> RunAsync", StringComparison.Ordinal)..helper.IndexOf("public static bool IsRunning", StringComparison.Ordinal)];
 
         // 1. The removal of the key is the whole of a finally of its own, the last thing the method does.
@@ -433,7 +434,7 @@ public class BusyHelperGuardTests
     public void TheMauiHelper_DoesNotTouchControlsOfAPageThatIsGone_AndLeavesNoPopUpStanding()
     {
         // F15: the page of the target can leave while the work goes on (a rotation re-creates the activity; a page is replaced or disposed).
-        var helper = File.ReadAllText(Path.Combine(RepoRoot, "mobile", "BeeMemoryBank.Mobile", "Services", "BusyAction.cs"));
+        var helper = File.ReadAllText(Path.Combine(RepoRoot, "mobile", "BeeMemoryBank.Phone.Shared", "Services", "BusyAction.cs"));
 
         Assert.Contains("Unloaded +=", helper);                      // the spinner stops with the page
         Assert.Contains("Unloaded -=", helper);
@@ -795,13 +796,14 @@ public class BusyHelperGuardTests
     [Fact]
     public void TheHelperSourceIsShared_ByTheFourMauiApps_AndTheDesktopShellHasItsOwn()
     {
-        var shared = Path.Combine("BeeMemoryBank.Mobile", "Services", "BusyAction.cs");
+        var shared = Path.Combine("BeeMemoryBank.Phone.Shared", "Services", "BusyAction.cs");
         Assert.True(File.Exists(Path.Combine(RepoRoot, "mobile", shared)));
-        foreach (var app in new[] { "BlindMobile", "BlindIos", "FullIos" })
-        {
-            var project = File.ReadAllText(Path.Combine(RepoRoot, "mobile", $"BeeMemoryBank.{app}", $"BeeMemoryBank.{app}.csproj"));
-            Assert.Contains(@"BeeMemoryBank.Mobile\Services\BusyAction.cs", project);
-        }
+        string Project(string app) => File.ReadAllText(Path.Combine(RepoRoot, "mobile", $"BeeMemoryBank.{app}", $"BeeMemoryBank.{app}.csproj"));
+        // The two blind apps compile the source (they reference nothing that carries the vault); the two ordinary ones take the library.
+        foreach (var app in new[] { "BlindMobile", "BlindIos" })
+            Assert.Contains(@"BeeMemoryBank.Phone.Shared\Services\BusyAction.cs", Project(app));
+        foreach (var app in new[] { "Mobile", "FullIos" })
+            Assert.Contains(@"BeeMemoryBank.Phone.Shared\BeeMemoryBank.Phone.Shared.csproj", Project(app));
         Assert.True(File.Exists(Path.Combine(RepoRoot, "desktop", "BeeMemoryBank.Desktop", "Views", "BusyAction.cs")));
     }
 }

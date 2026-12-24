@@ -27,10 +27,12 @@ public class NetworkFailureTextArchitectureTests
         "server/BeeMemoryBank.Api/Services/BlindBackup",
         "server/BeeMemoryBank.Web/Services",
         "mobile/BeeMemoryBank.Mobile/Services",
+        "mobile/BeeMemoryBank.Phone.Shared",
     ];
 
     /// <summary>The folders whose text a person reads: any caught exception's message in them is a finding.</summary>
-    private static readonly string[] ScreenAreas = ["server/BeeMemoryBank.Web/Services", "mobile/BeeMemoryBank.Mobile/Services"];
+    private static readonly string[] ScreenAreas =
+        ["server/BeeMemoryBank.Web/Services", "mobile/BeeMemoryBank.Mobile/Services", "mobile/BeeMemoryBank.Phone.Shared/Services"];
 
     private sealed record Allowed(string File, string Snippet, string Reason);
 
@@ -53,6 +55,10 @@ public class NetworkFailureTextArchitectureTests
             "Debug.WriteLine: the debugger's output window only, not a log, a status or a screen"),
         new("mobile/BeeMemoryBank.Mobile/Services/SyncStatusService.cs", "SyncNowAsync error",
             "Debug.WriteLine: the debugger's output window only, not a log, a status or a screen"),
+        new("mobile/BeeMemoryBank.Mobile/Services/PhoneEncryption.cs", "AutoEncryptFailed",
+            "PhoneSealingException is this code's own refusal: a sentence written here about encrypting this phone's own database"),
+        new("mobile/BeeMemoryBank.Mobile/Services/PhoneEncryption.cs", "NoteFailure(ex.Code",
+            "the same refusal of this phone's own encryption, kept in a file of this phone"),
     ];
 
     private static readonly Regex LogCall = new(
@@ -142,7 +148,7 @@ public class NetworkFailureTextArchitectureTests
         Read("server/BeeMemoryBank.Api/Services/Blind/BlindNodeManager.cs").Should().Contain("FailureText.Say(ex)");
         var lan = Read("server/BeeMemoryBank.Web/Services/NodeLanClient.cs");
         lan.Should().Contain("FailureText.Say(ex)").And.NotContain("ex.Message");
-        var busy = Read("mobile/BeeMemoryBank.Mobile/Services/BusyAction.cs");
+        var busy = Read("mobile/BeeMemoryBank.Phone.Shared/Services/BusyAction.cs");
         // The generic helper's default is the one mechanism; a blind head swaps in its own closed formatter through Describer (MauiProgram of the blind apps), never an exception's message.
         busy.Should().Contain("(Describer ?? BeeMemoryBank.Sync.FailureText.Story)(ex)");
         Regex.IsMatch(busy, @"\b(?:ex|e|inner)\.Message\b").Should().BeFalse("the generic busy helper reads no exception's message itself: FailureText.Story tells the kinds apart by type");

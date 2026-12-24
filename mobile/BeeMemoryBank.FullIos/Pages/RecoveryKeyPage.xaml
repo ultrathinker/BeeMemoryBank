@@ -3,7 +3,7 @@
      warning, the saved-it check and Continue. -->
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:loc="clr-namespace:BeeMemoryBank.FullIos.Localization"
+             xmlns:loc="clr-namespace:BeeMemoryBank.Phone.Shared.Localization;assembly=BeeMemoryBank.Phone.Shared"
              x:Class="BeeMemoryBank.FullIos.Pages.RecoveryKeyPage"
              Title="Recovery key"
              NavigationPage.HasBackButton="False">

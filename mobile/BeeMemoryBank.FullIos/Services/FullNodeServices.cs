@@ -3,7 +3,6 @@ using BeeMemoryBank.Core.Embeddings;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Core.IO;
 using BeeMemoryBank.Core.Services;
-using BeeMemoryBank.Mobile.Services;
 using BeeMemoryBank.Storage;
 using BeeMemoryBank.Storage.Sqlite;
 using BeeMemoryBank.Sync;

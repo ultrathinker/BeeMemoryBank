@@ -9,63 +9,59 @@ namespace BeeMemoryBank.Sync;
 
 public partial class EventApplier
 {
+    // A tag operation is recorded at its version and applied to the articles written before it, whether or not the tag is
+    // here yet: the result does not depend on what arrived first (ConceptTagRepository).
     private async Task ApplyConceptTagRenameAsync(SyncEvent evt)
     {
         var p = Deserialize<ConceptTagRenamePayload>(evt.Payload);
+        await conceptTagRepo.ApplyTagRenameAsync(p.OldName, p.NewName, new RowVersion(evt.LamportTs, evt.NodeId));
         try
         {
-            await conceptTagRepo.RenameAsync(p.OldName, p.NewName);
-
-            try
-            {
-                // Concept-tag matching is symmetric similarity, not asymmetric retrieval -- see
-                // ConceptTagService's identical GenerateQuery usage for why. The stored version
-                // must be the real active model version, not a stale placeholder: it's compared
-                // against IEmbeddingGenerator.Version to detect embeddings from a since-replaced
-                // model (e.g. after a model swap) and flag them for re-generation.
-                var embedding = embeddingGenerator.GenerateQuery(p.NewName);
-                var bytes = new byte[embedding.Length * 4];
-                Buffer.BlockCopy(embedding, 0, bytes, 0, bytes.Length);
-                await conceptTagRepo.UpdateEmbeddingAsync(p.NewName, bytes, embeddingGenerator.Version);
-            }
-            catch (Exception ex)
-            {
-                // Tag names are identifiers and this applier can run on blind nodes. Keep both
-                // the tag and provider exception messages out of plaintext logs.
-                logger.LogWarning("Event {EventId}: failed to regenerate the embedding of a renamed concept tag ({ExceptionType})",
-                    evt.EventId, ex.GetType().Name);
-            }
+            // Concept-tag matching is symmetric similarity, not asymmetric retrieval -- see
+            // ConceptTagService's identical GenerateQuery usage for why. The stored version
+            // must be the real active model version, not a stale placeholder: it's compared
+            // against IEmbeddingGenerator.Version to detect embeddings from a since-replaced
+            // model (e.g. after a model swap) and flag them for re-generation.
+            var embedding = embeddingGenerator.GenerateQuery(p.NewName);
+            var bytes = new byte[embedding.Length * 4];
+            Buffer.BlockCopy(embedding, 0, bytes, 0, bytes.Length);
+            await conceptTagRepo.UpdateEmbeddingAsync(p.NewName, bytes, embeddingGenerator.Version);
         }
-        catch (InvalidOperationException)
+        catch (Exception ex)
         {
-            logger.LogWarning("Event {EventId}: skipping concept_tag_rename, the old concept was not found or already renamed", evt.EventId);
+            // Tag names are identifiers and this applier can run on blind nodes. Keep both
+            // the tag and provider exception messages out of plaintext logs.
+            logger.LogWarning("Event {EventId}: failed to regenerate the embedding of a renamed concept tag ({ExceptionType})",
+                evt.EventId, ex.GetType().Name);
         }
     }
 
     private async Task ApplyConceptTagMergeAsync(SyncEvent evt)
     {
         var p = Deserialize<ConceptTagMergePayload>(evt.Payload);
-        try
-        {
-            await conceptTagRepo.MergeAsync(p.Source, p.Target);
-        }
-        catch (InvalidOperationException)
-        {
-            logger.LogWarning("Event {EventId}: skipping concept_tag_merge, the source concept was not found or already merged", evt.EventId);
-        }
+        await conceptTagRepo.ApplyTagMergeAsync(p.Source, p.Target, new RowVersion(evt.LamportTs, evt.NodeId));
     }
 
     private async Task ApplyConceptTagDeleteAsync(SyncEvent evt)
     {
         var p = Deserialize<ConceptTagDeletePayload>(evt.Payload);
-        try
+        await conceptTagRepo.ApplyTagDeleteAsync(p.Name, new RowVersion(evt.LamportTs, evt.NodeId));
+    }
+
+    /// <summary>
+    /// What an article write does besides the article itself, done for a write that loses, or finds its article purged, too:
+    /// its folder is there and its tags are in the vocabulary, as on a node where the write arrived first.
+    /// </summary>
+    private async Task NoteArticleSurroundingsAsync(SyncEvent view)
+    {
+        if (view.EventType is not (EventTypes.ArticleCreate or EventTypes.ArticleUpdate)) return;
+        var p = Deserialize<ArticleEventPayload>(view.Payload);
+        // Not into a folder a purge emptied: that would bring it back.
+        if (view.ArticleId != null && _placedEvent != view.EventId && !await IsBuriedByPurgeAsync(view))
         {
-            await conceptTagRepo.DeleteAsync(p.Name);
+            await folderRepo.InWriteTransactionAsync(tx => PlaceArticleAsync(view, p, tx));
         }
-        catch (InvalidOperationException)
-        {
-            logger.LogWarning("Event {EventId}: skipping concept_tag_delete, the concept was not found or already deleted", evt.EventId);
-        }
+        await conceptTagRepo.NoteTagsUsedAsync(p.ConceptTags ?? [], new RowVersion(view.LamportTs, view.NodeId));
     }
 
     private async Task ApplyMediaLinkAsync(SyncEvent evt, bool sentByASuperadmin)
@@ -125,9 +121,12 @@ public partial class EventApplier
             ?? throw new BlobMissingException(sha256);
     }
 
+    // The path of a folder that can be made, renamed or deleted: there is one, and it is not the root.
+    private static bool NamesAFolder(string? path) => path is not (null or "" or "/") && !TreePathCanonicalizer.IsIllegal(path);
+
     /// <summary>
-    /// True unless a tree path inside the payload contains a strictly
-    /// illegal segment (".." / "." / control chars / NUL). Cosmetic
+    /// True unless a tree path inside the payload is missing where the event cannot do without one, or contains a
+    /// strictly illegal segment (".." / "." / control chars / NUL). Cosmetic
     /// non-canonical input ("//" or trailing "/") IS allowed through:
     /// dropping it would permanently diverge from peers running
     /// pre-canonicalisation code whose history legitimately contains
@@ -144,21 +143,22 @@ public partial class EventApplier
                 case EventTypes.ArticleUpdate:
                 {
                     var p = JsonSerializer.Deserialize<ArticleEventPayload>(evt.Payload);
-                    return !TreePathCanonicalizer.IsIllegal(p?.TreePath);
+                    return p?.TreePath != null && !TreePathCanonicalizer.IsIllegal(p.TreePath);
                 }
                 case EventTypes.FolderCreate:
                 {
                     var p = JsonSerializer.Deserialize<FolderCreatePayload>(evt.Payload);
-                    if (p == null) return true;
-                    return !TreePathCanonicalizer.IsIllegal(p.Path)
-                        && !TreePathCanonicalizer.IsIllegal(p.ParentPath);
+                    return NamesAFolder(p?.Path) && !TreePathCanonicalizer.IsIllegal(p!.ParentPath);
                 }
                 case EventTypes.FolderRename:
                 {
                     var p = JsonSerializer.Deserialize<FolderRenamePayload>(evt.Payload);
-                    if (p == null) return true;
-                    return !TreePathCanonicalizer.IsIllegal(p.OldPath)
-                        && !TreePathCanonicalizer.IsIllegal(p.NewPath);
+                    return NamesAFolder(p?.OldPath) && NamesAFolder(p?.NewPath);
+                }
+                case EventTypes.FolderDelete:
+                {
+                    var p = JsonSerializer.Deserialize<FolderDeletePayload>(evt.Payload);
+                    return NamesAFolder(p?.Path);
                 }
                 default:
                     return true;

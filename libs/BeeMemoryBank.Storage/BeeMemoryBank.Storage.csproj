@@ -46,6 +46,7 @@
   <ItemGroup>
     <!-- FtsQueryBuilder is internal; the Storage test project exercises it directly. -->
     <InternalsVisibleTo Include="BeeMemoryBank.Storage.Tests" />
+    <InternalsVisibleTo Include="BeeMemoryBank.Sync.Tests" />
     <!-- BlobRepository.StoreOnAsync (the full-node ArticleVersionRepository stores a version body in the same transaction). -->
     <InternalsVisibleTo Include="BeeMemoryBank.Vault" />
     <!-- MemoryBudget.Allocations: the integration tests of the restore paths assert how many whole images a restore takes (BMB-304). -->

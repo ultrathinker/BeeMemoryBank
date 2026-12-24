@@ -1,3 +1,4 @@
+using System.Data;
 using BeeMemoryBank.Core.Models;
 
 namespace BeeMemoryBank.Core.Interfaces;
@@ -19,9 +20,9 @@ public interface IFolderRepository
     /// </summary>
     Task<List<Folder>> GetAllActiveAsync(string? pathPrefix = null);
     Task<int> CountAsync();
-    Task CreateAsync(Folder folder);
+    Task CreateAsync(Folder folder, IDbTransaction? transaction = null);
     Task UpdateAsync(Folder folder);
-    Task SoftDeleteAsync(Guid id, DateTime deletedAt, Guid? cascadeOpId = null);
+    Task SoftDeleteAsync(Guid id, DateTime deletedAt, Guid? cascadeOpId = null, IDbTransaction? transaction = null);
 
     /// <summary>
     /// Stamps the version of the delete that took this folder down onto the already-'D' row.
@@ -40,20 +41,18 @@ public interface IFolderRepository
     /// delete, and this only writes version columns on a row that is already gone.
     /// </para>
     /// </summary>
-    Task SetDeleteVersionAsync(Guid id, RowVersion version);
+    Task SetDeleteVersionAsync(Guid id, RowVersion version, IDbTransaction? transaction = null);
 
     /// <summary>
-    /// The most recently deleted folder row at exactly <paramref name="path"/> (highest delete
-    /// version), or null when none was ever deleted there. Unscoped: it is read by sync replay to
-    /// decide whether an incoming article still belongs in a folder that has since been deleted.
+    /// This node deletes a folder with everything below it: <paramref name="announce"/> logs the event of each folder that
+    /// goes and returns its version. Checked against the caller's folder rules.
     /// </summary>
-    Task<Folder?> GetLatestDeletedByPathAsync(string path);
-    /// <summary>Soft-deletes all sub-folders whose path starts with the given prefix.</summary>
-    Task<int> SoftDeleteByPathPrefixAsync(string pathPrefix, DateTime deletedAt, Guid? cascadeOpId = null);
+    Task DeleteTreeAsync(Guid folderId, string path, Guid cascadeOpId, DateTime deletedAt,
+        Func<Guid, string, Task<RowVersion>> announce, IDbTransaction transaction);
 
     /// <summary>
     /// Throws if any ACTIVE folder strictly under <paramref name="pathPrefix"/> is denied or
-    /// read-only for the ambient caller scope. <see cref="SoftDeleteByPathPrefixAsync"/> calls this
+    /// read-only for the ambient caller scope. <see cref="DeleteTreeAsync"/> checks this
     /// itself, but it is exposed separately so a caller that destroys other things BEFORE reaching
     /// the folder delete (the REST delete endpoint removes the folder's articles first) can
     /// validate up front instead of discovering the denial half-way through.
@@ -61,13 +60,13 @@ public interface IFolderRepository
     Task ThrowIfAnyDescendantWriteDeniedAsync(string pathPrefix);
     /// <summary>Returns soft-deleted folders under pathPrefix that share the same cascade op id.
     /// Used by Restore to recreate the subtree structure.</summary>
-    Task<List<Folder>> ListSoftDeletedByCascadeOpIdAsync(Guid cascadeOpId, string pathPrefix);
+    Task<List<Folder>> ListSoftDeletedByCascadeOpIdAsync(Guid cascadeOpId, string pathPrefix, IDbTransaction? transaction = null);
     /// <summary>
     /// Atomically renames: updates tbl_folder path for folder + all sub-folders.
     /// Articles are not touched — they reference folder_id which doesn't change on rename.
     /// </summary>
     Task<int> RenamePathAsync(string oldPath, string newPath, Guid folderId,
-        long lamportTs, Guid? sourceNodeId, DateTime updatedAt);
+        long lamportTs, Guid? sourceNodeId, DateTime updatedAt, IDbTransaction? transaction = null);
     /// <summary>
     /// Creates <paramref name="path"/> and any missing ancestors. The LEAF is checked against the
     /// caller's folder ACL first; ancestors deliberately are not, so an allow-list caller can still
@@ -116,4 +115,54 @@ public interface IFolderRepository
     /// </summary>
     Task<List<Folder>> SearchByExactSubstringAsync(string query);
     Task<List<Guid>> ListIdsByPathPrefixAsync(string pathPrefix);
+
+    /// <summary>Runs <paramref name="work"/> in one write transaction: committed when it returns, rolled back when it throws.</summary>
+    Task InWriteTransactionAsync(Func<IDbTransaction, Task> work);
+
+    /// <summary>The live folder of this path, whoever asks: for a check made before a write, not for showing it.</summary>
+    Task<Folder?> GetActiveByPathUnscopedAsync(string path, IDbTransaction transaction);
+
+    // What is known of folders is kept as inputs: the operations on them, and every article write and deletion that names a
+    // place. The rows of tbl_folder and the folder of every article are what those inputs make, the same whatever order
+    // they came in. Each of these records its input and brings the rows up to date in the caller's write transaction.
+
+    /// <summary>Operations of another node or of this one. A purge is recorded once the rows are gone.</summary>
+    Task ApplyFolderChangesAsync(IReadOnlyList<FolderChange> changes, DateTime at, IDbTransaction transaction);
+
+    /// <summary>An article write of another node. Returns the folder it means.</summary>
+    Task<FolderPlace> ApplyFolderWriteAsync(ArticleFolderWrite write, IDbTransaction transaction);
+
+    /// <summary>A write of this node into <paramref name="path"/>, before the article row is written: the folder it goes into.</summary>
+    Task<FolderPlace> PlaceLocalWriteAsync(Guid articleId, string path, RowVersion version, IDbTransaction transaction);
+
+    /// <summary>A deletion that names the folder it saw. Returns the article's place in the trash, see <see cref="TrashPlaceAsync"/>.</summary>
+    Task<FolderPlace?> ApplyFolderTrashAsync(ArticleFolderWrite deletion, IDbTransaction transaction);
+
+    /// <summary>
+    /// Where a trashed article was deleted from, as far as anyone can know: the path the newest deletion that names a place
+    /// gave, and the folder it saw when nothing was written since (that folder may be deleted by now). Null when no deletion
+    /// of the article named a place.
+    /// </summary>
+    Task<FolderPlace?> TrashPlaceAsync(Guid articleId, IDbTransaction transaction);
+
+    /// <summary>The id a folder taken over from before the history shares with other nodes; null for another.</summary>
+    Task<Guid?> FolderKeyAsync(Guid folderId, IDbTransaction? transaction = null);
+
+    /// <summary>The newest rename or move that took a folder away from this path or one above it, if this node knows of any.</summary>
+    Task<RowVersion?> NewestRenameFromAsync(string path, IDbTransaction? transaction = null);
+
+    /// <summary>Reads every input again and brings all rows and articles to what they say.</summary>
+    Task RebuildFoldersAsync(IDbTransaction? transaction = null);
+
+    /// <summary>Until disposed, the folders read for one event are used for the next: for applying many.</summary>
+    IDisposable BeginFolderBatch();
+
+    /// <summary>
+    /// The name the last operation asked for a folder, without a number that tells it from another of that name here; null
+    /// for a folder the history says nothing of.
+    /// </summary>
+    Task<string?> AskedNameAsync(Guid folderId, System.Data.IDbTransaction transaction);
+
+    /// <summary>After a commit that changed folders in a transaction of the caller's: cached rule sets are read again.</summary>
+    void FoldersCommitted();
 }

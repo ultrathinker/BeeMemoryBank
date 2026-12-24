@@ -24,7 +24,7 @@ public sealed class BlindStoreSummarySource(DbConnectionFactory factory, IBaseli
             "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()");
         var m = current?.Files.Manifest;
         return new BlindStoreSummary(m?.BaselineId, m?.ProducerNodeId, m?.CreatedAt, m?.KeyGeneration,
-            deltas.Count, deltas.Bytes, blobs.Count, blobs.Bytes, database + DirectorySize(Path.Combine(dataPath, "baselines")));
+            deltas.Count, deltas.Bytes, blobs.Count, blobs.Bytes, database + DirectorySize(Path.Combine(dataPath, "baselines")), m?.LamportAtCut);
     }
 
     private static long DirectorySize(string dir)

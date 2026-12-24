@@ -163,7 +163,8 @@ public partial class SnapshotService
         var fileName = $"imported-{shortOriginator}-{timestamp}-{fileId:N}.bin";
         var finalPath = Path.Combine(SnapshotsDir, fileName);
         
-        File.Move(tempFile, finalPath, overwrite: true);
+        // A program looking at the file just received keeps Windows from moving it, for a moment.
+        await OwnerOnlyFile.MoveReplaceAsync(tempFile, finalPath);
         tempFileMoved = true;
         var fi = new FileInfo(finalPath);
 

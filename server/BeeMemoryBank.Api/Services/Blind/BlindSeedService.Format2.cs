@@ -123,7 +123,7 @@ public sealed partial class BlindSeedService
             {
                 // The check that refused it is this node's own sentence (BaselineStore): for the operator's log, not for the sender.
                 logger.LogInformation("Blind seed {SeedId}: the baseline was refused: {Reason}", manifest.SeedId, adopted.Reason);
-                throw new BlindSeedRejectedException(BlindSeedRefusal.BaselineRefused);
+                throw new BlindSeedRejectedException(adopted.HoldsNewer ? BlindSeedRefusal.BaselineBehind : BlindSeedRefusal.BaselineRefused);
             }
 
             if (manifest.Kind == BlindPackageKinds.Full)
@@ -344,6 +344,7 @@ public sealed partial class BlindSeedService
         var quarantine = sp.GetRequiredService<ISyncQuarantineRepository>();
         await sp.GetRequiredService<CallerScopeHolder>().RunAsSystemAsync(async () =>
         {
+            using var folderBatch = applier.BeginBatch();
             await foreach (var evt in Format2Package.ReadDeltasAsync(package.DeltasPath!, ct))
             {
                 try

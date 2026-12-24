@@ -1,5 +1,4 @@
 using System.Globalization;
-using BeeMemoryBank.FullIos.Localization;
 using BeeMemoryBank.FullIos.Services;
 
 namespace BeeMemoryBank.FullIos.Controls;

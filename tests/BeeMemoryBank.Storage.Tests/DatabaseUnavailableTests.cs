@@ -166,6 +166,13 @@ public sealed class DatabaseUnavailableTests : IDisposable
             .Should().Throw<IOException>("opening past the kept hard-link limit must fail closed rather than closing a named descriptor or using a plain open");
         AppPathsReader.TestOnly_IsKept(alias).Should().BeTrue("a kept descriptor for a file that still has a name must never be closed");
         AppPathsReader.TestOnly_KeptHardLinkCount.Should().BeLessThanOrEqualTo(64);
+
+        // It is no busy file: it is not waited for, and the answer says what it is.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var header = AppPathsReader.ReadHeader(extraA);
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1), "waiting does not lower the number of descriptors held");
+        header.State.Should().Be(BeeMemoryBank.AppPaths.DatabaseHeaderState.Unavailable);
+        header.Reason.Should().Contain("too many hard-linked files");
         var findings = PlainVaultCopyScanner.Scan(hardDir, PlainScanMode.Sealed);
         findings.Should().Contain(f => f.RelativePath == "extra-a.bin" && f.Kind == PlainCopyKinds.Unreadable);
     }

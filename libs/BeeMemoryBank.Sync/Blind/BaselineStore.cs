@@ -155,11 +155,11 @@ public sealed partial class BaselineStore(
                 return new AdoptResult(AdoptOutcome.AlreadyCurrent, null, 0, 0);
             }
             if (m.LamportAtCut < current.LamportAtCut)
-                return Refused($"its cut (Lamport {m.LamportAtCut}) is older than the current baseline's ({current.LamportAtCut})");
+                return Refused($"its cut (Lamport {m.LamportAtCut}) is older than the current baseline's ({current.LamportAtCut})", holdsNewer: true);
             if (m.KeyGeneration < current.KeyGeneration)
-                return Refused($"it is sealed under an older key generation ({m.KeyGeneration} < {current.KeyGeneration})");
+                return Refused($"it is sealed under an older key generation ({m.KeyGeneration} < {current.KeyGeneration})", holdsNewer: true);
             if (localCut < current.LocalCut)
-                return Refused($"it covers less of this node's log ({localCut}) than the current baseline ({current.LocalCut})");
+                return Refused($"it covers less of this node's log ({localCut}) than the current baseline ({current.LocalCut})", holdsNewer: true);
         }
         if (localCut < 0) return Refused("a negative local cut");
 
@@ -211,10 +211,11 @@ public sealed partial class BaselineStore(
     private Task<int> CollectGarbageLockedAsync() =>
         new BlobRepository(factory).SweepUnreferencedAsync(_time.GetUtcNow().UtcDateTime - BlobGracePeriod);
 
-    private AdoptResult Refused(string reason)
+    private AdoptResult Refused(string reason, bool holdsNewer = false)
     {
-        _logger.LogWarning("Baseline refused: {Reason}", reason);
-        return new AdoptResult(AdoptOutcome.Refused, reason, 0, 0);
+        // Being offered an older baseline than the current one is an ordinary state of a network, not a problem of this node.
+        _logger.Log(holdsNewer ? LogLevel.Information : LogLevel.Warning, "Baseline refused: {Reason}", reason);
+        return new AdoptResult(AdoptOutcome.Refused, reason, 0, 0, holdsNewer);
     }
 
     /// <summary>

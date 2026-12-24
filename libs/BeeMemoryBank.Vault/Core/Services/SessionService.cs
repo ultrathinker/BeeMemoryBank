@@ -74,6 +74,12 @@ public class SessionService(
             _postUnlockCatchUp = _postUnlockCatchUp.IsCompleted ? work : Task.WhenAll(_postUnlockCatchUp, work);
     }
 
+    /// <summary>
+    /// For the stop of a host, after <see cref="Lock"/>: waits, for at most <paramref name="limit"/>, until what an unlock left running in the
+    /// background (the end of the open, the catch-up) is over. False when it still runs.
+    /// </summary>
+    public bool WaitForPostUnlockWork(TimeSpan limit) => Task.WaitAny([PostUnlockCatchUp], limit) == 0;
+
     public LegacyPasswordSlotMigrationService.MigrationResult? LastMigrationResult { get; private set; }
 
     /// <summary>
@@ -250,7 +256,7 @@ public class SessionService(
             // Locked while this unlock ran (longer than a lock waits for one), or being locked now: the lock has the last word.
             if (current is null)
             {
-                if (derived.OpenedByGate) await gate!.CloseAsync("locked");
+                if (derived.OpenedByGate) await gate!.GiveBackOpenAsync("locked");
                 if (busy) throw new VaultBusyException(BusyWithAnotherAction);
                 return (false, null);
             }
@@ -723,7 +729,10 @@ public class SessionService(
         }
     }
 
-    /// <summary>A door that opened the database and was then refused: the pair diagnosis names the reason, the database closes again (spec 4.4 steps 5-7).</summary>
+    /// <summary>
+    /// A door that opened the database and was then refused: the pair diagnosis names the reason, the database closes again (spec 4.4 steps 5-7),
+    /// unless another action has it open for a moment - then it stays that action's.
+    /// </summary>
     private async Task RefuseOpenDoorAsync(bool openedByGate, IAsyncDisposable? lease, string? code)
     {
         if (code is not null)
@@ -741,7 +750,7 @@ public class SessionService(
             await RecordRefusalAsync(reason);
         }
         if (lease != null) await lease.DisposeAsync();
-        else if (openedByGate && gate != null) await gate.CloseAsync("refused");
+        else if (openedByGate && gate != null) await gate.GiveBackOpenAsync("refused");
     }
 
     private async Task RecordRefusalAsync(string code)
@@ -873,7 +882,7 @@ public class SessionService(
             }
             catch
             {
-                if (openedByGate) await gate!.CloseAsync("refused");
+                if (openedByGate) await gate!.GiveBackOpenAsync("refused");
                 throw;
             }
             if (!ok)
@@ -888,7 +897,7 @@ public class SessionService(
             if (held is null)
             {
                 CryptographicOperations.ZeroMemory(own);
-                if (openedByGate) await gate!.CloseAsync("locked");
+                if (openedByGate) await gate!.GiveBackOpenAsync("locked");
                 return false;
             }
             if (openedByGate)

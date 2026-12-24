@@ -8,6 +8,7 @@ BeeMemoryBank.AppPaths
 BeeMemoryBank.Core
 BeeMemoryBank.Crypto
 BeeMemoryBank.FullIos
+BeeMemoryBank.Phone.Shared
 BeeMemoryBank.Search
 BeeMemoryBank.Storage
 BeeMemoryBank.Sync

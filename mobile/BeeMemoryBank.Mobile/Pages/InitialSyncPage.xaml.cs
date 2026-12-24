@@ -1,7 +1,6 @@
 using BeeMemoryBank.Busy;
 using BeeMemoryBank.Core.Interfaces;
 using BeeMemoryBank.Mobile.Controls;
-using BeeMemoryBank.Mobile.Localization;
 using BeeMemoryBank.Mobile.Services;
 using BeeMemoryBank.Sync;
 using BeeMemoryBank.Sync.Channels;

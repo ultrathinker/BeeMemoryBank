@@ -13,6 +13,17 @@ public class Article
     public string Title { get; set; } = "";
     public string TreePath { get; set; } = "/";
     public Guid? FolderId { get; set; }
+
+    /// <summary>
+    /// Of a trashed article: the folder it was deleted from, when the deletion said which (<see cref="FolderId"/> is null).
+    /// </summary>
+    public Guid? TrashFolderId { get; set; }
+
+    /// <summary>
+    /// Of a trashed article: where that folder stands now, or null when it does not (deleted, or not known here). Its
+    /// rights then say who may see the article; without it, only someone who sees the whole bank does.
+    /// </summary>
+    public string? TrashFolderPath { get; set; }
     public byte[]? EmbeddingProjection { get; set; }
     public string? EmbeddingModelVersion { get; set; }
     /// <summary>The vectors are behind the article. Read from the node's search state; writing it changes nothing.</summary>

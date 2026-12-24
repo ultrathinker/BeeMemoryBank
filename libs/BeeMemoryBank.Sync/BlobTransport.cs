@@ -95,7 +95,7 @@ internal static class BlobTransport
     /// the corresponding event then fails with <see cref="BlobMissingException"/> in the applier
     /// and goes through the normal retry/quarantine path.
     /// </summary>
-    /// <param name="afterBlob">Called after each blob is stored (a host that keeps count of what it holds learns that a batch was persisted); null for none.</param>
+    /// <param name="afterBlob">Called after each blob is stored (a host that keeps count of what it holds learns that it holds more; the blob may not be on disk yet); null for none.</param>
     public static async Task FetchForAsync(
         HttpClient http, string baseUrl, string token, IReadOnlyList<SyncEvent> events,
         IBlobRepository blobRepo, ILogger logger, CancellationToken ct, Action? afterBlob = null)

@@ -92,8 +92,8 @@ A test that fails now and then is fixed, never re-run until green.
    - pause the node's `SyncScheduler` (`await …GetRequiredService<SyncScheduler>().PauseAsync()`) when the test drives
      syncs itself and does not call `/api/sync/check-now` (a paused scheduler answers it `409 busy`);
    - when the test needs the manual calls but no background cycle, remove the scheduler's `IHostedService` descriptor in
-     the factory's `ConfigureServices` before the host is built (as in `SyncContactStatusTests`, `LanDirectSyncTests`,
-     `BlindHubTests`); the same for `BlindBackupScheduleService`. Do not call `SyncScheduler.StopAsync` from a test: it
+     the factory's `ConfigureServices` before the host is built (`NoBackgroundSyncFactory`, or its `DropSyncScheduler`
+     for a host made another way); the same for `BlindBackupScheduleService`. Do not call `SyncScheduler.StopAsync` from a test: it
      disposes the host's service provider;
    - `RecoveryTriggers.PauseBackground = true` when a sign-in would publish recovery boxes behind the test's back;
    - classes that take or read `HeavyOperationLock.Instance` belong to `[Collection(HeavyOperationCollection.Name)]`;
@@ -116,5 +116,9 @@ A test that fails now and then is fixed, never re-run until green.
 - A test goes with the code it covers; for a bug, the test fails before the fix, on the line that states the claim.
 - No dependence on wall-clock time or on background work the test does not control (see above).
 - A test with process-wide state joins a named collection.
+- Never pick a free port and hand it back: another server can take it before it is bound. When a test needs an address
+  where nobody listens, use `DeadPort` (`tests/shared/DeadPort.cs`, port 1 on loopback — refused at once on Windows,
+  Linux and macOS). When a test must name the port of its own server before binding it, use `PortBinding`
+  (`tests/shared/PortBinding.cs`).
 - Fakes of external APIs reject what the real API rejects.
 - A Linux-specific fix is verified on Linux.

@@ -45,7 +45,7 @@ public static class SessionEndpoints
         for (var tenth = 0; session.IsBeingOpenedByAnUnlock; tenth++)
         {
             if (tenth == 50)
-                throw new VaultBusyException("The node is still opening its database (after an update this takes a while). Sign in again in a minute.");
+                throw new VaultBusyException("Another sign-in is opening the database (after an update this takes a while). Sign in again in a minute.");
             await Task.Delay(100);
         }
     }

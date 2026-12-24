@@ -18,7 +18,7 @@ internal static class SchemaDump
     // What the migrations AFTER the baseline add (041 and up). The squash tests compare a database with the schema the 39-file chain built, which is the
     // baseline's, so these objects and ledger rows stay out of every dump (PostBaselineTests checks them on their own).
     private const int FirstPostBaselineVersion = MigrationRunner.BaselineVersion + 1;
-    private static readonly HashSet<string> PostBaselineTables = new(StringComparer.Ordinal) { "tbl_blind_invite", "tbl_peer_endpoint", "tbl_peer_channel", "tbl_node_state", "tbl_node_key_history", "tbl_node_key_conflict", "tbl_accounts_home", "tbl_shared_doors_state", "tbl_offboarding", "tbl_offboarding_node", "tbl_removed_person", "tbl_search_state", "tbl_folder_acl_path", "tbl_role_folder_acl_path", "tbl_removal_check", "tbl_recovery_box_covered", "tbl_sync_covered_event", "tbl_media_waiting_link" };
+    private static readonly HashSet<string> PostBaselineTables = new(StringComparer.Ordinal) { "tbl_blind_invite", "tbl_peer_endpoint", "tbl_peer_channel", "tbl_node_state", "tbl_node_key_history", "tbl_node_key_conflict", "tbl_accounts_home", "tbl_shared_doors_state", "tbl_offboarding", "tbl_offboarding_node", "tbl_removed_person", "tbl_search_state", "tbl_folder_acl_path", "tbl_role_folder_acl_path", "tbl_removal_check", "tbl_recovery_box_covered", "tbl_sync_covered_event", "tbl_media_waiting_link", "tbl_name_operation", "tbl_article_tag_origin", "tbl_folder_use" };
 
     // Columns that migrations after the baseline ADD to tables the baseline already had (043, release 2.7.5: the password
     // hint and the node-level recovery-key flags; 045: the version of each concern of a whitelist row; 047: person_id and
@@ -48,7 +48,8 @@ internal static class SchemaDump
             "door_version", "door_public_key", "dek_fp", "owner_user_id", "created_by_user_id", "label"
         },
         ["tbl_agent"] = new(StringComparer.Ordinal) { "door_public_key", "dek_fp", "created_by_user_id" },
-        ["tbl_article"] = new(StringComparer.Ordinal) { "changed_at", "history_checked" },
+        ["tbl_article"] = new(StringComparer.Ordinal) { "changed_at", "history_checked", "text_lamport_ts", "text_source_node_id", "trash_folder_id" },
+        ["tbl_tombstone"] = new(StringComparer.Ordinal) { "folder_id", "tree_path" },
         ["tbl_article_version"] = new(StringComparer.Ordinal) { "replaced_kind" },
         ["tbl_recovery_box_pending_retire"] = new(StringComparer.Ordinal) { "same_door" },
         // 058: when this node got an attachment row.
@@ -59,7 +60,9 @@ internal static class SchemaDump
     // 054: when this node saw an article change).
     private static readonly HashSet<string> PostBaselineTriggers = new(StringComparer.Ordinal)
     {
-        "trg_key_slot_owner_user_insert", "trg_key_slot_owner_user_update", "trg_article_changed_ai", "trg_article_changed_au",
+        "trg_key_slot_owner_user_insert", "trg_key_slot_owner_user_update", "trg_article_changed_ai", "trg_article_changed_au", "trg_article_text_ai", "trg_article_text_au",
+        // 059: a trashed article hangs on no folder.
+        "trg_article_trash_ai", "trg_article_trash_au", "trg_article_trash_revived",
         // 053: the first allow rule makes a person or a role 'listed'.
         "trg_access_user_allow", "trg_access_role_allow",
         // 058: an attachment row gets its arrival time.
@@ -134,7 +137,7 @@ internal static class SchemaDump
                 AND name <> 'tbl_migration' AND name <> 'tbl_blind_invite' AND name <> 'tbl_peer_endpoint' AND name <> 'tbl_peer_channel' AND name <> 'tbl_node_state' AND name <> 'tbl_node_key_history' AND name <> 'tbl_node_key_conflict' AND name <> 'tbl_accounts_home' AND name <> 'tbl_shared_doors_state'
                 AND name <> 'tbl_offboarding' AND name <> 'tbl_offboarding_node' AND name <> 'tbl_removed_person' AND name <> 'tbl_search_state'
                 AND name <> 'tbl_folder_acl_path' AND name <> 'tbl_role_folder_acl_path' AND name <> 'tbl_removal_check'
-                AND name <> 'tbl_recovery_box_covered' AND name <> 'tbl_sync_covered_event' AND name <> 'tbl_media_waiting_link'
+                AND name <> 'tbl_recovery_box_covered' AND name <> 'tbl_sync_covered_event' AND name <> 'tbl_media_waiting_link' AND name <> 'tbl_name_operation' AND name <> 'tbl_article_tag_origin' AND name <> 'tbl_folder_use'
                 AND (sql IS NULL OR sql NOT LIKE 'CREATE VIRTUAL%') ORDER BY name").ToList();
 
     /// <summary>Per table: the row count and a digest of every row (a row is its values, a blob as hex; rows sorted as text).</summary>
@@ -147,6 +150,8 @@ internal static class SchemaDump
             var added = PostBaselineColumns.TryGetValue(table, out var addedColumns) ? addedColumns : null;
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"SELECT * FROM \"{table}\"";
+            // The runner also marks that the folders were taken into the history, and from what version the clock goes on: no migration's rows.
+            if (table == "tbl_migration_marker") cmd.CommandText += " WHERE key NOT IN ('folder_history', 'folder_inputs', 'lamport_floor')";
             using (var reader = cmd.ExecuteReader())
                 while (reader.Read())
                 {

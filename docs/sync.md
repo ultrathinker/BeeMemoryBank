@@ -217,6 +217,17 @@ For each received event:
 4. `EventApplier` applies by type: article_create → INSERT, article_update → conflict check + UPDATE, ...
 5. Event is saved to `tbl_event` (for further propagation to other nodes)
 
+**When a received page reaches the disk.** A node does not wait for the disk after each event of a page (a pull, a
+pushed batch, an upload of blobs, a blind phone's pull): the commits of content events are made with
+`synchronous=NORMAL` and put on disk together by one full commit, before the cursor is written and before the sender is
+answered (`ReceiveBatch`). A process that is killed loses nothing. A power cut may lose the newest commits of the page,
+never an older one while a newer one stays, so an event that is recorded is applied, the cursor is not ahead of the
+events, and the next sync brings what was lost; re-applying the one event the cut fell into adds nothing twice.
+Control events, permanent deletions and every write made on this node are on disk at once, as before. While a page is
+applied, a local write that has started goes first (the page waits for it, at most 250 ms).
+On macOS and iOS "on disk" means here what it means for any other commit of the node: `fsync`, without flushing the
+drive's cache.
+
 ### Step 4: Push (sending local events)
 
 ```
@@ -469,9 +480,9 @@ A full node can give itself a new identity key in place: Admin > Node identity k
 
 | Type | Payload | Synced? |
 |---|---|---|
-| `article_create` | title, treePath, tags (deprecated, empty), conceptTags, ciphertext, encrypted_dek, iv, dek_iv, timestamps | Yes |
+| `article_create` | title, treePath, tags (deprecated, empty), conceptTags, ciphertext, encrypted_dek, iv, dek_iv, timestamps; optional: `folder_id`, `folder_key`, `folder_base` | Yes |
 | `article_update` | same (full replacement, not diff) | Yes |
-| `article_delete` | deleted_at | Yes |
+| `article_delete` | deleted_at; optional: tree_path, folder_id, folder_key (the folder the article was deleted from) | Yes |
 | `whitelist_add` | nodeId, displayName, publicKeyB64, apiAddress, canGenerateEmbeddings, **isSuperadmin**, tls_spki, tls_trust, ownership (2.12: `ownership`, `owner_person_id`, `owner_label`, optional) | Yes |
 | `whitelist_update` | nodeId, displayName, apiAddress, canGenerateEmbeddings, isSuperadmin, tls_spki, tls_trust, ownership (2.12, optional) | Yes |
 | `whitelist_revoke` | nodeId | Yes |
@@ -480,8 +491,8 @@ A full node can give itself a new identity key in place: Admin > Node identity k
 | `comment_create` | commentId, articleId, text, createdAt | Yes |
 | `comment_delete` | commentId | Yes |
 | `folder_create` | folderId, path, name, parentPath | Yes |
-| `folder_rename` | folderId, oldPath, newPath | Yes |
-| `folder_delete` | folderId, path | Yes |
+| `folder_rename` | folderId, oldPath, newPath; optional: `kind` ("rename" or "move"), `folder_key` | Yes |
+| `folder_delete` | folderId, path; optional: `folder_key` | Yes |
 | `media_create` | mediaId, articleId, ciphertextB64, encrypted_dek, iv, dek_iv | Yes |
 | `media_delete` | mediaId | Yes |
 | `media_link` | mediaId, articleId | Yes |
@@ -554,19 +565,23 @@ migration 058), not from when its author uploaded it, and start again whenever a
 
 *What a folder purge takes.* The administrator picks one folder row. The page shows a preview (live or deleted, live articles, the folder rules on it) and the deletion is refused when the folder no longer matches that preview.
 
-- A **live** folder: its live subfolders, its articles (trashed ones too) and the deleted subfolders of its own lifetime.
-- A **deleted** folder: that row and the deleted subfolders of its lifetime. A live folder that has the same path now, its articles and rules are not touched, nor is another deleted folder of that path.
+- A **live** folder: its live subfolders, the deleted subfolders of its own lifetime and the articles of all of them (trashed ones too).
+- A **deleted** folder: that row, the deleted subfolders of its lifetime and the trashed articles deleted from any of them (the folder a trashed article keeps, `trash_folder_id`; an article whose folder is not known is not one of them). A live folder that has the same path now, its articles and rules are not touched, nor is another deleted folder of that path.
 - Folder rules: a deny moves to the live folder of the same path, a read-only mark onto the allow that live folder already has. Where there is no such place the rule is kept by the path (`tbl_folder_acl_path`, `tbl_role_folder_acl_path`), where it forbids and grants nothing, and the folder row goes. Allow rules are removed and are not carried over; the person or role stays limited to its listed folders, so removing its last allow shows it nothing. Each node applies this to its own rules, which are never sent. A node of an older release keeps counting rows: there, a person whose only allow rule is purged sees what their role otherwise allows, so update every node that has accounts.
 
 *What a receiving node does.*
 
+- For a live folder a node takes the articles the event names and whatever else it has itself in the live folders there. Of the deleted subfolders it takes only those the event names, each with the trash it has from it; a deleted subfolder the event does not name stays, with all of its trash. Which deleted folders belong to this life of the path is told by the times of deletions, and nodes do not share those times, so only the purging node, which showed it to the person, decides.
+- For a deleted folder the articles are the ones the event names. A node that has a trashed article the purging node had never heard of keeps it: nothing would turn its write away on the purging node.
 - An article whose version (Lamport time, node id) is newer than the event is kept, with the folders above it. A tie goes to the purge. If the purge named that article, its attachments and saved losing versions that are not newer than the purge still go.
 - A purged article id is recorded even when the article has not arrived yet, so a late create does not bring it back. An attachment of a purged article that is not newer than the purge is dropped; a newer one waits unlinked for a newer write of the article (see Media Linking).
 - A write older than the purge of a live folder into that folder (or below it) is dropped on every node, also when the purging node had never heard of the article. It only drops the write: nothing is erased except by a `hard_delete` event, which only a superadmin's node may send. A copy such a node holds elsewhere stays.
 - A folder id is never reused: a create of a purged folder row is dropped, and so is a late rename or deletion of it that is older than the purge or would reach a live folder that has its path now.
 - A purge that was applied but whose event was not recorded is not applied a second time.
 
-*Mixed versions.* The fields after `deleted_at` are optional. A node up to 2.12 reads only `entity_type` and `entity_identifier`: for a live folder that is the path, and it purges by path (all of it, with no version comparison); for a deleted folder it is a folder id, which is no path, so it purges nothing and keeps the deleted row. An event of such a node names only a path: a newer node purges what is under that path and older than the event.
+*Mixed versions.* The fields after `deleted_at` are optional. A node up to 2.12 reads only `entity_type` and `entity_identifier`: for a live folder that is the path, and it purges by path (all of it, with no version comparison); for a deleted folder it is a folder id, which is no path, so it purges nothing and keeps the deleted row. A node of 2.13 or newer takes the articles the event names, the trashed ones of a deleted folder among them. An event of a node up to 2.12 names only a path: a newer node purges what is under that path and older than the event, and keeps the trash of the deleted folders there.
+
+A node of 2.13.0 purging a live folder neither takes nor names the trash of its deleted subfolders, so that trash stays on it. A newer node that receives the event takes its own trash of the subfolders named. An article restored from that trash on the 2.13.0 node is a newer write, and comes back on the others. A 2.13.0 node that receives an event decides by its own deletion times which deleted subfolder rows go, and keeps their trash the event does not name. Update every node before using "Delete forever" on a folder.
 
 ## Event Actor Tracking
 
@@ -648,6 +663,63 @@ Two optional members of the article event payload carry what this needs. A node 
   No route gives out an earlier text of a protected article; restoring one takes the password, and the text is sealed
   again. A version saved under an earlier password takes that one as well (`versionPassphrase`).
 
+## Names of folders and tags
+
+Operations on names reach nodes in any order. Each is recorded with its version (Lamport time, then node id) in
+`tbl_name_operation`, which travels in snapshots, so a node that joins treats an older event the way the others do.
+
+**Tags** are identified by name (ASCII letter case ignored); the numeric id is each node's own. The links of an article are
+the names its newest write gave it (`tbl_article_tag_origin`), taken through every rename, merge and deletion newer than
+that write. So an edit that arrives late with an old name gets the new one, and an operation that arrives late leaves alone
+an article written after it. A tag exists while an article write or rename newer than the newest operation that took the name
+away has named it. It is spelled as the newest such rename said, else as the first of the written spellings in ordinal order.
+A local rename, merge or deletion and its event are one transaction.
+
+**Folders.** What folders there are, and which one each article is in, is computed from what was recorded, in version
+order, so nodes with the same records agree, whatever order they got them in. Recorded are the folder operations
+(`tbl_name_operation`) and every article write and deletion that names a place (`tbl_folder_use`). The rows of `tbl_folder`
+and each article's folder are the result; a node brings them up to date in the transaction that records the event.
+
+- A folder is not its path: a rename or move takes it along with everything in it. A rename changes the name only, a move
+  the parent only (the event of release 2.13 or older sets the whole path).
+- Two folders **created** apart under one name are one. Two different folders **brought** to one name, by a rename or move,
+  stay two: the one that had the name first keeps it, the others are shown as "name (2)", "name (3)" while they share it.
+  Folder rules stay on each folder.
+- A deletion takes the folder it names and everything under it at that time. Deleting a deleted folder does nothing: a
+  folder made afterwards under its name, by a creation or by a write, is a new folder and stays.
+- An article is in the folder its newest write meant: by the folder id the write names, else by the path, following a
+  rename or move its writer had not heard of (`folder_base` says which the writer knew of). A write into a deleted folder
+  makes a new one with that name; an article written before the deletion goes to the root.
+- Of two moves that would put two folders inside each other, the first stands.
+- A folder deleted for good never comes back.
+- A mirror of someone else's share is not a folder of the network. When a network folder takes the path it is mounted at,
+  the mirror moves beside it, as "name (2)". The folders above a mirror stay where they are when the network renames or
+  deletes them, made again with what was forbidden on them. They are each node's own and no folder of the history.
+- A mirror that moves opens nothing: it takes the rules that follow its own row, rules kept by a path stay on the path for
+  whatever comes there, and what forbade or made read-only the old path is kept for the new one as well.
+
+**Trash.** A trashed article keeps the folder it was deleted from (`trash_folder_id`) and the path that folder had then
+(`tree_path`): what the newest deletion that names a folder saw, when nothing was written after it. A deletion that names
+none (release 2.13 and older) leaves that as it is. Who may see the title, in the activity views and the MCP audit tools,
+is decided when it is read, by that folder as it stands now: a live folder's rules, at its path of now. When the folder is
+gone, or not known, only a caller with no denial and no allow list sees it; a path is never taken for the folder. Restoring
+puts the copy into that folder, or asks which one when it is gone. Deleting what is deleted writes nothing and sends no
+event. An edit that a deletion outranks does not bring the article back, but the trash shows it when it is newer than the
+text that stood there (`tbl_article.text_lamport_ts`); an edit that outranks the deletion brings the article back and
+removes the tombstone in the same transaction.
+
+**From before the history.** At the first start after the update the folders and articles that are there are recorded as
+they stand, so nothing visible changes; the same is done for a restored or joined database that has no history.
+`folder_key` is the id such a folder has on every updated node: the live folder of that path, else the one deleted last.
+The clock starts above every version the database holds, in the history or not. A trashed article from then keeps no version of its text, so an
+edit older than its deletion replaces what the trash shows, and the replaced text goes into its history.
+
+*Mixed versions.* No event type is new, and older nodes ignore the added members; they apply operations their own way until
+updated. An article or operation of release 2.13 or older names no folder id in article events, so it is resolved by its
+path: in rare cases it lands here in another folder than on its author's node. The place may differ; no article or text is
+lost, and nothing closed is shown. A node does not record the folder operations it made itself before its update: a write
+made before such a rename and arriving after may end up there in a folder with the old name.
+
 ## Sentinel Value — DEK Compatibility Check
 
 Before synchronization, nodes verify Master DEK compatibility:
@@ -682,12 +754,12 @@ public static byte[] BuildPayload(SyncEvent e)
   earlier row waits). It is stored and counts as received; the drain applies it later. See
   [Held events](#held-events-received-and-applied).
 
-Three defensive gates run before per-type handlers:
+Four defensive gates run before per-type handlers:
 
 1. **Hard-delete gate.** If `tbl_hard_delete_audit` names the entity (article id or folder path) at a version this write does not beat (Lamport time, then node id; a tie is the purge's), the event is `SilentlyDropped`. So are an article write into a folder purged by a newer purge and a late event of a purged folder row (see Hard Delete above). Survives event-log compaction (the audit table is independent).
 2. **Replay shield.** Per peer, if the event's `lamport_ts` is below the shield threshold last set by a `restore_network` event from the same peer, the event is `SilentlyDropped` (zombie state from a pre-restore timeline).
 3. **Authorisation gate.** `whitelist_add`, `whitelist_revoke`, `whitelist_update`, `hard_delete`, and `restore_network` may only be applied if the originating peer's local `tbl_whitelist.is_superadmin` is true. A non-superadmin peer trying to push these gets `UnauthorizedAccessException` raised on the receiver — caller surfaces it.
-4. **Tree-path payload validation** (`TreePathCanonicalizer.IsIllegal`). For events carrying user-controlled paths (article create/update, folder create/rename), payloads with `..`, `.`, control chars, or NUL are `SilentlyDropped`. Cosmetic non-canonical input (`//`, trailing `/`) is allowed through so we don't permanently diverge from peers running pre-canonicalisation code.
+4. **Tree-path payload validation** (`TreePathCanonicalizer.IsIllegal`), which runs before the other gates: the hard-delete gate notes the folders and tags of a write it drops. For events carrying user-controlled paths (article create/update, folder create/rename/delete), payloads with `..`, `.`, control chars, or NUL are `SilentlyDropped`, and so are payloads without the path they need (article `tree_path`; a folder event's paths, where `/` names no folder either). Cosmetic non-canonical input (`//`, trailing `/`) is allowed through so we don't permanently diverge from peers running pre-canonicalisation code.
 
 ## TreePath Canonicalisation
 
@@ -833,7 +905,8 @@ to 30 seconds each.
    A producer of an older release sends none of these and a joiner of an older release ignores them: both behave as before.
 7. Initialize Lamport clock: `min(snapshot.lamport, local + MAX_CLOCK_ADVANCE)` where
    `MAX_CLOCK_ADVANCE = 1_000_000` (clock-skew attack mitigation of the manifest's unsigned claim),
-   then raised to the highest `lamport_ts` of the rows that were actually imported (`SnapshotJoin.MaxImportedLamport`;
+   then raised to the highest `lamport_ts` of the rows that were actually imported, the traces of permanent deletions
+   included (`SnapshotTables.LamportColumns`;
    a snapshot with a row at or above 2^53 is refused and the join is taken back), so a joiner of an old vault never
    stamps its first edits below the versions it holds. The result is also kept as the
    durable floor `lamport_floor` in `tbl_migration_marker`: the joiner holds no event that carries
@@ -1113,7 +1186,9 @@ answer `409` with a sentence that says to make the change on an administrator de
 (no event, the row keeps its versions, so an administrator's later change wins) and the answer says so; and whitelist events the node
 logged earlier are not sent or served to a peer that refuses them, so they hold no queue. Such a node takes no new device in (a
 join, a blind copy paired or invited), moves no accounts, backfills no revokes and neither starts nor continues the removal of a
-person: each answers `409` with the same sentence. A removal already open there waits until the right is back. An interrupted
+person: each answers `409` with the same sentence. A removal already open there waits until the right is back and says
+why on its page; no step of it moves meanwhile, whatever asked for it (the check of a shared server is noted and nothing
+follows from it). An interrupted
 confirmation of an invitation is not finished meanwhile (one audit line says why); one that runs out takes its device out on that
 node only. Removing a device there cuts it off on that node only, publishes nothing and says so; the row keeps the
 version of its membership, so an administrator adding the device again brings it back.

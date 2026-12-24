@@ -13,7 +13,10 @@ using Dapper;
 
 namespace BeeMemoryBank.Api.Services;
 
-public sealed class BlindNodeUnreachableException(string message, Exception? inner = null) : Exception(message, inner);
+public class BlindNodeUnreachableException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>The blind node refused a baseline because the one it holds is ahead of it (<see cref="BlindSeedRefusal.BaselineBehind"/>).</summary>
+internal sealed class BlindHoldsNewerBaselineException(string message) : BlindNodeUnreachableException(message);
 
 /// <summary>
 /// This node has activated Step A but has no baseline to give a blind node yet (docs/design/step-a-spec.md 8.7): one has been asked for
@@ -337,9 +340,14 @@ public sealed class BlindNodeManager(
         var token = await PeerAuthenticator.AuthenticateAsync(
             sp.GetRequiredService<INodeAuthSigner>(), http, address, self, row.NodeId, ct);
 
-        // Blobs first: the blind node refuses a baseline whose blobs it does not hold (spec 9.2 step 3).
         var servable = await sp.GetRequiredService<IBaselineSource>().GetServableAsync(ct)
             ?? throw new BaselineNotReadyException("This computer has no baseline yet.");
+        // What the blind node holds may have been made while this one was away: it has taken in the events above, its baseline has not.
+        var standing = await ReadStandingAsync(http, address, token, ct);
+        if (standing?.Store is { } held && IsAhead(held, servable.Files.Manifest))
+            throw await HoldsNewerAsync(sp, servable, ct);
+
+        // Blobs first: the blind node refuses a baseline whose blobs it does not hold (spec 9.2 step 3).
         var hashes = Format2Package.ParseBlobList(await File.ReadAllBytesAsync(Path.Combine(servable.Files.Directory, BaselineManifest.BlobListFileName), ct));
         await BaselineBlobShipper.ShipAsync(http, address, token, hashes, sp.GetRequiredService<IBlobRepository>(), logger,
             $"baseline {servable.Files.Manifest.BaselineId:N}", ct);
@@ -348,6 +356,10 @@ public sealed class BlindNodeManager(
         try
         {
             await UploadAsync(http, address, package, req => req.Headers.Authorization = new("Bearer", token), ct);
+        }
+        catch (BlindHoldsNewerBaselineException)
+        {
+            throw await HoldsNewerAsync(sp, servable, ct);
         }
         finally
         {
@@ -430,6 +442,7 @@ public sealed class BlindNodeManager(
         if (sp.GetService<IBaselineSource>() is not { } source) return false;
         var newest = (await source.GetServableAsync(ct))?.Files.Manifest;
         if (newest is null || newest.BaselineId == held || newest.CreatedAt < (store.BaselineCreatedAt ?? DateTime.MinValue)) return false;
+        if (IsAhead(store, newest)) return false;   // made later, cut earlier: this node had not caught up when it made it
         var now = UtcNow();
         if (_offered.TryGetValue(peer.NodeId, out var offered) && offered.BaselineId == newest.BaselineId && now - offered.At < OfferAgainAfter) return false;
         _offered[peer.NodeId] = (newest.BaselineId, now);
@@ -451,11 +464,7 @@ public sealed class BlindNodeManager(
         if (self is null) return false;
         var address = peer.ApiAddress!.TrimEnd('/');
         var token = await PeerAuthenticator.AuthenticateAsync(sp.GetRequiredService<INodeAuthSigner>(), http, address, self, peer.NodeId, ct);
-        using var req = new HttpRequestMessage(HttpMethod.Get, $"{address}/api/sync/my-standing");
-        req.Headers.Authorization = new("Bearer", token);
-        using var resp = await http.SendAsync(req, ct);
-        if (!resp.IsSuccessStatusCode) return false;
-        var standing = await resp.Content.ReadFromJsonAsync<MyStanding>(ct);
+        var standing = await ReadStandingAsync(http, address, token, ct);
         if (standing is null) return false;
         if (standing.ResponderNodeId == peer.NodeId && standing.Protocol > 0)
         {
@@ -471,6 +480,29 @@ public sealed class BlindNodeManager(
             else _observed.TryRemove(peer.NodeId, out _);
         }
         return standing is { ReseedNeeded: true, CallerIsSuperadmin: true };
+    }
+
+    private static async Task<MyStanding?> ReadStandingAsync(HttpClient http, string address, string token, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{address}/api/sync/my-standing");
+        req.Headers.Authorization = new("Bearer", token);
+        using var resp = await http.SendAsync(req, ct);
+        return resp.IsSuccessStatusCode ? await resp.Content.ReadFromJsonAsync<MyStanding>(ct) : null;
+    }
+
+    /// <summary>The blind node holds what it would not give up for this one (BaselineStore): a later cut, or a later master key.</summary>
+    private static bool IsAhead(BlindStoreSummary held, BaselineManifest ours) =>
+        held.BaselineId is { } id && id != ours.BaselineId && (held.BaselineCut > ours.LamportAtCut || held.KeyGeneration > ours.KeyGeneration);
+
+    private const string BlindNodeIsAhead = "The blind node already holds a newer baseline than this computer's latest and keeps it.";
+
+    /// <summary>Asks for a baseline of what this node has now, when its log grew since the one it has, and says why the blind node keeps its own.</summary>
+    private static async Task<BaselineNotReadyException> HoldsNewerAsync(IServiceProvider sp, ServableBaseline ours, CancellationToken ct)
+    {
+        if (await sp.GetRequiredService<IEventLogRepository>().GetMaxSequenceAsync() <= ours.Files.Manifest.ProducerLogHead)
+            return new BaselineNotReadyException(BlindNodeIsAhead + " This computer has nothing newer to make one from.");
+        sp.GetService<IBaselineScheduler>()?.RequestEarly(BaselineReasons.BlindReseed);
+        return new BaselineNotReadyException(BlindNodeIsAhead + " A new one is made from what this computer has taken in since.");
     }
 
     /// <summary>
@@ -573,7 +605,7 @@ public sealed class BlindNodeManager(
     public static string PausedSeedSentence(PeerPausedException pause) =>
         $"The blind node did not take the seed: {pause.Answer}. Nothing is wrong with it. Its owner can raise the limit; until then it answers the same, and it is tried again later.";
 
-    private static string RefusalSaid(int status, string body)
+    private static BlindSeedRefusal? RefusalOf(string body)
     {
         string? error = null;
         try
@@ -581,10 +613,13 @@ public sealed class BlindNodeManager(
             if (JsonDocument.Parse(body).RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String) error = e.GetString();
         }
         catch (JsonException) { }
-        return BlindSeedRefusals.FromSentence(error) is { } code
+        return BlindSeedRefusals.FromSentence(error);
+    }
+
+    private static string RefusalSaid(int status, string body) =>
+        RefusalOf(body) is { } code
             ? $"The blind node refused the seed ({status}): {BlindSeedRefusals.Sentence(code)}"
             : $"The blind node refused the seed ({status}).";
-    }
 
     /// <summary>
     /// Sends the package in parts (plan 4.3), resuming from what the blind node reports on a
@@ -623,6 +658,7 @@ public sealed class BlindNodeManager(
                     offset = JsonDocument.Parse(body).RootElement.GetProperty("received").GetInt64();
                     continue;
                 default:
+                    if (RefusalOf(body) == BlindSeedRefusal.BaselineBehind) throw new BlindHoldsNewerBaselineException(RefusalSaid((int)resp.StatusCode, body));
                     // The blind node's refusals are one of its fixed sentences (BlindSeedRefusals); any other body is its own text and is not shown.
                     throw new BlindNodeUnreachableException(RefusalSaid((int)resp.StatusCode, body));
             }

@@ -22,14 +22,57 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
 
     private IDispatcherTimer? _idleTimer;
     private bool _subscribed;
+    private Task? _start;
+    private bool _prepared;
+    private Task _encrypting = Task.CompletedTask;
 
     /// <summary>The end-to-end check drives the unlock itself and must not meet a Face ID prompt it cannot answer.</summary>
     public bool SuppressAutoPrompt { get; set; }
 
-    private static Window? Window => Application.Current?.Windows.FirstOrDefault();
+    /// <summary>The window there is now; what a page takes before long work, to hand to <see cref="LeftBehind"/> after it.</summary>
+    public static Window? CurrentWindow => Application.Current?.Windows.FirstOrDefault();
+
+    /// <summary>iOS took the window <paramref name="begun"/> away meanwhile: what is shown now is another one, or nothing.</summary>
+    public static bool IsGone(Window? begun) => begun is null || begun != CurrentWindow;
+
+    /// <summary>
+    /// A key derivation, a join, the encryption of the database take long enough for iOS to take the window away, and the next window
+    /// starts locked. Work begun in a window that is gone opens no notes in the next one: the vault is closed again, and the page shown
+    /// there asks for itself. Every page that opens the notes after such work asks here.
+    /// </summary>
+    public bool LeftBehind(Window? begun)
+    {
+        if (!IsGone(begun)) return false;
+        vault.Lock();
+        return true;
+    }
 
     /// <summary>At start: the database (schema, journal), then the first screen for the vault's state.</summary>
-    public async Task StartAsync()
+    public Task StartAsync() => _start = PrepareAndShowAsync();
+
+    /// <summary>
+    /// The page of a window iOS made later in the same process (it had taken the one before away, with its pages). It is a new start to the
+    /// person, so an open vault is locked first: this runs before <see cref="Resumed"/> could ask whether the grace ran out, and no note may
+    /// show, nor a sync round begin, before that. A start that still runs is waited for (its page goes to the window there is), one that failed
+    /// is tried again.
+    /// </summary>
+    public async Task ShowInNewWindowAsync()
+    {
+        if (_start is { IsCompleted: false } running)
+        {
+            await running;
+            if (_prepared) return;
+        }
+        if (!_prepared)
+        {
+            await StartAsync();
+            return;
+        }
+        if (vault.IsUnlocked) vault.Lock();
+        await ShowForStateAsync();
+    }
+
+    private async Task PrepareAndShowAsync()
     {
         LoadSettings();
         if (!_subscribed)
@@ -49,7 +92,7 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
             if (start is { CanStart: false })
             {
                 // The reason, in words (spec 2.5); nothing was opened, created, changed or deleted.
-                (Window?.Page as StartPage)?.ShowProblem(start.Broken!.Message);
+                (CurrentWindow?.Page as StartPage)?.ShowProblem(start.Broken!.Message);
                 return;
             }
 
@@ -69,10 +112,15 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
         {
             logger.LogError(ex, "Preparing the database failed");
             // Our own calm sentence on the screen; the exception itself is in the log above, never its raw text on the page.
-            (Window?.Page as StartPage)?.ShowProblem(Localization.AppStrings.Get("OpenPrepareError"));
+            (CurrentWindow?.Page as StartPage)?.ShowProblem(AppStrings.Get("OpenPrepareError"));
             return;
         }
+        _prepared = true;
+        await ShowForStateAsync();
+    }
 
+    private async Task ShowForStateAsync()
+    {
         switch (await vault.GetStateAsync())
         {
             case VaultState.NoVault: ShowWelcome(); break;
@@ -86,7 +134,7 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
     public void ShowUnlock()
     {
         StopOpenVaultWork();
-        if (Window?.Page is NavigationPage { RootPage: UnlockPage }) return;
+        if (CurrentWindow?.Page is NavigationPage { RootPage: UnlockPage }) return;
         SetRoot(new NavigationPage(services.GetRequiredService<UnlockPage>()));
     }
 
@@ -105,36 +153,41 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
     }
 
     /// <summary>
-    /// The main screen after a new vault or a join, with the phone's database encrypted first (every database is encrypted, no
-    /// button). Behind the "please wait" pop-up, with the screen kept on. A failure is told in a dialog over the notes. An unlock never encrypts:
-    /// a phone that still holds a plain copy from an older build is set up again (delete the app, join again).
+    /// The main screen after a sign-in, a new vault or a join. A database that is owed its encryption (<see cref="PhoneSealing"/>: every
+    /// database is encrypted, no button) is encrypted first, behind the "please wait" pop-up, with the screen kept on; a failure is told in a
+    /// dialog over the notes. An ordinary sign-in passes straight through, and a plain database of an older build is left alone: that phone
+    /// is set up again. <paramref name="begun"/> is the window the work was begun in: when it is gone no notes are opened, and what the
+    /// encryption did not finish the next sign-in does.
     /// </summary>
-    public async Task EncryptThenShowMainAsync()
+    public async Task EncryptThenShowMainAsync(Window? begun)
     {
+        // One at a time: a window made while the one before it still encrypts waits for that to end.
+        await _encrypting;
         var sealing = services.GetRequiredService<PhoneSealing>();
-        if (sealing.IsNeeded)
+        if (sealing.IsOwed)
         {
             string? problem = null;
-            await BeeMemoryBank.Busy.BusyAction.RunAsync(null, async busy =>
+            var encrypted = false;
+            _encrypting = BeeMemoryBank.Busy.BusyAction.RunAsync(null, async busy =>
             {
                 DeviceDisplay.Current.KeepScreenOn = true;
                 try
                 {
                     // Right after Face ID iOS may still count the app as not in front, which the encryption's "keep the app open" check refuses.
                     for (var i = 0; i < 30 && !IsActive; i++) await Task.Delay(100);
-                    var run = sealing.SealAsync(await StartsNetworkAsync());
+                    var run = sealing.SealOwedAsync();
                     while (!run.IsCompleted)
                     {
                         if (sealing.Progress is { } p) busy.Report(p.Done, p.Step);
                         await Task.WhenAny(run, Task.Delay(400));
                     }
-                    await run;
+                    encrypted = await run;
                 }
                 catch (PhoneSealingException ex)
                 {
                     problem = ex.Code == PhoneSealingException.OldNetwork
-                        ? Localization.AppStrings.Get("AutoEncryptOldNetwork")
-                        : Localization.AppStrings.Format("AutoEncryptFailed", ex.Message);
+                        ? AppStrings.Get("AutoEncryptOldNetwork")
+                        : AppStrings.Format("AutoEncryptFailed", ex.Message);
                     NoteEncryptionFailure(ex.Code + ": " + ex.Message);
                 }
                 finally
@@ -144,23 +197,26 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
             }, new BeeMemoryBank.Busy.BusyOptions
             {
                 Long = true,
-                Title = Localization.AppStrings.Get("AutoEncryptTitle"),
-                Message = Localization.AppStrings.Get("AutoEncryptMessage"),
+                Title = AppStrings.Get("AutoEncryptTitle"),
+                Message = AppStrings.Get("AutoEncryptMessage"),
                 Result = (ok, text) =>
                 {
                     if (ok) return;
                     // A failure that is NOT a PhoneSealingException with our own text: our own calm sentence in the dialog, the detail in the log file.
-                    problem = Localization.AppStrings.Format("AutoEncryptFailed", Localization.AppStrings.Get("AutoEncryptFailedReason"));
+                    problem = AppStrings.Format("AutoEncryptFailed", AppStrings.Get("AutoEncryptFailedReason"));
                     NoteEncryptionFailure(text);
                 },
             });
-            logger.LogInformation("Phone database encryption at open: {Result}.", problem is null ? "done" : "not done");
+            await _encrypting;
+            logger.LogInformation("Phone database encryption at open: {Result}.", encrypted ? "done" : "not done");
+            if (LeftBehind(begun)) return;
             // The notes first, then the reason on top of them: a dialog over the unlock page went away with it when the main screen replaced it.
             ShowMain();
-            if (problem is not null && Window?.Page is { } page)
-                await Controls.AppDialog.AlertAsync(page, Localization.AppStrings.Get("AutoEncryptTitle"), problem);
+            if (problem is not null && CurrentWindow?.Page is { } page)
+                await AppDialog.AlertAsync(page, AppStrings.Get("AutoEncryptTitle"), problem);
             return;
         }
+        if (LeftBehind(begun)) return;
         ShowMain();
     }
 
@@ -181,22 +237,20 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
         }
     }
 
-    /// <summary>A vault alone on this phone (no other device in its list) starts its own network, so it may switch the new sync format on.</summary>
-    private async Task<bool> StartsNetworkAsync()
-    {
-        var self = (await vault.IdentityAsync())?.NodeId;
-        using var scope = services.CreateScope();
-        var peers = await scope.ServiceProvider.GetRequiredService<BeeMemoryBank.Core.Interfaces.IWhitelistRepository>().GetAllActiveAsync();
-        return peers.All(p => p.NodeId == self);
-    }
-
     /// <summary>A recovery key, once. After a new vault the page replaces the setup pages, so there is no way back to them.</summary>
     public void ShowRecoveryKey(string key, bool firstTime)
     {
+        // The vault can lock in the very window that made the key (the app left while it was derived): the key resets the administrator's
+        // password, so it is not put over the unlock page. Another one is made in Settings.
+        if (!vault.IsUnlocked)
+        {
+            ShowUnlock();
+            return;
+        }
         var page = services.GetRequiredService<RecoveryKeyPage>();
         page.Show(key, firstTime);
         if (firstTime) SetRoot(new NavigationPage(page));
-        else _ = Window?.Page?.Navigation.PushModalAsync(new NavigationPage(page));
+        else _ = CurrentWindow?.Page?.Navigation.PushModalAsync(new NavigationPage(page));
     }
 
     /// <summary>
@@ -212,19 +266,19 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
     /// <summary>The same question over the main screen the password unlock has just shown, after Face ID had turned itself off.</summary>
     public async Task OfferQuickUnlockAgainAsync()
     {
-        if (Window?.Page is { } page) await OfferQuickUnlockAsync(page);
+        if (CurrentWindow?.Page is { } page) await OfferQuickUnlockAsync(page);
     }
 
     /// <summary>The question itself, in the app's own words. The end-to-end check photographs it even on a simulator without biometrics.</summary>
     internal async Task AskQuickUnlockAsync(Page page)
     {
         var name = quick.BiometryName;
-        if (!await page.DisplayAlertAsync(name, Localization.AppStrings.Format("QuickUnlockQuestion", name),
-                Localization.AppStrings.Format("QuickUnlockUse", name), Localization.AppStrings.Get("QuickUnlockNotNow")))
+        if (!await page.DisplayAlertAsync(name, AppStrings.Format("QuickUnlockQuestion", name),
+                AppStrings.Format("QuickUnlockUse", name), AppStrings.Get("QuickUnlockNotNow")))
             return;
         try { await quick.EnableAsync(); }
         // Our own refusal ("Face ID is not set up on this iPhone") is said as it is; any other kind is told calmly, never its raw text.
-        catch (Exception ex) { await page.DisplayAlertAsync(name, BeeMemoryBank.Sync.FailureText.Say(ex), Localization.AppStrings.Get("Ok")); }
+        catch (Exception ex) { await page.DisplayAlertAsync(name, BeeMemoryBank.Sync.FailureText.Say(ex), AppStrings.Get("Ok")); }
     }
 
     /// <summary>The lock button, and every automatic lock.</summary>
@@ -244,7 +298,7 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
         // The lock, the delete and the fresh schema (SecurityOps.WipeDataAsync, where the tests run it on a real encrypted vault).
         // Never show a fresh Welcome over data that is still there: the busy helper says the failure.
         if (!await new SecurityOps(services).WipeDataAsync(services.GetRequiredService<FullNodePaths>()))
-            throw new IOException(BeeMemoryBank.FullIos.Localization.AppStrings.Get("WipeIncomplete"));
+            throw new IOException(AppStrings.Get("WipeIncomplete"));
 
         ShowWelcome();
     }
@@ -291,7 +345,7 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
     public void Activated()
     {
         PrivacyCover.Hide();
-        if (Window?.Page is NavigationPage { CurrentPage: UnlockPage unlock }) _ = unlock.OfferQuickUnlockAsync();
+        if (CurrentWindow?.Page is NavigationPage { CurrentPage: UnlockPage unlock }) _ = unlock.OfferQuickUnlockAsync();
     }
 
     /// <summary>The app is in front and active (not behind a system prompt, not in the background).</summary>
@@ -385,6 +439,6 @@ public sealed class AppFlow(IServiceProvider services, FullVault vault, QuickUnl
 
     private static void SetRoot(Page page)
     {
-        if (Window is { } window) window.Page = page;
+        if (CurrentWindow is { } window) window.Page = page;
     }
 }
