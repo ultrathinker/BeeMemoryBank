@@ -217,15 +217,19 @@ public sealed class BlindInvitationPartsTests
     {
         var concurrent = 0;
         var most = 0;
+        var asked = new SemaphoreSlim(0);
         await using var watch = new BlindInvitationWatch(async (_, ct) =>
         {
             most = Math.Max(most, Interlocked.Increment(ref concurrent));
-            await Task.Delay(5, ct);
-            Interlocked.Decrement(ref concurrent);
+            asked.Release();
+            // An ask that is cancelled has ended too: a restart cancels the one that is going on.
+            try { await Task.Delay(5, ct); }
+            finally { Interlocked.Decrement(ref concurrent); }
             return 1;
         }, every: TimeSpan.FromMilliseconds(1));
 
         watch.Start();
+        (await asked.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeTrue("the first ask was made");
         watch.Start();
         watch.Start();
         await Task.Delay(100);
